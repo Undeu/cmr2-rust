@@ -1,0 +1,68 @@
+{
+  "basis": "Mini Cooper S 1275, FIA 1300 dry rubber cone suspension. Reconstructed geometry and estimated gravel calibration.",
+  "coordinates": "Offsets in mm from the neutral positive-X hub. X outward, Y up, Z forward. Mirror X on the opposite corner.",
+  "front": {
+    "bump_mm": 105,
+    "droop_mm": 75,
+    "spring_n_per_mm": 235,
+    "compression_n_s_per_m": 2550,
+    "rebound_n_s_per_m": 3400,
+    "camber_deg": -1.25,
+    "toe_in_deg": 0,
+    "ball_mm": [-53, -94, 7],
+    "top_mount_mm": [-120, 345, 14],
+    "arm_pivots_mm": [[-328, -70, -14], [-322, -66, 235]],
+    "link_upright_mm": [-77, -15, -108],
+    "link_inboard_mm": [-333.5, -2.8, -144.8],
+    "rack_half_stroke_mm": 54,
+    "upper_arm": {
+      "ball_mm": [-78, 100, -4],
+      "pivots_mm": [[-302, 98, -86], [-302, 98, 91]],
+      "damper_arm_mm": [-103, 113, 14],
+      "damper_on_upper_arm": true
+    },
+    "rubber_cone": {
+      "chassis_mm": [-224, 290, 4],
+      "arm_mm": [-224, 110, 4],
+      "progression_per_mm": 0.023
+    }
+  },
+  "rear": {
+    "bump_mm": 105,
+    "droop_mm": 75,
+    "spring_n_per_mm": 190,
+    "compression_n_s_per_m": 1100,
+    "rebound_n_s_per_m": 1725,
+    "camber_deg": -0.5,
+    "toe_in_deg": 0.22,
+    "ball_mm": [0, 0, 0],
+    "top_mount_mm": [-88, 325, 23],
+    "arm_pivots_mm": [[-218, 24, 315], [-46, 24, 315]],
+    "rack_half_stroke_mm": 0,
+    "trailing_arm": {
+      "damper_arm_mm": [-80, -9, 34]
+    },
+    "rubber_cone": {
+      "chassis_mm": [-135, 115, 415],
+      "arm_mm": [-135, 96, 252],
+      "progression_per_mm": 0.023
+    }
+  },
+  "steering": {
+    "response_per_s": 18,
+    "linear_input_share": 0.66
+  },
+  "damper": {
+    "compression_knee_mps": 0.48,
+    "rebound_knee_mps": 3.0,
+    "hydraulic_window_mm": 68,
+    "hydraulic_n_s_per_m": 19500,
+    "hydraulic_knee_mps": 2.65,
+    "bump_rubber_window_mm": 25,
+    "bump_rubber_n_per_mm2": 3,
+    "top_out_window_mm": 20,
+    "top_out_n_per_mm2": 4
+  }
+}
+
+

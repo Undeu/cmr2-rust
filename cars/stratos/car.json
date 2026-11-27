@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "name": "Lancia Stratos HF Groupe 4",
+  "model": {
+    "type": "installed",
+    "stem": "stra1",
+    "wheels": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "hidden_nodes": [
+      11
+    ]
+  },
+  "body_visual_offset_m": 0.0965,
+  "rear_fender_visual_lift_m": 0.03,
+  "wheel_centers_m": [
+    [0.715, -0.24755, 1.07432],
+    [-0.715, -0.24755, 1.07432],
+    [0.730, -0.24755, -1.10568],
+    [-0.730, -0.24755, -1.10568]
+  ],
+  "installed_sound": "stratos",
+  "chassis": {
+    "mass_kg": 980,
+    "front_weight_share": 0.42,
+    "unsprung_kg": [
+      31,
+      36
+    ],
+    "center_height_m": 0.39,
+    "inertia_kg_m2": [
+      875,
+      1030,
+      325
+    ],
+    "wheel_radius_m": [
+      0.275,
+      0.285
+    ],
+    "aero_n_at_150_kmh": [
+      0,
+      0
+    ],
+    "wheel_inertia_kg_m2": [
+      0.96,
+      1.18
+    ],
+    "tire_grip_scale": [
+      1.0,
+      1.08
+    ]
+  },
+  "engine": {
+    "idle_rpm": 1050,
+    "redline_rpm": 8300,
+    "inertia_kg_m2": 0.19,
+    "turbo": false,
+    "torque_nm": [
+      [
+        0,
+        0
+      ],
+      [
+        1050,
+        102
+      ],
+      [
+        2000,
+        146
+      ],
+      [
+        3000,
+        181
+      ],
+      [
+        4000,
+        206
+      ],
+      [
+        5000,
+        225
+      ],
+      [
+        6100,
+        244
+      ],
+      [
+        7200,
+        252
+      ],
+      [
+        8000,
+        246
+      ],
+      [
+        8300,
+        226
+      ]
+    ]
+  },
+  "transmission": {
+    "layout": "rwd",
+    "gears": [
+      2.93,
+      1.95,
+      1.41,
+      1.14,
+      0.96,
+      0
+    ],
+    "gear_count": 5,
+    "reverse_ratio": -2.85,
+    "primary_ratio": 1,
+    "final_drive": 4.65,
+    "clutch_capacity_nm": 370,
+    "differential": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        36,
+        0.06,
+        0.14
+      ]
+    ]
+  },
+  "brake_torque_nm": 1980,
+  "front_brake_share": 0.56,
+  "underbody_clearance_m": 0.17,
+  "exhaust_m": null
+}

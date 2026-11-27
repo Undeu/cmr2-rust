@@ -1,0 +1,51 @@
+{
+  "basis": "Peugeot 206 WRC A-5604, 02/01 WR and 03/02 VO. Component layout follows homologation; hardpoints and rates are estimated, not factory measurements.",
+  "coordinates": "Offsets in mm from the neutral positive-X hub. X outward, Y up, Z forward. Mirror X on the opposite corner.",
+  "front": {
+    "bump_mm": 145, "droop_mm": 125,
+    "spring_n_per_mm": 29,
+    "compression_n_s_per_m": 3000, "rebound_n_s_per_m": 4030,
+    "camber_deg": -1.65, "toe_in_deg": 0,
+    "ball_mm": [-79, -108, 0],
+    "top_mount_mm": [-188, 445, -56],
+    "arm_pivots_mm": [[-434, -85, -130], [-434, -67, 110]],
+    "link_upright_mm": [-109.7, -55.8, -142.6],
+    "link_inboard_mm": [-455.0, -26.4, -79.7],
+    "rack_half_stroke_mm": 75.6,
+    "anti_roll": {
+      "outer_diameter_mm": 15.0, "inner_diameter_mm": 0,
+      "shear_modulus_gpa": 79,
+      "bearing_mm": [-270, 105, -190],
+      "lever_axis_mm": [-219, 105, -190],
+      "lever_tip_mm": [-219, 105, -35],
+      "drop_link_arm_mm": [-219, -104, -22]
+    }
+  },
+  "rear": {
+    "bump_mm": 150, "droop_mm": 120,
+    "spring_n_per_mm": 25,
+    "compression_n_s_per_m": 1685, "rebound_n_s_per_m": 3150,
+    "camber_deg": -1.20, "toe_in_deg": 0,
+    "ball_mm": [-79, -108, 0],
+    "top_mount_mm": [-175, 440, 20],
+    "arm_pivots_mm": [[-484, -54.4, -104], [-484, -67.6, 136]],
+    "link_upright_mm": [-54, -65, -138],
+    "link_inboard_mm": [-459, -27, -124],
+    "rack_half_stroke_mm": 0,
+    "anti_roll": {
+      "outer_diameter_mm": 14.2, "inner_diameter_mm": 0,
+      "shear_modulus_gpa": 79,
+      "bearing_mm": [-270, 110, 170],
+      "lever_axis_mm": [-229, 110, 170],
+      "lever_tip_mm": [-229, 110, 10],
+      "drop_link_arm_mm": [-229, -105, 22]
+    }
+  },
+  "steering": { "response_per_s": 18, "linear_input_share": 0.66 },
+  "damper": {
+    "compression_knee_mps": 0.48, "rebound_knee_mps": 3.0,
+    "hydraulic_window_mm": 84, "hydraulic_n_s_per_m": 33000, "hydraulic_knee_mps": 3.6,
+    "bump_rubber_window_mm": 25, "bump_rubber_n_per_mm2": 3,
+    "top_out_window_mm": 20, "top_out_n_per_mm2": 4
+  }
+}

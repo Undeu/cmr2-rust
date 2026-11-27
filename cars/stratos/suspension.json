@@ -1,0 +1,184 @@
+{
+  "basis": "Lancia Stratos HF Group 4 12-valve gravel reconstruction from FIA 640 and period sources. See EPURE.md for the evidence and estimated points.",
+  "coordinates": "Offsets in mm from the neutral positive-X hub. X outward, Y up, Z forward. Mirror X on the opposite corner.",
+  "front": {
+    "bump_mm": 145,
+    "droop_mm": 125,
+    "spring_n_per_mm": 34,
+    "compression_n_s_per_m": 2350,
+    "rebound_n_s_per_m": 3300,
+    "camber_deg": -1.2,
+    "toe_in_deg": 0,
+    "ball_mm": [
+      -71,
+      -92,
+      6
+    ],
+    "top_mount_mm": [
+      -204,
+      235,
+      4
+    ],
+    "arm_pivots_mm": [
+      [
+        -399,
+        -102,
+        -96
+      ],
+      [
+        -395,
+        -94,
+        209
+      ]
+    ],
+    "link_upright_mm": [
+      -94,
+      -45,
+      -144
+    ],
+    "link_inboard_mm": [
+      -408,
+      -52,
+      -129
+    ],
+    "rack_half_stroke_mm": 64,
+    "anti_roll": {
+      "outer_diameter_mm": 14.3,
+      "inner_diameter_mm": 0,
+      "shear_modulus_gpa": 79,
+      "bearing_mm": [
+        -280,
+        18,
+        167
+      ],
+      "lever_axis_mm": [
+        -227,
+        18,
+        167
+      ],
+      "lever_tip_mm": [
+        -227,
+        18,
+        24
+      ],
+      "drop_link_arm_mm": [
+        -227,
+        -93,
+        24
+      ]
+    },
+    "upper_arm": {
+      "ball_mm": [
+        -110,
+        130,
+        -17
+      ],
+      "pivots_mm": [
+        [
+          -373,
+          105,
+          -111
+        ],
+        [
+          -367,
+          113,
+          104
+        ]
+      ],
+      "damper_arm_mm": [
+        -145,
+        -92,
+        3
+      ]
+    }
+  },
+  "rear": {
+    "bump_mm": 150,
+    "droop_mm": 120,
+    "spring_n_per_mm": 43,
+    "compression_n_s_per_m": 2900,
+    "rebound_n_s_per_m": 3500,
+    "camber_deg": -1.5,
+    "toe_in_deg": 0.60,
+    "ball_mm": [
+      -79,
+      -115,
+      95
+    ],
+    "top_mount_mm": [
+      -168,
+      431,
+      -8
+    ],
+    "arm_pivots_mm": [
+      [
+        -438,
+        -105,
+        0
+      ],
+      [
+        -170,
+        -72,
+        615
+      ]
+    ],
+    "link_upright_mm": [
+      -105,
+      -125,
+      -104
+    ],
+    "link_inboard_mm": [
+      -438,
+      -105,
+      0
+    ],
+    "rack_half_stroke_mm": 0,
+    "anti_roll": {
+      "outer_diameter_mm": 13.0,
+      "inner_diameter_mm": 0,
+      "shear_modulus_gpa": 79,
+      "bearing_mm": [
+        -270,
+        62,
+        -168
+      ],
+      "lever_axis_mm": [
+        -229,
+        62,
+        -168
+      ],
+      "lever_tip_mm": [
+        -229,
+        62,
+        -28
+      ],
+      "drop_link_arm_mm": [
+        -229,
+        -111,
+        -53
+      ]
+    },
+    "inverted_arm": {
+      "damper_upright_mm": [
+        -70,
+        55,
+        -4
+      ]
+    }
+  },
+  "steering": {
+    "response_per_s": 18,
+    "linear_input_share": 0.66
+  },
+  "damper": {
+    "compression_knee_mps": 0.48,
+    "rebound_knee_mps": 3.0,
+    "hydraulic_window_mm": 102,
+    "hydraulic_n_s_per_m": 18000,
+    "hydraulic_knee_mps": 3.2,
+    "bump_rubber_window_mm": 25,
+    "bump_rubber_n_per_mm2": 3,
+    "top_out_window_mm": 20,
+    "top_out_n_per_mm2": 4
+  }
+}
