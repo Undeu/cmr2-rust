@@ -1,8 +1,8 @@
 use super::props::{Prop, PropTransform};
 
-use macroquad::prelude::*;
+use glam::*;
 
-use super::{STEP, suspension::WheelPose};
+use super::{STEP, panels::PANEL_COUNT, suspension::WheelPose};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
@@ -124,6 +124,13 @@ pub(super) struct ParticleHit {
     pub surface_velocity: Vec3,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PanelObstacleHit {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub time: f32,
+}
+
 impl ParticleHit {
     pub fn triangle(vertices: [Vec3; 3], from: Vec3, to: Vec3) -> Option<Self> {
         Triangle::new(vertices)?.particle_hit(from, to)
@@ -142,6 +149,7 @@ impl ParticleHit {
 pub(super) struct PartMount {
     pub wheel: Option<usize>,
     pub pivot: Vec3,
+    pub panel: Option<usize>,
 }
 
 pub(super) struct CarCollider {
@@ -151,6 +159,7 @@ pub(super) struct CarCollider {
     nodes: Vec<CarNode>,
     part_roots: Vec<usize>,
     local_bounds: Vec<Bounds>,
+    panel_transforms: [Option<Mat4>; PANEL_COUNT],
     radius: f32,
 }
 
@@ -209,6 +218,7 @@ impl CarCollider {
                 .iter()
                 .position(|existing| {
                     existing.wheel == mount.wheel
+                        && existing.panel == mount.panel
                         && (mount.wheel.is_none() || existing.pivot == mount.pivot)
                 })
                 .unwrap_or_else(|| {
@@ -221,7 +231,9 @@ impl CarCollider {
                     radius = radius.max(if mount.wheel.is_some() {
                         mount.pivot.length() + point.distance(mount.pivot)
                     } else {
-                        body_points.push(point);
+                        if mount.panel.is_none() {
+                            body_points.push(point);
+                        }
                         point.length()
                     });
                 }
@@ -277,8 +289,25 @@ impl CarCollider {
             nodes,
             part_roots,
             local_bounds,
+            panel_transforms: [Some(Mat4::IDENTITY); PANEL_COUNT],
             radius,
         }
+    }
+
+    pub fn set_panel_transforms(&mut self, transforms: [Option<Mat4>; PANEL_COUNT]) {
+        self.panel_transforms = transforms;
+    }
+
+    fn part_transform(&self, pose: CarPose, mount: PartMount) -> Option<(Vec3, Quat)> {
+        if let Some(panel) = mount.panel {
+            let local = self.panel_transforms[panel]?;
+            let (_, local_rot, local_pos) = local.to_scale_rotation_translation();
+            return Some((
+                pose.position + pose.rotation * local_pos,
+                (pose.rotation * local_rot).normalize(),
+            ));
+        }
+        Some(pose.part_transform(mount))
     }
 
     pub fn body_points(&self) -> &[Vec3] {
@@ -290,14 +319,12 @@ impl CarCollider {
             .mounts
             .iter()
             .map(|&mount| {
-                let frame = |pose: CarPose| {
-                    let (position, rotation) = pose.part_transform(mount);
-                    ParticleFrame::new(position, Mat3::from_quat(rotation))
-                };
-                ParticleMotion {
-                    before: frame(before),
-                    after: frame(after),
-                }
+                let (b_pos, b_rot) = self.part_transform(before, mount)?;
+                let (a_pos, a_rot) = self.part_transform(after, mount)?;
+                Some(ParticleMotion {
+                    before: ParticleFrame::new(b_pos, Mat3::from_quat(b_rot)),
+                    after: ParticleFrame::new(a_pos, Mat3::from_quat(a_rot)),
+                })
             })
             .collect();
         CarParticleMotion { car: self, parts }
@@ -306,13 +333,16 @@ impl CarCollider {
 
 pub(super) struct CarParticleMotion<'a> {
     car: &'a CarCollider,
-    parts: Vec<ParticleMotion>,
+    parts: Vec<Option<ParticleMotion>>,
 }
 
 impl CarParticleMotion<'_> {
     pub fn cast(&self, from: Vec3, to: Vec3) -> Option<ParticleHit> {
         let mut first = None;
         for (&root, motion) in self.car.part_roots.iter().zip(&self.parts) {
+            let Some(motion) = motion else {
+                continue;
+            };
             let (start, end) = motion.segment(from, to);
             let mut local_hit = None;
             self.cast_node(
@@ -418,13 +448,15 @@ impl<'a> SweptCar<'a> {
         let transforms: Vec<_> = car
             .mounts
             .iter()
-            .map(|&mount| pose.part_transform(mount))
+            .map(|&mount| car.part_transform(pose, mount))
             .collect();
         let faces: Vec<_> = car
             .faces
             .iter()
             .map(|face| {
-                let (origin, rotation) = transforms[face.part];
+                let Some((origin, rotation)) = transforms[face.part] else {
+                    return (None, Bounds::EMPTY, face.order);
+                };
                 let triangle =
                     Triangle::new(face.vertices.map(|vertex| origin + rotation * vertex));
                 let bounds = triangle
@@ -533,6 +565,13 @@ impl BillboardBasis {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AcousticMaterial {
+    Wall,
+    Wood,
+    Foliage,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum ObstacleKind {
     Fixed,
@@ -579,6 +618,7 @@ struct TriangleContact {
     sweep: Sweep,
     moving: Triangle,
     fixed: Triangle,
+    face_index: usize,
     trunk_center: Option<Vec2>,
     prop: Option<usize>,
 }
@@ -601,6 +641,19 @@ pub(super) struct Obstacles {
 }
 
 impl Obstacles {
+    #[cfg(test)]
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+
+    #[cfg(test)]
+    pub fn brush_face_count(&self) -> usize {
+        self.faces
+            .iter()
+            .filter(|f| f.kind == ObstacleKind::Brush)
+            .count()
+    }
+
     pub fn prepare_particle_casts(&self) {
         self.particle_tree();
     }
@@ -610,10 +663,18 @@ impl Obstacles {
             .get_or_init(|| SceneryParticleTree::new(&self.faces))
     }
 
-    pub fn fixed_faces(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+    pub fn acoustic_faces(&self) -> impl Iterator<Item = ([Vec3; 3], AcousticMaterial)> + '_ {
         self.faces.iter().filter_map(|face| {
-            (face.billboard_anchor.is_none() && face.kind == ObstacleKind::Fixed)
-                .then_some(face.triangle.vertices)
+            if face.billboard_anchor.is_some() {
+                return None;
+            }
+            let material = match face.kind {
+                ObstacleKind::Fixed if face.trunk_center.is_some() => AcousticMaterial::Wood,
+                ObstacleKind::Fixed => AcousticMaterial::Wall,
+                ObstacleKind::Brush => AcousticMaterial::Foliage,
+                _ => return None,
+            };
+            Some((face.triangle.vertices, material))
         })
     }
 
@@ -862,15 +923,34 @@ impl<'a> NearbyObstacles<'a> {
             sweep,
             moving,
             fixed,
+            face_index,
             trunk_center,
             ..
         } = self.contacts(car, pose, travel, &self.world.cells, None)?;
         let point = contact_point(moving, fixed, travel * sweep.time);
         // The tessellated trunk is used for clearance. Its round surface gives
         // a continuous direction for the physical reaction across adjacent faces.
-        let response_normal = trunk_center
+        let mut response_normal = trunk_center
             .and_then(|center| (point.xz() - center).try_normalize())
             .map_or(sweep.normal, |radial| vec3(radial.x, 0.0, radial.y));
+        let face = &self.world.faces[face_index];
+        if trunk_center.is_none()
+            && face.kind == ObstacleKind::Fixed
+            && face.billboard_anchor.is_none()
+        {
+            let toward_car = pose.position + travel * sweep.time - point;
+            let sign = if fixed.normal.dot(toward_car).abs() > 1e-5 {
+                fixed.normal.dot(toward_car).signum()
+            } else {
+                -fixed.normal.dot(travel).signum()
+            };
+            let face_normal = fixed.normal * sign;
+            if sweep.normal.dot(face_normal) < 0.95
+                && self.has_smooth_neighbor(face_index, &fixed, point)
+            {
+                response_normal = face_normal;
+            }
+        }
         Some(Impact {
             time: sweep.time,
             normal: sweep.normal,
@@ -879,9 +959,144 @@ impl<'a> NearbyObstacles<'a> {
         })
     }
 
+    fn has_smooth_neighbor(&self, hit_index: usize, fixed: &Triangle, point: Vec3) -> bool {
+        const SEAM_MARGIN: f32 = 0.05;
+        let query = Bounds {
+            min: point - Vec3::splat(SEAM_MARGIN),
+            max: point + Vec3::splat(SEAM_MARGIN),
+        };
+        for current_cell in query.cells() {
+            let Some(indices) = self.world.cells.get(&current_cell) else {
+                continue;
+            };
+            for &other_index in indices {
+                if other_index == hit_index {
+                    continue;
+                }
+                let other = &self.world.faces[other_index];
+                if other.kind != ObstacleKind::Fixed
+                    || other.billboard_anchor.is_some()
+                    || other.trunk_center.is_some()
+                    || !query.intersects(other.bounds)
+                {
+                    continue;
+                }
+                if other.triangle.normal.dot(fixed.normal).abs() <= 0.7 {
+                    continue;
+                }
+                let closest = closest_point_on_triangle(point, other.triangle.vertices);
+                if closest.distance_squared(point) <= SEAM_MARGIN * SEAM_MARGIN {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn overlaps(self, car: &CarCollider, pose: CarPose) -> bool {
         self.contacts(car, pose, Vec3::ZERO, &self.world.cells, None)
             .is_some()
+    }
+
+    pub fn overlap_normal(self, car: &CarCollider, pose: CarPose) -> Option<Vec3> {
+        let hit = self.contacts(car, pose, Vec3::ZERO, &self.world.cells, None)?;
+        let point = contact_point(hit.moving, hit.fixed, Vec3::ZERO);
+        if let Some(center) = hit.trunk_center {
+            return (point.xz() - center)
+                .try_normalize()
+                .map(|radial| vec3(radial.x, 0.0, radial.y));
+        }
+        let toward_car = pose.position - point;
+        let sign = if hit.fixed.normal.dot(toward_car) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(hit.fixed.normal * sign)
+    }
+
+    /// Tests an oriented bounding box (8 world-space corners) of an open/loose/detached
+    /// car panel against fixed scenery obstacles (trees, poles, walls, fences).
+    pub fn panel_box_hit(self, corners: &[Vec3; 8], sweep: Vec3) -> Option<PanelObstacleHit> {
+        const BOX_TRIS: [[usize; 3]; 12] = [
+            [0, 2, 1], [0, 3, 2], // min-z face
+            [4, 5, 6], [4, 6, 7], // max-z face
+            [0, 1, 5], [0, 5, 4], // min-y face
+            [3, 7, 6], [3, 6, 2], // max-y face
+            [0, 4, 7], [0, 7, 3], // min-x face
+            [1, 2, 6], [1, 6, 5], // max-x face
+        ];
+        let mut box_bounds = Bounds::EMPTY;
+        for &c in corners {
+            box_bounds = box_bounds.merge(Bounds { min: c, max: c });
+        }
+        let swept_bounds = box_bounds.swept(sweep);
+        let mut tris = Vec::with_capacity(12);
+        for [a, b, c] in BOX_TRIS {
+            if let Some(tri) = Triangle::new([corners[a], corners[b], corners[c]]) {
+                tris.push(tri);
+            }
+        }
+        if tris.is_empty() {
+            return None;
+        }
+        let mut best: Option<PanelObstacleHit> = None;
+        for current_cell in swept_bounds.cells() {
+            let Some(indices) = self.world.cells.get(&current_cell) else {
+                continue;
+            };
+            for &index in indices {
+                let obstacle = &self.world.faces[index];
+                if !swept_bounds.intersects(obstacle.bounds)
+                    || cell(swept_bounds.min.max(obstacle.bounds.min)) != current_cell
+                {
+                    continue;
+                }
+                let transformed;
+                let fixed = if let Some(anchor) = obstacle.billboard_anchor {
+                    transformed = Triangle::new(
+                        obstacle
+                            .triangle
+                            .vertices
+                            .map(|offset| anchor + self.billboard.transform(offset)),
+                    );
+                    let Some(triangle) = &transformed else {
+                        continue;
+                    };
+                    triangle
+                } else {
+                    &obstacle.triangle
+                };
+                for moving in &tris {
+                    if !moving.bounds.swept(sweep).intersects(fixed.bounds) {
+                        continue;
+                    }
+                    let Some(mut impact) = sweep_triangle(moving, fixed, sweep) else {
+                        continue;
+                    };
+                    if sweep != Vec3::ZERO && impact.time < 0.0 && obstacle.kind == ObstacleKind::Fixed {
+                        // Still report genuine overlap if box is already penetrating an obstacle
+                        if impact.time < -0.5 {
+                            continue;
+                        }
+                    }
+                    impact.time = impact.time.max(0.0);
+                    let point = contact_point(*moving, *fixed, sweep * impact.time);
+                    let normal = obstacle
+                        .trunk_center
+                        .and_then(|center| (point.xz() - center).try_normalize())
+                        .map_or(impact.normal, |radial| vec3(radial.x, 0.0, radial.y));
+                    if best.as_ref().is_none_or(|old| impact.time < old.time) {
+                        best = Some(PanelObstacleHit {
+                            point,
+                            normal,
+                            time: impact.time,
+                        });
+                    }
+                }
+            }
+        }
+        best
     }
 
     fn contacts(
@@ -992,6 +1207,7 @@ impl<'a> NearbyObstacles<'a> {
                         sweep: impact,
                         moving,
                         fixed: *fixed,
+                        face_index: index,
                         trunk_center: obstacle.trunk_center,
                         prop,
                     };
@@ -1228,6 +1444,48 @@ fn sweep_triangle(moving: &Triangle, fixed: &Triangle, travel: Vec3) -> Option<S
     })
 }
 
+fn closest_point_on_triangle(point: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = point - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = point - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return a + ab * v;
+    }
+    let cp = point - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}
+
 #[cfg(test)]
 impl CarCollider {
     pub fn single(faces: Vec<[Vec3; 3]>) -> Self {
@@ -1235,6 +1493,7 @@ impl CarCollider {
             PartMount {
                 wheel: None,
                 pivot: Vec3::ZERO,
+                panel: None,
             },
             faces,
         )])
@@ -1267,6 +1526,7 @@ mod tests {
             PartMount {
                 wheel: Some(0),
                 pivot: Vec3::ZERO,
+                panel: None,
             },
             vec![triangle],
         )]);
@@ -1400,5 +1660,113 @@ mod tests {
             ..pose
         };
         assert!(obstacles.cast(&car, shifted, Vec3::Z * 10.0).is_some());
+    }
+
+    #[test]
+    fn panel_collider_follows_panel_transform_and_vanishes_when_detached() {
+        let mirror_tri = [
+            vec3(0.95, 0.5, 0.5),
+            vec3(0.95, 0.5, 0.3),
+            vec3(0.95, 0.7, 0.4),
+        ];
+        let mut car = CarCollider::new([(
+            PartMount {
+                wheel: None,
+                pivot: Vec3::ZERO,
+                panel: Some(5),
+            },
+            vec![mirror_tri],
+        )]);
+        let mut world = Obstacles::default();
+        world.insert_trunk(vec3(0.95, 0.0, 5.0), 3.0, 0.15);
+        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        let pose = CarPose {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            wheels: [WheelPose::default(); 4],
+        };
+        // Attached mirror hits the trunk.
+        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_some());
+
+        // Shifted/dangling mirror moves away from the trunk line -> misses.
+        let mut transforms = [Some(Mat4::IDENTITY); PANEL_COUNT];
+        transforms[5] = Some(Mat4::from_translation(vec3(-0.6, 0.0, 0.0)));
+        car.set_panel_transforms(transforms);
+        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_none());
+
+        // Detached mirror (None) -> no ghost hitbox at all.
+        transforms[5] = None;
+        car.set_panel_transforms(transforms);
+        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_none());
+    }
+
+    #[test]
+    fn smooth_panel_seam_uses_face_normal_instead_of_edge_snag() {
+        // Two adjacent vertical fence panels in the XY/XZ plane meeting at x = 0,
+        // with the second panel bending slightly (~3 deg) inward toward -Z.
+        let mut world = Obstacles::default();
+        let a0 = vec3(-5.0, 0.0, 0.0);
+        let a1 = vec3(0.0, 0.0, 0.0);
+        let a2 = vec3(0.0, 2.0, 0.0);
+        let a3 = vec3(-5.0, 2.0, 0.0);
+        world.insert([a0, a1, a2], None);
+        world.insert([a0, a2, a3], None);
+        let b1 = vec3(5.0, 0.0, -0.25);
+        let b2 = vec3(5.0, 2.0, -0.25);
+        world.insert([a1, b1, b2], None);
+        world.insert([a1, b2, a2], None);
+
+        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        // Thin car front-left bumper triangle straddling z = 0 slightly while moving along +X.
+        let car = CarCollider::single(vec![[
+            vec3(-0.2, 0.0, 0.95),
+            vec3(-0.2, 0.0, 1.01),
+            vec3(-0.2, 0.5, 1.01),
+        ]]);
+        let pose = CarPose {
+            position: vec3(0.0, 0.5, -1.0),
+            rotation: Quat::IDENTITY,
+            wheels: [WheelPose::default(); 4],
+        };
+        let hit = obstacles
+            .cast(&car, pose, vec3(0.5, 0.0, 0.0))
+            .expect("contact attendu sur la couture");
+        assert!(
+            hit.response_normal.z < -0.9,
+            "la normale de réaction doit repousser latéralement (-Z), pas accrocher en frontal : {:?}",
+            hit.response_normal
+        );
+    }
+
+    #[test]
+    fn exposed_panel_end_preserves_head_on_normal() {
+        // Single vertical panel with an exposed free end at x = 0 (no neighbor).
+        let mut world = Obstacles::default();
+        let b0 = vec3(0.0, 0.0, 0.0);
+        let b1 = vec3(5.0, 0.0, 0.0);
+        let b2 = vec3(5.0, 2.0, 0.0);
+        let b3 = vec3(0.0, 2.0, 0.0);
+        world.insert([b0, b1, b2], None);
+        world.insert([b0, b2, b3], None);
+
+        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        let car = CarCollider::single(vec![[
+            vec3(-0.2, 0.0, 0.95),
+            vec3(-0.2, 0.0, 1.05),
+            vec3(-0.2, 0.5, 1.05),
+        ]]);
+        let pose = CarPose {
+            position: vec3(0.0, 0.5, -1.0),
+            rotation: Quat::IDENTITY,
+            wheels: [WheelPose::default(); 4],
+        };
+        let hit = obstacles
+            .cast(&car, pose, vec3(0.5, 0.0, 0.0))
+            .expect("contact attendu sur l'extrémité libre");
+        assert!(
+            hit.response_normal.x < -0.9,
+            "une extrémité libre doit conserver sa normale frontale (-X) : {:?}",
+            hit.response_normal
+        );
     }
 }

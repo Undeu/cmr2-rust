@@ -1,0 +1,1009 @@
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+use super::super::debug_font::DebugFontAtlas;
+use super::super::lens_types::{LensFrameParams, LensTelemetry, LensTuningConfig};
+use super::super::rt::RT_MAX_TEXTURES;
+use super::super::types::{HdrConfig, LightingParams, SkyCelestialUniforms, Vec3};
+use super::color::generate_lens_dirt_rgba8;
+use super::hdr::{
+    probe_display_hdr, read_env_hdr_overrides, resolve_hdr_state, select_present_mode,
+};
+use super::layouts::{GpuLayouts, create_bind_group_layouts};
+use super::pipelines::{GpuPipelines, create_pipelines};
+use super::profiler::GpuProfiler;
+use super::{
+    DepthResolveUniforms, EyeAdaptUniforms, GpuState, GpuVertex, LensUniforms, SHADOW_CASCADES,
+    SHADOW_MAP_SIZE, ScenePostUniforms, TargetKind, TonemapUniforms,
+};
+
+impl GpuState {
+    pub fn new(window: Arc<Window>, requested_samples: i32, hdr_config: HdrConfig) -> Self {
+        let env_backend = std::env::var("CMR2_BACKEND")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase());
+        let env_rt_override = std::env::var("CMR2_RT_REFLECTIONS")
+            .ok()
+            .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" | "false" => Some(false),
+                "1" | "on" | "true" => Some(true),
+                _ => None,
+            });
+        let env_lens_override = if cfg!(feature = "demo") {
+            None
+        } else {
+            std::env::var("CMR2_LENS_EFFECTS")
+                .ok()
+                .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+                    "0" | "off" | "false" => Some(false),
+                    "1" | "on" | "true" => Some(true),
+                    _ => None,
+                })
+        };
+        let backends = match env_backend.as_deref() {
+            Some("dx12") => wgpu::Backends::DX12,
+            Some("vulkan") => wgpu::Backends::VULKAN,
+            _ => wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+        };
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = backends;
+        desc.backend_options = wgpu::BackendOptions {
+            dx12: wgpu::Dx12BackendOptions {
+                shader_compiler: wgpu::Dx12Compiler::Fxc,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let instance = wgpu::Instance::new(desc);
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("Création de surface wgpu impossible");
+
+        let rt_required_features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let adapter_supports_rt = |a: &wgpu::Adapter| -> bool {
+            if !a.features().contains(rt_required_features) {
+                return false;
+            }
+            let l = a.limits();
+            l.max_binding_array_elements_per_shader_stage >= RT_MAX_TEXTURES as u32
+                && l.max_blas_primitive_count >= 500_000
+                && l.max_blas_geometry_count >= 512
+                && l.max_tlas_instance_count >= 16
+                && l.max_acceleration_structures_per_shader_stage >= 1
+        };
+
+        // Prefer a hardware adapter with RT ray queries (typically Vulkan on RTX GPUs, zero DXC DLLs),
+        // without sacrificing HDR when another hardware adapter supports HDR on an HDR-enabled display.
+        let adapter = {
+            let hw_adapters: Vec<wgpu::Adapter> = pollster::block_on(instance.enumerate_adapters(backends))
+                .into_iter()
+                .filter(|a| {
+                    a.is_surface_supported(&surface)
+                        && a.get_info().device_type != wgpu::DeviceType::Cpu
+                })
+                .collect();
+            let any_hdr_active = hw_adapters.iter().any(|a| {
+                let p = probe_display_hdr(&surface, a);
+                p.hdr_supported && p.display_hdr_enabled
+            });
+            let force_backend = env_backend.is_some();
+            let rt_hw = hw_adapters.iter().position(|a| {
+                if !adapter_supports_rt(a) {
+                    return false;
+                }
+                if any_hdr_active && !force_backend {
+                    let p = probe_display_hdr(&surface, a);
+                    p.hdr_supported
+                } else {
+                    true
+                }
+            });
+            if let Some(idx) = rt_hw {
+                hw_adapters.into_iter().nth(idx).unwrap()
+            } else if let Some(first) = hw_adapters.into_iter().next() {
+                first
+            } else {
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                    ..Default::default()
+                }))
+                .expect("Aucun adaptateur GPU compatible wgpu")
+            }
+        };
+
+        let rt_supported = adapter_supports_rt(&adapter);
+        let profile_enabled = !cfg!(feature = "demo")
+            && std::env::var("CMR2_PROFILE").as_deref() == Ok("1");
+        let ts_supported = profile_enabled
+            && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let (mut required_features, required_limits, experimental_features) = if rt_supported {
+            let al = adapter.limits();
+            let mut lim = wgpu::Limits::default();
+            lim.max_binding_array_elements_per_shader_stage = RT_MAX_TEXTURES as u32;
+            lim.max_blas_primitive_count = al.max_blas_primitive_count.min(4_000_000);
+            lim.max_blas_geometry_count = al.max_blas_geometry_count.min(4_096);
+            lim.max_tlas_instance_count = al.max_tlas_instance_count.min(4_096);
+            lim.max_acceleration_structures_per_shader_stage =
+                al.max_acceleration_structures_per_shader_stage.min(16);
+            lim.max_buffers_and_acceleration_structures_per_shader_stage = lim
+                .max_buffers_and_acceleration_structures_per_shader_stage
+                .max(16)
+                .min(al.max_buffers_and_acceleration_structures_per_shader_stage);
+            lim.max_storage_buffers_per_shader_stage = lim
+                .max_storage_buffers_per_shader_stage
+                .max(8)
+                .min(al.max_storage_buffers_per_shader_stage);
+            lim.max_storage_buffer_binding_size = al
+                .max_storage_buffer_binding_size
+                .min(256 * 1024 * 1024);
+            (
+                rt_required_features,
+                lim,
+                unsafe { wgpu::ExperimentalFeatures::enabled() },
+            )
+        } else {
+            (
+                wgpu::Features::empty(),
+                wgpu::Limits::default(),
+                wgpu::ExperimentalFeatures::disabled(),
+            )
+        };
+        if ts_supported {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("cmr2-device"),
+            required_features,
+            required_limits,
+            experimental_features,
+            ..Default::default()
+        }))
+        .expect("Création du device wgpu impossible");
+
+        let size = window.inner_size();
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+
+        let caps = surface.get_capabilities(&adapter);
+        let sdr_swapchain_format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .unwrap_or_else(|| caps.formats[0].remove_srgb_suffix());
+
+        let probe = probe_display_hdr(&surface, &adapter);
+        let env_hdr = read_env_hdr_overrides();
+        let (
+            output_hdr_active,
+            effective_peak_nits,
+            effective_scene_paper_white_nits,
+            effective_ui_paper_white_nits,
+        ) = resolve_hdr_state(hdr_config, probe, env_hdr);
+        let output_format = if output_hdr_active {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let scene_paper_white_scale = effective_scene_paper_white_nits / 80.0;
+        let ui_paper_white_scale = effective_ui_paper_white_nits / 80.0;
+        let peak_ratio = (effective_peak_nits / effective_scene_paper_white_nits).max(1.0);
+
+        let present_mode = select_present_mode(&caps.present_modes);
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: if output_hdr_active {
+                wgpu::TextureFormat::Rgba16Float
+            } else {
+                sdr_swapchain_format
+            },
+            width,
+            height,
+            present_mode,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 1,
+            color_space: if output_hdr_active {
+                wgpu::SurfaceColorSpace::ExtendedSrgbLinear
+            } else {
+                wgpu::SurfaceColorSpace::Srgb
+            },
+        };
+        surface.configure(&device, &surface_config);
+        let adapter_info = adapter.get_info();
+        eprintln!(
+            "GPU wgpu : {} ({:?}) | RT Ray Queries : {} | {}",
+            adapter_info.name,
+            adapter_info.backend,
+            if rt_supported { "actifs" } else { "indisponibles" },
+            if output_hdr_active {
+                format!(
+                    "HDR scRGB actif (pic {:.0} nits, blancs {:.0} nits, UI {:.0} nits)",
+                    effective_peak_nits,
+                    effective_scene_paper_white_nits,
+                    effective_ui_paper_white_nits,
+                )
+            } else {
+                "SDR".to_owned()
+            },
+        );
+
+        let env_msaa = if cfg!(feature = "demo") {
+            None
+        } else {
+            std::env::var("CMR2_MSAA")
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .filter(|&n| matches!(n, 1 | 4))
+        };
+        let desired_samples = env_msaa.unwrap_or_else(|| if requested_samples >= 4 { 4 } else { 1 });
+        let hdr_msaa_samples = if desired_samples > 1 {
+            let features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+            if features.flags.sample_count_supported(desired_samples) {
+                desired_samples
+            } else {
+                1
+            }
+        } else {
+            1
+        };
+
+        let uniform_stride = device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(256);
+
+        let layouts = create_bind_group_layouts(&device, hdr_msaa_samples);
+        let GpuLayouts {
+            texture_layout,
+            scene_pass_layout,
+            light_pass_layout,
+            draw_uniform_layout,
+            shadow_pass_layout,
+            ui_uniform_layout,
+            depth_resolve_layout,
+            eye_adapt_layout,
+            bloom_layout,
+            lens_flare_layout,
+            scene_post_layout,
+            tonemap_layout,
+            blit_layout,
+            sky_celestial_layout,
+            sky_lut_gen_layout,
+        } = layouts;
+
+        let sampler_linear_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            anisotropy_clamp: 1,
+            ..Default::default()
+        });
+        let sampler_nearest_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nearest-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            anisotropy_clamp: 1,
+            ..Default::default()
+        });
+        let sampler_linear_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear-repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            anisotropy_clamp: 1,
+            ..Default::default()
+        });
+        let sampler_mip_af16_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mip-af16-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        let sampler_mip_af16_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mip-af16-repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        let sampler_shadow = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("csm-shadow-cmp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
+        let sampler_sky_lut = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sky-lut-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let sky_lut_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sky-view-lut"),
+            size: wgpu::Extent3d {
+                width: 192,
+                height: 96,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let sky_lut_view = sky_lut_texture.create_view(&Default::default());
+        let trans_lut_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atmo-trans-lut"),
+            size: wgpu::Extent3d {
+                width: 128,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let trans_lut_view = trans_lut_texture.create_view(&Default::default());
+        let ms_lut_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("atmo-ms-lut"),
+            size: wgpu::Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let ms_lut_view = ms_lut_texture.create_view(&Default::default());
+        let sky_lut_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky-lut-uniforms"),
+            size: std::mem::size_of::<super::super::types::SkyLutUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sky_lut_gen_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-lut-gen-bg"),
+            layout: &sky_lut_gen_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&trans_lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&ms_lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler_linear_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: sky_lut_uniform_buf.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            // Initialize Sky-View LUT with neutral sky blue so no uninitialized read can ever occur.
+            let mut init_lut = Vec::with_capacity(192 * 96 * 8);
+            let px: [u8; 8] = [
+                0x00, 0x35, // ~0.3125 R
+                0x00, 0x38, // 0.5000 G
+                0x00, 0x3b, // 0.8750 B
+                0x00, 0x3c, // 1.0000 A
+            ];
+            for _ in 0..(192 * 96) {
+                init_lut.extend_from_slice(&px);
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &sky_lut_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &init_lut,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(192 * 8),
+                    rows_per_image: Some(96),
+                },
+                wgpu::Extent3d {
+                    width: 192,
+                    height: 96,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+
+        let celestial_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky-celestial-uniforms"),
+            size: std::mem::size_of::<SkyCelestialUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &celestial_uniform_buf,
+            0,
+            bytemuck::bytes_of(&SkyCelestialUniforms::default()),
+        );
+
+        let upload_embedded_srgb_tex = |label: &str, bytes: &[u8]| -> (wgpu::Texture, wgpu::TextureView) {
+            let img = image::load_from_memory(bytes)
+                .expect("embedded celestial texture must decode")
+                .to_rgba8();
+            let (tw, th) = img.dimensions();
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: tw,
+                    height: th,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                img.as_raw(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(tw * 4),
+                    rows_per_image: Some(th),
+                },
+                wgpu::Extent3d {
+                    width: tw,
+                    height: th,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&Default::default());
+            (tex, view)
+        };
+        let (moon_texture, moon_view) = upload_embedded_srgb_tex(
+            "moon-albedo-tex",
+            include_bytes!("../../../data/moon_albedo.jpg"),
+        );
+        let (milky_way_texture, milky_way_view) = upload_embedded_srgb_tex(
+            "milky-way-gal-tex",
+            include_bytes!("../../../data/milky_way_gal.jpg"),
+        );
+        let sky_celestial_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-celestial-bg"),
+            layout: &sky_celestial_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: celestial_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&moon_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&milky_way_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler_sky_lut),
+                },
+            ],
+        });
+
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("csm-shadow-map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: SHADOW_CASCADES,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_array_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("csm-shadow-array-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            base_array_layer: 0,
+            array_layer_count: Some(SHADOW_CASCADES),
+            ..Default::default()
+        });
+        let shadow_layer_views = std::array::from_fn(|layer| {
+            shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("csm-shadow-layer-view"),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
+
+        // Initialize both CSM shadow layers to 1.0 immediately so SetupCar / CMR2_SHADOWS=0
+        // never read uninitialized depth.
+        {
+            let mut init_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("init-shadow-clear"),
+            });
+            for view in &shadow_layer_views {
+                let _rpass = init_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("init-shadow-clear-pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            queue.submit(std::iter::once(init_enc.finish()));
+        }
+
+        let layouts_ref = GpuLayouts {
+            texture_layout,
+            scene_pass_layout,
+            light_pass_layout,
+            draw_uniform_layout,
+            shadow_pass_layout,
+            ui_uniform_layout,
+            depth_resolve_layout,
+            eye_adapt_layout,
+            bloom_layout,
+            lens_flare_layout,
+            scene_post_layout,
+            tonemap_layout,
+            blit_layout,
+            sky_celestial_layout,
+            sky_lut_gen_layout,
+        };
+        let pipes = create_pipelines(
+            &device,
+            &layouts_ref,
+            hdr_msaa_samples,
+            rt_supported,
+            sdr_swapchain_format,
+        );
+        let GpuLayouts {
+            texture_layout,
+            scene_pass_layout,
+            light_pass_layout,
+            draw_uniform_layout,
+            shadow_pass_layout,
+            ui_uniform_layout,
+            depth_resolve_layout,
+            eye_adapt_layout,
+            bloom_layout,
+            lens_flare_layout,
+            scene_post_layout,
+            tonemap_layout,
+            blit_layout,
+            sky_celestial_layout: _,
+            sky_lut_gen_layout: _,
+        } = layouts_ref;
+        let GpuPipelines {
+            pipelines_main,
+            pipelines_rt,
+            rt_layout,
+            pipelines_main_rt,
+            pipeline_shadow_opaque,
+            pipeline_shadow_alpha,
+            pipeline_depth_resolve,
+            pipeline_eye_adapt,
+            pipeline_bloom_down_first,
+            pipeline_bloom_down,
+            pipeline_bloom_up,
+            pipeline_lens_flare,
+            pipeline_scene_post,
+            pipeline_sky_lut,
+            pipeline_tonemap_sdr,
+            pipeline_tonemap_hdr,
+            pipeline_tonemap_overlay_sdr,
+            pipeline_tonemap_overlay_hdr,
+            pipeline_ui2d_sdr,
+            pipeline_ui2d_hdr,
+            pipeline_blit_sdr,
+            pipeline_blit_hdr,
+        } = pipes;
+        let initial_tonemap_u = TonemapUniforms {
+            params: [
+                scene_paper_white_scale,
+                peak_ratio,
+                if output_hdr_active { 1.0 } else { 0.0 },
+                0.0,
+            ],
+            post_params: [0.0; 4],
+            post_params2: [0.0; 4],
+        };
+        let tonemap_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tonemap-ub"),
+            contents: bytemuck::bytes_of(&initial_tonemap_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let depth_resolve_u = DepthResolveUniforms {
+            params: [hdr_msaa_samples, 0, 0, 0],
+        };
+        let depth_resolve_uniform_buf =
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("depth-resolve-ub"),
+                contents: bytemuck::bytes_of(&depth_resolve_u),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let initial_eye_adapt_u = EyeAdaptUniforms {
+            params0: [1.0 / 60.0, 0.5, 0.45, 0.0],
+            params1: [1.0, 0.24, 3.0, 1.1],
+        };
+        let eye_adapt_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("eye-adapt-ub"),
+            contents: bytemuck::bytes_of(&initial_eye_adapt_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let initial_lens_u = LensUniforms {
+            sun_screen: [-10.0, -10.0, 0.0, 0.005],
+            sun_color_vis: [1.0, 1.0, 1.0, 0.0],
+            params0: [16.0 / 9.0, 0.0, 0.0, 0.0],
+            params1: [0.0, 0.0, 1.0, 1.0],
+            params2: [width as f32, height as f32, 0.0, 0.0],
+        };
+        let lens_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lens-flare-ub"),
+            contents: bytemuck::bytes_of(&initial_lens_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let initial_scene_post_u = ScenePostUniforms {
+            curr_to_prev: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            cam_params: [0.1, 1000.0, 16.0 / 9.0, 0.0],
+            dof_params: [0.0, 6.0, 1.0, 0.0],
+            motion_drop: [0.0, 0.0, 0.0, 0.0],
+            exhaust_params: [-10.0, -10.0, 0.0, 0.0],
+        };
+        let scene_post_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene-post-ub"),
+            contents: bytemuck::bytes_of(&initial_scene_post_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let lens_dirt_size = 512u32;
+        let lens_dirt_rgba = generate_lens_dirt_rgba8(lens_dirt_size);
+        let lens_dirt_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lens-dirt-tex"),
+            size: wgpu::Extent3d {
+                width: lens_dirt_size,
+                height: lens_dirt_size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &lens_dirt_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &lens_dirt_rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(lens_dirt_size * 4),
+                rows_per_image: Some(lens_dirt_size),
+            },
+            wgpu::Extent3d {
+                width: lens_dirt_size,
+                height: lens_dirt_size,
+                depth_or_array_layers: 1,
+            },
+        );
+        let lens_dirt_view = lens_dirt_texture.create_view(&Default::default());
+
+        let targets = Self::create_offscreen_targets(
+            &device,
+            &queue,
+            &depth_resolve_layout,
+            &depth_resolve_uniform_buf,
+            &eye_adapt_layout,
+            &eye_adapt_uniform_buf,
+            &bloom_layout,
+            &lens_flare_layout,
+            &lens_uniform_buf,
+            &lens_dirt_view,
+            &scene_post_layout,
+            &scene_post_uniform_buf,
+            &tonemap_layout,
+            &tonemap_uniform_buf,
+            &blit_layout,
+            &sampler_linear_clamp,
+            &sampler_nearest_clamp,
+            width,
+            height,
+            hdr_msaa_samples,
+            output_format,
+        );
+
+        let dyn_vertex_cap = 65_536;
+        let dyn_index_cap = 131_072;
+        let dyn_uniform_cap = (uniform_stride as usize) * 2048;
+
+        let dyn_vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dyn-vb"),
+            size: (dyn_vertex_cap * std::mem::size_of::<GpuVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dyn_index_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dyn-ib"),
+            size: (dyn_index_cap * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dyn_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dyn-ub"),
+            size: dyn_uniform_cap as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (scene_pass_bg, light_pass_bg, draw_uniform_bg, shadow_pass_bg, ui_uniform_bg) =
+            Self::create_uniform_bind_groups(
+                &device,
+                &scene_pass_layout,
+                &light_pass_layout,
+                &draw_uniform_layout,
+                &shadow_pass_layout,
+                &ui_uniform_layout,
+                &shadow_array_view,
+                &sampler_shadow,
+                &sky_lut_view,
+                &sampler_sky_lut,
+                &dyn_uniform_buf,
+            );
+
+        let white_texture = Self::create_texture_raw(
+            &device,
+            &queue,
+            &texture_layout,
+            &sampler_nearest_clamp,
+            1,
+            1,
+            &[255, 255, 255, 255],
+            false,
+            false,
+            false,
+        );
+        let debug_font = DebugFontAtlas::build();
+        let debug_font_texture = Self::create_texture_raw(
+            &device,
+            &queue,
+            &texture_layout,
+            &sampler_linear_clamp,
+            debug_font.width,
+            debug_font.height,
+            &debug_font.rgba,
+            false,
+            false,
+            false,
+        );
+
+        let profiler = profile_enabled.then(|| GpuProfiler::new(&device, &queue, ts_supported));
+
+        Self {
+            adapter,
+            device,
+            queue,
+            surface,
+            surface_config,
+            sdr_swapchain_format,
+            hdr_msaa_samples,
+            uniform_stride,
+            hdr_supported: probe.hdr_supported,
+            display_hdr_enabled: probe.display_hdr_enabled,
+            detected_peak_nits: probe.detected_peak_nits,
+            detected_sdr_white_nits: probe.detected_sdr_white_nits,
+            display_hdr_config: hdr_config,
+            output_hdr_active,
+            output_format,
+            effective_peak_nits,
+            effective_scene_paper_white_nits,
+            effective_ui_paper_white_nits,
+            scene_paper_white_scale,
+            ui_paper_white_scale,
+            peak_ratio,
+            tonemap_uniform_buf,
+            depth_resolve_uniform_buf,
+            eye_adapt_uniform_buf,
+            lens_uniform_buf,
+            scene_post_uniform_buf,
+            texture_layout,
+            scene_pass_layout,
+            light_pass_layout,
+            draw_uniform_layout,
+            shadow_pass_layout,
+            ui_uniform_layout,
+            depth_resolve_layout,
+            eye_adapt_layout,
+            bloom_layout,
+            lens_flare_layout,
+            scene_post_layout,
+            tonemap_layout,
+            blit_layout,
+            rt_layout,
+            sampler_linear_clamp,
+            sampler_nearest_clamp,
+            sampler_linear_repeat,
+            sampler_mip_af16_clamp,
+            sampler_mip_af16_repeat,
+            sampler_shadow,
+            sampler_sky_lut,
+            shadow_texture,
+            shadow_array_view,
+            shadow_layer_views,
+            sky_lut_texture,
+            sky_lut_view,
+            trans_lut_texture,
+            ms_lut_texture,
+            sky_lut_uniform_buf,
+            sky_lut_gen_bg,
+            sky_lut_dirty: false,
+            celestial_uniform_buf,
+            _moon_texture: moon_texture,
+            _milky_way_texture: milky_way_texture,
+            sky_celestial_bg,
+            _lens_dirt_texture: lens_dirt_texture,
+            lens_dirt_view,
+            pipelines_main,
+            pipelines_main_rt,
+            pipelines_rt,
+            pipeline_shadow_opaque,
+            pipeline_shadow_alpha,
+            pipeline_depth_resolve,
+            pipeline_eye_adapt,
+            pipeline_bloom_down_first,
+            pipeline_bloom_down,
+            pipeline_bloom_up,
+            pipeline_lens_flare,
+            pipeline_scene_post,
+            pipeline_sky_lut,
+            pipeline_tonemap_sdr,
+            pipeline_tonemap_hdr,
+            pipeline_tonemap_overlay_sdr,
+            pipeline_tonemap_overlay_hdr,
+            pipeline_ui2d_sdr,
+            pipeline_ui2d_hdr,
+            pipeline_blit_sdr,
+            pipeline_blit_hdr,
+            white_texture,
+            debug_font,
+            debug_font_texture,
+            targets,
+            render_targets: Vec::new(),
+            dyn_vertex_buf,
+            dyn_vertex_cap,
+            dyn_index_buf,
+            dyn_index_cap,
+            dyn_uniform_buf,
+            dyn_uniform_cap,
+            scene_pass_bg,
+            light_pass_bg,
+            draw_uniform_bg,
+            shadow_pass_bg,
+            ui_uniform_bg,
+            cpu_vertices: Vec::with_capacity(16_384),
+            cpu_indices: Vec::with_capacity(32_768),
+            cpu_uniforms: Vec::with_capacity(65_536),
+            last_pass_uniform: None,
+            last_draw_uniform: None,
+            passes: Vec::with_capacity(16),
+            main_color_initialized: false,
+            active_target: TargetKind::Main,
+            active_camera_mvp: None,
+            active_camera_eye: Vec3::ZERO,
+            active_camera_fovy: 60.0_f32.to_radians(),
+            active_camera_z_near: 0.1,
+            active_camera_z_far: 1000.0,
+            active_viewport: None,
+            active_scissor: None,
+            active_material: None,
+            active_lighting: LightingParams::default(),
+            active_lens_params: LensFrameParams::default(),
+            active_shadow_pass: None,
+            lens_effects_enabled: true,
+            env_lens_override,
+            review_lens_override: None,
+            lens_tuning: if !cfg!(feature = "demo") && std::env::var_os("CMR2_LENS_REVIEW").is_none() {
+                LensTuningConfig::load_default().unwrap_or_default()
+            } else {
+                LensTuningConfig::default()
+            },
+            exposure_ping: 0,
+            exposure_needs_reset: true,
+            prev_camera_vp: None,
+            prev_camera_profile: None,
+            last_lens_telemetry: LensTelemetry::default(),
+            post_time_sec: 0.0,
+            rt_supported,
+            rt_reflections_enabled: true,
+            env_rt_override,
+            rt_scene: None,
+            next_rt_scene_id: 1,
+            profiler,
+        }
+    }
+
+
+}

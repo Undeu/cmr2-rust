@@ -48,11 +48,52 @@
       0.96,
       1.18
     ],
-    "tire_grip_scale": [
-      1.0,
-      1.08
-    ]
+    "steering_compliance_scale": 0.8
   },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 118.0,
+      "droop_mm": 68.0,
+      "spring_n_per_mm": 51.0,
+      "compression_n_s_per_m": 4000.0,
+      "rebound_n_s_per_m": 5900.0,
+      "bar_diameter_mm": 15.0,
+      "camber_offset_deg": 1.5,
+      "toe_in_offset_deg": -0.05,
+      "damper": {
+        "compression_knee_mps": 0.35,
+        "rebound_knee_mps": 0.85,
+        "hydraulic_window_mm": 36.0,
+        "hydraulic_n_s_per_m": 18000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.0,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.0
+      }
+    },
+    {
+      "bump_mm": 120.0,
+      "droop_mm": 66.0,
+      "spring_n_per_mm": 48.0,
+      "compression_n_s_per_m": 3700.0,
+      "rebound_n_s_per_m": 5700.0,
+      "bar_diameter_mm": 13.6,
+      "camber_offset_deg": 0.7,
+      "toe_in_offset_deg": 0.0,
+      "damper": {
+        "compression_knee_mps": 0.42,
+        "rebound_knee_mps": 0.90,
+        "hydraulic_window_mm": 36.0,
+        "hydraulic_n_s_per_m": 21000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 2.8,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.0
+      }
+    }
+  ],
   "engine": {
     "idle_rpm": 1050,
     "redline_rpm": 8300,
@@ -129,6 +170,11 @@
       ]
     ]
   },
+  "tarmac_rear_differential": [
+    40.0,
+    0.20,
+    0.14
+  ],
   "brake_torque_nm": 1980,
   "front_brake_share": 0.56,
   "underbody_clearance_m": 0.17,

@@ -1,12 +1,104 @@
-use macroquad::math::{Vec2, vec2};
+use glam::{Vec2, vec2};
 use sdl3::{
-    EventPump, GamepadSubsystem, JoystickSubsystem, Sdl,
+    EventPump, GamepadSubsystem, HapticSubsystem, JoystickSubsystem, Sdl,
     event::Event,
     gamepad::{Axis, Gamepad},
-    joystick::JoystickId,
+    haptic::Haptic,
+    joystick::{Joystick, JoystickId},
 };
+use serde::{Deserialize, Serialize};
 
 pub use sdl3::gamepad::Button;
+
+pub const PAD_BIND_BUTTONS: [Button; 13] = BUTTONS;
+
+pub fn button_name(button: Button) -> &'static str {
+    match button {
+        Button::South => "South",
+        Button::East => "East",
+        Button::West => "West",
+        Button::North => "North",
+        Button::Start => "Start",
+        Button::LeftShoulder => "LeftShoulder",
+        Button::RightShoulder => "RightShoulder",
+        Button::RightStick => "RightStick",
+        Button::DPadLeft => "DPadLeft",
+        Button::DPadRight => "DPadRight",
+        Button::DPadUp => "DPadUp",
+        Button::DPadDown => "DPadDown",
+        Button::Back => "Back",
+        _ => "Unknown",
+    }
+}
+
+pub fn button_from_name(name: &str) -> Option<Button> {
+    BUTTONS.into_iter().find(|&b| button_name(b) == name)
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WheelConfig {
+    pub enabled: bool,
+    pub ffb_gain: f32,
+    pub steer_axis: u8,
+    pub throttle_axis: u8,
+    pub brake_axis: u8,
+    pub invert_pedals: bool,
+    pub deadzone: f32,
+}
+
+impl Default for WheelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ffb_gain: 0.7,
+            steer_axis: 0,
+            throttle_axis: 1,
+            brake_axis: 2,
+            invert_pedals: true,
+            deadzone: 0.01,
+        }
+    }
+}
+
+/// Computes normalized `(low_freq, high_freq)` gamepad rumble intensities in `[0.0, 1.0]`.
+pub fn compute_rumble(
+    speed_mps: f32,
+    surface_roughness: f32,
+    slip: f32,
+    impact_energy_j: f32,
+    intensity: f32,
+) -> (f32, f32) {
+    let scale = intensity.clamp(0.0, 1.0);
+    if scale <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let speed_factor = (speed_mps.abs() / 35.0).clamp(0.0, 1.0);
+    let rough = surface_roughness.clamp(0.0, 1.0) * speed_factor;
+    let impact = (impact_energy_j / 12_000.0).clamp(0.0, 1.0);
+    let slip_factor = slip.clamp(0.0, 1.0) * speed_factor;
+    let low = (impact * 0.95 + rough * 0.42).clamp(0.0, 1.0) * scale;
+    let high = (impact * 0.65 + rough * 0.55 + slip_factor * 0.35).clamp(0.0, 1.0) * scale;
+    (low, high)
+}
+
+/// Computes normalized steering-wheel FFB torque in `[-1.0, 1.0]` from road torque, aligning moment, and impacts.
+pub fn compute_ffb_torque(
+    road_torque: f32,
+    aligning_moment: f32,
+    impact_energy_j: f32,
+    speed_mps: f32,
+    gain: f32,
+) -> f32 {
+    let gain = gain.clamp(0.0, 1.0);
+    if gain <= 0.0 {
+        return 0.0;
+    }
+    let speed_scale = (speed_mps.abs() / 4.0).clamp(0.15, 1.0);
+    let base = (road_torque * 0.06 + aligning_moment * 0.012) * speed_scale;
+    let shock = (impact_energy_j / 15_000.0).clamp(0.0, 0.5) * road_torque.signum();
+    ((base + shock) * gain).clamp(-1.0, 1.0)
+}
 
 const MENU_AXES: [(Button, Axis, i16); 4] = [
     (Button::DPadLeft, Axis::LeftX, -1),
@@ -45,6 +137,7 @@ pub struct PadInput {
     pub look: Vec2,
     pub throttle: f32,
     pub brake: f32,
+    pub wheel_active: bool,
 }
 
 impl PadInput {
@@ -54,6 +147,10 @@ impl PadInput {
 
     pub fn pressed(&self, button: Button) -> bool {
         self.pressed & bit(button) != 0
+    }
+
+    pub fn first_pressed_button(&self) -> Option<Button> {
+        BUTTONS.into_iter().find(|&b| self.pressed(b))
     }
 
     pub fn navigate(&self, direction: Button) -> bool {
@@ -135,49 +232,165 @@ impl Gamepads {
             .as_mut()
             .map_or_else(PadInput::default, |devices| devices.poll(focused()))
     }
+
+    pub fn set_wheel_config(&mut self, config: WheelConfig) {
+        if let Some(devices) = &mut self.0 {
+            devices.wheel_config = config;
+        }
+    }
+
+    pub fn set_rumble(&mut self, low: f32, high: f32, duration_ms: u32) {
+        if let Some(devices) = &mut self.0 {
+            devices.set_rumble(low, high, duration_ms);
+        }
+    }
+
+    pub fn stop_rumble(&mut self) {
+        self.set_rumble(0.0, 0.0, 0);
+    }
+
+    pub fn set_ffb(&mut self, torque: f32) {
+        if let Some(devices) = &mut self.0 {
+            devices.set_ffb(torque);
+        }
+    }
+
+    pub fn stop_ffb(&mut self) {
+        self.set_ffb(0.0);
+    }
+}
+
+struct HapticWheel {
+    haptic: Haptic,
+    constant_effect_id: Option<sdl3::sys::haptic::SDL_HapticEffectID>,
+}
+
+impl HapticWheel {
+    fn open(subsystem: &HapticSubsystem, joystick_id: JoystickId) -> Option<Self> {
+        let haptic = subsystem.open_from_joystick_id(joystick_id.into()).ok()?;
+        let constant_effect_id = unsafe {
+            let features = sdl3::sys::haptic::SDL_GetHapticFeatures(haptic.raw());
+            if features & u32::from(sdl3::sys::haptic::SDL_HAPTIC_CONSTANT.0) != 0 {
+                let mut effect: sdl3::sys::haptic::SDL_HapticEffect = std::mem::zeroed();
+                effect.r#type = sdl3::sys::haptic::SDL_HAPTIC_CONSTANT;
+                effect.constant.r#type = sdl3::sys::haptic::SDL_HAPTIC_CONSTANT;
+                effect.constant.direction.r#type = sdl3::sys::haptic::SDL_HAPTIC_CARTESIAN;
+                effect.constant.direction.dir = [1, 0, 0];
+                effect.constant.length = sdl3::sys::haptic::SDL_HAPTIC_INFINITY;
+                effect.constant.level = 0;
+                let id = sdl3::sys::haptic::SDL_CreateHapticEffect(haptic.raw(), &effect);
+                if id.0 >= 0 {
+                    let _ = sdl3::sys::haptic::SDL_RunHapticEffect(
+                        haptic.raw(),
+                        id,
+                        sdl3::sys::haptic::SDL_HAPTIC_INFINITY,
+                    );
+                    Some(id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        Some(Self {
+            haptic,
+            constant_effect_id,
+        })
+    }
+
+    fn set_torque(&mut self, torque: f32) {
+        let torque = torque.clamp(-1.0, 1.0);
+        if let Some(id) = self.constant_effect_id {
+            unsafe {
+                let mut effect: sdl3::sys::haptic::SDL_HapticEffect = std::mem::zeroed();
+                effect.r#type = sdl3::sys::haptic::SDL_HAPTIC_CONSTANT;
+                effect.constant.r#type = sdl3::sys::haptic::SDL_HAPTIC_CONSTANT;
+                effect.constant.direction.r#type = sdl3::sys::haptic::SDL_HAPTIC_CARTESIAN;
+                effect.constant.direction.dir = [1, 0, 0];
+                effect.constant.length = sdl3::sys::haptic::SDL_HAPTIC_INFINITY;
+                effect.constant.level = (torque * i16::MAX as f32).round() as i16;
+                let _ = sdl3::sys::haptic::SDL_UpdateHapticEffect(self.haptic.raw(), id, &effect);
+            }
+        } else if torque.abs() > 0.02 {
+            self.haptic.rumble_play(torque.abs(), 80);
+        } else {
+            self.haptic.rumble_stop();
+        }
+    }
 }
 
 struct Devices {
     pads: Vec<(JoystickId, Gamepad)>,
+    wheels: Vec<(JoystickId, Joystick, Option<HapticWheel>)>,
     events: EventPump,
     gamepads: GamepadSubsystem,
     joysticks: JoystickSubsystem,
+    haptic: Option<HapticSubsystem>,
     _sdl: Sdl,
     held: u32,
     directions: u32,
     focused: bool,
+    rumble_active: bool,
+    ffb_active: bool,
+    wheel_config: WheelConfig,
 }
 
 impl Devices {
     fn new() -> Result<Self, sdl3::Error> {
         let sdl = sdl3::init()?;
-        // SDL only handles controllers. Macroquad retains ownership of the window.
+        // SDL only handles controllers, steering wheels, and haptics; winit retains ownership of the window.
         let mut devices = Self {
             pads: Vec::new(),
+            wheels: Vec::new(),
             events: sdl.event_pump()?,
             gamepads: sdl.gamepad()?,
             joysticks: sdl.joystick()?,
+            haptic: sdl.haptic().ok(),
             _sdl: sdl,
             held: 0,
             directions: 0,
             focused: false,
+            rumble_active: false,
+            ffb_active: false,
+            wheel_config: WheelConfig::default(),
         };
         for id in devices.gamepads.gamepads()? {
             devices.add(id);
+        }
+        if let Ok(ids) = devices.joysticks.joysticks() {
+            for id in ids {
+                if !devices.gamepads.is_gamepad(id) {
+                    devices.add(id);
+                }
+            }
         }
         Ok(devices)
     }
 
     fn add(&mut self, id: JoystickId) {
         if !self.gamepads.is_gamepad(id) {
+            if self.wheels.iter().any(|(open, _, _)| *open == id) {
+                return;
+            }
             if let Ok(raw) = self.joysticks.open(id) {
-                eprintln!(
-                    "Périphérique sans mapping SDL : {} ({})",
-                    raw.name(),
-                    raw.guid()
-                );
+                if raw.num_axes() >= 1 {
+                    let haptic = self
+                        .haptic
+                        .as_ref()
+                        .and_then(|sub| HapticWheel::open(sub, id));
+                    eprintln!(
+                        "Volant / joystick brut détecté : {} ({}, {} axes, FFB={})",
+                        raw.name(),
+                        raw.guid(),
+                        raw.num_axes(),
+                        haptic.is_some()
+                    );
+                    self.wheels.push((id, raw, haptic));
+                }
             }
         } else if !self.pads.iter().any(|(open, _)| *open == id) {
+            self.wheels.retain(|(open, _, _)| *open != id);
             match self.gamepads.open(id) {
                 Ok(pad) => {
                     let name = pad.name().unwrap_or_else(|| "Manette".into());
@@ -193,11 +406,80 @@ impl Devices {
         }
     }
 
+    fn set_rumble(&mut self, low: f32, high: f32, duration_ms: u32) {
+        let low = low.clamp(0.0, 1.0);
+        let high = high.clamp(0.0, 1.0);
+        let active = self.focused && (low > 0.005 || high > 0.005) && duration_ms > 0;
+        if !active && !self.rumble_active {
+            return;
+        }
+        self.rumble_active = active;
+        let lo = if active { (low * 65535.0).round() as u16 } else { 0 };
+        let hi = if active { (high * 65535.0).round() as u16 } else { 0 };
+        let dur = if active { duration_ms } else { 0 };
+        for (_, pad) in &mut self.pads {
+            let _ = pad.set_rumble(lo, hi, dur);
+        }
+    }
+
+    fn set_ffb(&mut self, torque: f32) {
+        let active = self.focused && self.wheel_config.enabled && torque.abs() > 0.005;
+        if !active && !self.ffb_active {
+            return;
+        }
+        self.ffb_active = active;
+        let value = if active { torque } else { 0.0 };
+        for (_, _, haptic) in &mut self.wheels {
+            if let Some(wheel) = haptic {
+                wheel.set_torque(value);
+            }
+        }
+    }
+
+    fn read_wheel(&self, wheel: &Joystick, input: &mut PadInput) {
+        if !self.wheel_config.enabled {
+            return;
+        }
+        let cfg = self.wheel_config;
+        let axes = wheel.num_axes();
+        if u32::from(cfg.steer_axis) < axes
+            && let Ok(raw) = wheel.axis(u32::from(cfg.steer_axis))
+        {
+            let steer = -deadzone(f32::from(raw) / 32767.0, cfg.deadzone.clamp(0.0, 0.2));
+            if steer.abs() > input.steer.abs() {
+                input.steer = steer;
+                input.wheel_active = true;
+            }
+        }
+        let read_pedal = |axis_idx: u8| -> f32 {
+            if u32::from(axis_idx) < axes
+                && let Ok(raw) = wheel.axis(u32::from(axis_idx))
+            {
+                let norm = ((f32::from(raw) + 32768.0) / 65535.0).clamp(0.0, 1.0);
+                if cfg.invert_pedals { 1.0 - norm } else { norm }
+            } else {
+                0.0
+            }
+        };
+        if axes >= 3 {
+            let throttle = read_pedal(cfg.throttle_axis);
+            let brake = read_pedal(cfg.brake_axis);
+            if throttle > 0.02 || brake > 0.02 {
+                input.wheel_active = true;
+            }
+            input.throttle = input.throttle.max(throttle);
+            input.brake = input.brake.max(brake);
+        }
+    }
+
     fn poll(&mut self, focused: bool) -> PadInput {
         while let Some(event) = self.events.poll_event() {
             match event {
                 Event::JoyDeviceAdded { which, .. } if !self.gamepads.is_gamepad(which) => {
                     self.add(which);
+                }
+                Event::JoyDeviceRemoved { which, .. } => {
+                    self.wheels.retain(|(id, _, _)| *id != which);
                 }
                 Event::GamepadAdded { which, .. } => self.add(which),
                 Event::GamepadRemoved { which, .. } => self.pads.retain(|(id, _)| *id != which),
@@ -208,7 +490,10 @@ impl Devices {
         for (_, pad) in &self.pads {
             input.read(pad);
         }
-        input.steering_assist &= !input.digital_steering;
+        for (_, wheel, _) in &self.wheels {
+            self.read_wheel(wheel, &mut input);
+        }
+        input.steering_assist &= !input.digital_steering && !input.wheel_active;
         let directions = input.navigation;
         if focused && self.focused {
             input.pressed = input.buttons & !self.held;
@@ -219,6 +504,10 @@ impl Devices {
         self.held = input.buttons;
         self.directions = directions;
         self.focused = focused;
+        if !focused {
+            self.set_rumble(0.0, 0.0, 0);
+            self.set_ffb(0.0);
+        }
         if focused { input } else { PadInput::default() }
     }
 }
@@ -228,7 +517,7 @@ fn focused() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     let mut owner = 0;
-    // The foreground HWND belongs to Macroquad, so SDL cannot test its focus.
+    // The foreground HWND belongs to winit, so SDL cannot test its focus.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut owner)) };
     owner == std::process::id()
 }
@@ -248,6 +537,7 @@ mod tests {
         let mut devices = Devices::new().unwrap();
         devices.poll(true);
         devices.pads.clear(); // Isolate the test from physical controllers already connected.
+        devices.wheels.clear();
         devices.poll(true);
 
         let description = VirtualJoystickDescription::new()
@@ -313,6 +603,9 @@ mod tests {
         assert!((0.117..0.119).contains(&devices.poll(true).steer));
         pad.set_virtual_axis(Axis::LeftX as u32, 8_192).unwrap();
         assert!((-0.119..-0.117).contains(&devices.poll(true).steer));
+        pad.set_virtual_axis(Axis::LeftX as u32, i16::MIN)
+            .unwrap();
+        assert_eq!(devices.poll(true).steer, 1.0);
 
         let background = devices.poll(false);
         assert_eq!(background.throttle, 0.0);
@@ -350,5 +643,31 @@ mod tests {
         let input = devices.poll(true);
         assert_eq!(input.steer, -1.0);
         assert_eq!(input.throttle, 1.0);
+    }
+
+    #[test]
+    fn computes_rumble_and_ffb_torque_within_bounds() {
+        assert_eq!(compute_rumble(20.0, 0.8, 0.5, 10_000.0, 0.0), (0.0, 0.0));
+        let (lo_tarmac, hi_tarmac) = compute_rumble(25.0, 0.05, 0.0, 0.0, 1.0);
+        let (lo_gravel, hi_gravel) = compute_rumble(25.0, 0.85, 0.4, 0.0, 1.0);
+        let (lo_hit, hi_hit) = compute_rumble(25.0, 0.1, 0.0, 14_000.0, 1.0);
+        assert!(lo_gravel > lo_tarmac && hi_gravel > hi_tarmac);
+        assert!(lo_hit > 0.8 && hi_hit > 0.5);
+        assert!(lo_hit <= 1.0 && hi_hit <= 1.0);
+
+        assert_eq!(compute_ffb_torque(5.0, 10.0, 0.0, 20.0, 0.0), 0.0);
+        let left = compute_ffb_torque(8.0, 15.0, 0.0, 25.0, 0.8);
+        let right = compute_ffb_torque(-8.0, -15.0, 0.0, 25.0, 0.8);
+        assert!(left > 0.0 && left <= 1.0);
+        assert!(right < 0.0 && right >= -1.0);
+        assert!((left + right).abs() < 1e-4);
+    }
+
+    #[test]
+    fn button_name_roundtrips_all_bindable_buttons() {
+        for button in PAD_BIND_BUTTONS {
+            let name = button_name(button);
+            assert_eq!(button_from_name(name), Some(button));
+        }
     }
 }

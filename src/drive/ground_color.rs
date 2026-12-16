@@ -1,16 +1,158 @@
 use std::{collections::HashMap, io::Cursor};
 
+use glam::*;
 use image_dds::{ddsfile::Dds, image_from_dds};
-use macroquad::prelude::*;
+
+use crate::Result;
+use crate::gfx::{Color, Image};
+#[cfg(test)]
+use crate::gfx::{BLUE, RED};
 
 use super::stage_model::GroundMaterial;
-use crate::Result;
 
 const CELL_SIZE: f32 = 16.0;
+const MIP_MAX_DIM: usize = 32;
+const VERTICAL_GAP_MAX_M: f32 = 1.15;
+
+#[derive(Clone)]
+struct DownsampledTexture {
+    width: usize,
+    height: usize,
+    pixels_linear: Vec<[f32; 3]>,
+}
+
+impl DownsampledTexture {
+    fn from_rgba(width: usize, height: usize, pixels: &[u8]) -> Option<Self> {
+        if width == 0 || height == 0 || pixels.len() < width * height * 4 {
+            return None;
+        }
+        let mut fallback_sum = [0.0_f64; 3];
+        let mut fallback_weight = 0.0_f64;
+        for px in pixels.chunks_exact(4).take(width * height) {
+            let a = f64::from(px[3]);
+            if a <= 0.0 {
+                continue;
+            }
+            fallback_weight += a;
+            for i in 0..3 {
+                fallback_sum[i] += f64::from(srgb_u8_to_linear(px[i])) * a;
+            }
+        }
+        if fallback_weight <= 0.0 {
+            return None;
+        }
+        let fallback = [
+            (fallback_sum[0] / fallback_weight) as f32,
+            (fallback_sum[1] / fallback_weight) as f32,
+            (fallback_sum[2] / fallback_weight) as f32,
+        ];
+
+        let gw = width.min(MIP_MAX_DIM).max(1);
+        let gh = height.min(MIP_MAX_DIM).max(1);
+        if gw == 1 && gh == 1 {
+            return Some(Self {
+                width: 1,
+                height: 1,
+                pixels_linear: vec![fallback],
+            });
+        }
+
+        let mut grid = vec![fallback; gw * gh];
+        for gy in 0..gh {
+            let y0 = gy * height / gh;
+            let y1 = ((gy + 1) * height / gh).max(y0 + 1).min(height);
+            for gx in 0..gw {
+                let x0 = gx * width / gw;
+                let x1 = ((gx + 1) * width / gw).max(x0 + 1).min(width);
+                let mut sum = [0.0_f64; 3];
+                let mut weight = 0.0_f64;
+                for y in y0..y1 {
+                    let row = y * width;
+                    for x in x0..x1 {
+                        let base = (row + x) * 4;
+                        let a = f64::from(pixels[base + 3]);
+                        if a <= 0.0 {
+                            continue;
+                        }
+                        weight += a;
+                        for i in 0..3 {
+                            sum[i] += f64::from(srgb_u8_to_linear(pixels[base + i])) * a;
+                        }
+                    }
+                }
+                if weight > 0.0 {
+                    grid[gy * gw + gx] = [
+                        (sum[0] / weight) as f32,
+                        (sum[1] / weight) as f32,
+                        (sum[2] / weight) as f32,
+                    ];
+                }
+            }
+        }
+
+        Some(Self {
+            width: gw,
+            height: gh,
+            pixels_linear: grid,
+        })
+    }
+
+    #[cfg(test)]
+    fn from_solid_color(color: Color) -> Self {
+        Self {
+            width: 1,
+            height: 1,
+            pixels_linear: vec![[
+                srgb_to_linear(color.r),
+                srgb_to_linear(color.g),
+                srgb_to_linear(color.b),
+            ]],
+        }
+    }
+
+    fn sample(&self, uv: Vec2) -> Color {
+        if self.width == 1 && self.height == 1 {
+            return linear_to_srgb_color(self.pixels_linear[0]);
+        }
+        let u = uv.x.rem_euclid(1.0);
+        let v = uv.y.rem_euclid(1.0);
+        let fx = u * self.width as f32 - 0.5;
+        let fy = v * self.height as f32 - 0.5;
+        let x0 = fx.floor() as isize;
+        let y0 = fy.floor() as isize;
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+
+        let ix0 = x0.rem_euclid(self.width as isize) as usize;
+        let ix1 = (x0 + 1).rem_euclid(self.width as isize) as usize;
+        let iy0 = y0.rem_euclid(self.height as isize) as usize;
+        let iy1 = (y0 + 1).rem_euclid(self.height as isize) as usize;
+
+        let c00 = self.pixels_linear[iy0 * self.width + ix0];
+        let c10 = self.pixels_linear[iy0 * self.width + ix1];
+        let c01 = self.pixels_linear[iy1 * self.width + ix0];
+        let c11 = self.pixels_linear[iy1 * self.width + ix1];
+
+        let mut lin = [0.0_f32; 3];
+        for i in 0..3 {
+            let top = c00[i] + (c10[i] - c00[i]) * tx;
+            let bot = c01[i] + (c11[i] - c01[i]) * tx;
+            lin[i] = top + (bot - top) * ty;
+        }
+        linear_to_srgb_color(lin)
+    }
+}
+
+struct GroundFace {
+    positions: [Vec3; 3],
+    uvs: [Vec2; 3],
+    tex_idx: usize,
+}
 
 #[derive(Default)]
 pub(super) struct GroundColors {
-    faces: Vec<([Vec3; 3], Color)>,
+    textures: Vec<DownsampledTexture>,
+    faces: Vec<GroundFace>,
     cells: HashMap<IVec2, Vec<usize>>,
 }
 
@@ -18,27 +160,49 @@ fn cell(point: Vec2) -> IVec2 {
     (point / CELL_SIZE).floor().as_ivec2()
 }
 
+use crate::gfx::color_space::{
+    linear_to_srgb_f32 as linear_to_srgb, srgb_to_linear_f32 as srgb_to_linear,
+    srgb_u8_to_linear_f32 as srgb_u8_to_linear,
+};
+
+fn linear_to_srgb_color(rgb: [f32; 3]) -> Color {
+    Color::new(
+        linear_to_srgb(rgb[0]),
+        linear_to_srgb(rgb[1]),
+        linear_to_srgb(rgb[2]),
+        1.0,
+    )
+}
+
 impl GroundColors {
     pub fn new(materials: &[GroundMaterial]) -> Result<Self> {
         let mut result = Self::default();
         for material in materials.iter().filter(|m| !m.vertices.is_empty()) {
-            let pixels = if material.texture.starts_with(b"DDS ") {
-                image_from_dds(&Dds::read(Cursor::new(&material.texture))?, 0)?.into_raw()
+            let (width, height, pixels) = if material.texture.starts_with(b"DDS ") {
+                let img = image_from_dds(&Dds::read(Cursor::new(&material.texture))?, 0)?;
+                (img.width() as usize, img.height() as usize, img.into_raw())
             } else {
-                Image::from_file_with_format(&material.texture, None)?.bytes
+                let img = Image::from_file_with_format(&material.texture, None)?;
+                (usize::from(img.width), usize::from(img.height), img.bytes)
             };
-            let Some(color) = average(&pixels) else {
+            let Some(tex) = DownsampledTexture::from_rgba(width, height, &pixels) else {
                 continue;
             };
+            let tex_idx = result.textures.len();
+            result.textures.push(tex);
             for triangle in material.vertices.chunks_exact(3) {
-                result.insert(std::array::from_fn(|i| triangle[i].position), color);
+                result.insert_face(
+                    std::array::from_fn(|i| triangle[i].position),
+                    std::array::from_fn(|i| triangle[i].uv),
+                    tex_idx,
+                );
             }
         }
         Ok(result)
     }
 
-    fn insert(&mut self, points: [Vec3; 3], color: Color) {
-        let [a, b, c] = points.map(|p| p.xz());
+    fn insert_face(&mut self, positions: [Vec3; 3], uvs: [Vec2; 3], tex_idx: usize) {
+        let [a, b, c] = positions.map(|p| p.xz());
         let min = cell(a.min(b).min(c));
         let max = cell(a.max(b).max(c));
         for x in min.x..=max.x {
@@ -49,15 +213,28 @@ impl GroundColors {
                     .push(self.faces.len());
             }
         }
-        self.faces.push((points, color));
+        self.faces.push(GroundFace {
+            positions,
+            uvs,
+            tex_idx,
+        });
+    }
+
+    #[cfg(test)]
+    fn insert(&mut self, points: [Vec3; 3], color: Color) {
+        let tex_idx = self.textures.len();
+        self.textures.push(DownsampledTexture::from_solid_color(color));
+        self.insert_face(points, [Vec2::ZERO; 3], tex_idx);
     }
 
     pub fn at(&self, point: Vec3) -> Option<Color> {
         let mut nearest = None;
-        // Avoid borrowing the colour of another floor or the underside of a bridge.
-        let mut gap = 0.35;
+        // Avoid borrowing the colour of another floor or the underside of a bridge,
+        // while tolerating minor HPC-vs-visual mesh height offsets.
+        let mut gap = VERTICAL_GAP_MAX_M;
         for &index in self.cells.get(&cell(point.xz()))? {
-            let ([a, b, c], color) = self.faces[index];
+            let face = &self.faces[index];
+            let [a, b, c] = face.positions;
             let ab = b - a;
             let ac = c - a;
             let area = ab.xz().perp_dot(ac.xz());
@@ -73,31 +250,13 @@ impl GroundColors {
             let distance = (a.y + u * ab.y + v * ac.y - point.y).abs();
             if distance < gap {
                 gap = distance;
-                nearest = Some(color);
+                let w0 = (1.0 - u - v).clamp(0.0, 1.0);
+                let uv = face.uvs[0] * w0 + face.uvs[1] * u.clamp(0.0, 1.0) + face.uvs[2] * v.clamp(0.0, 1.0);
+                nearest = Some(self.textures[face.tex_idx].sample(uv));
             }
         }
         nearest
     }
-}
-
-fn average(pixels: &[u8]) -> Option<Color> {
-    let mut sum = [0.0_f64; 3];
-    let mut weight = 0.0;
-    for pixel in pixels.chunks_exact(4) {
-        let alpha = f64::from(pixel[3]);
-        weight += alpha;
-        for i in 0..3 {
-            sum[i] += f64::from(pixel[i]) * alpha;
-        }
-    }
-    (weight > 0.0).then(|| {
-        Color::new(
-            (sum[0] / weight / 255.0) as f32,
-            (sum[1] / weight / 255.0) as f32,
-            (sum[2] / weight / 255.0) as f32,
-            1.0,
-        )
-    })
 }
 
 #[cfg(test)]
@@ -106,9 +265,17 @@ mod tests {
 
     #[test]
     fn texture_average_ignores_transparent_pixels() {
-        let color = average(&[255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 0]).unwrap();
-        assert_eq!(color, Color::new(0.5, 0.0, 0.5, 1.0));
-        assert!(average(&[255, 0, 0, 0]).is_none());
+        let tex = DownsampledTexture::from_rgba(
+            3,
+            1,
+            &[255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 0],
+        )
+        .unwrap();
+        // Sample center of texel 2 (transparent green falls back to linear avg of red + blue).
+        let color = tex.sample(vec2(5.0 / 6.0, 0.5));
+        assert!((color.r - color.b).abs() < 1e-4);
+        assert!(color.r > 0.7 && color.g < 1e-4);
+        assert!(DownsampledTexture::from_rgba(1, 1, &[255, 0, 0, 0]).is_none());
     }
 
     #[test]
@@ -121,9 +288,44 @@ mod tests {
         ];
         colors.insert(triangle, RED);
         colors.insert(triangle.map(|p| p + Vec3::Y * 4.0), BLUE);
-        assert_eq!(colors.at(Vec3::ZERO), Some(RED));
-        assert_eq!(colors.at(Vec3::Y * 4.0), Some(BLUE));
+        let c0 = colors.at(Vec3::ZERO).unwrap();
+        assert!((c0.r - RED.r).abs() < 1e-5 && (c0.g - RED.g).abs() < 1e-5 && (c0.b - RED.b).abs() < 1e-5);
+        let c4 = colors.at(Vec3::Y * 4.0).unwrap();
+        assert!((c4.r - BLUE.r).abs() < 1e-5 && (c4.g - BLUE.g).abs() < 1e-5 && (c4.b - BLUE.b).abs() < 1e-5);
         assert_eq!(colors.at(vec3(1.8, 0.0, 1.8)), None);
         assert_eq!(colors.at(Vec3::Y * 2.0), None);
+    }
+
+    #[test]
+    fn uv_sampling_distinguishes_split_texture_regions() {
+        // 4x1 texture: left half white snow, right half warm brown gravel.
+        let pixels: Vec<u8> = [
+            [245, 248, 255, 255],
+            [245, 248, 255, 255],
+            [130, 82, 42, 255],
+            [130, 82, 42, 255],
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut colors = GroundColors::default();
+        let tex_idx = colors.textures.len();
+        colors
+            .textures
+            .push(DownsampledTexture::from_rgba(4, 1, &pixels).unwrap());
+        colors.insert_face(
+            [vec3(-4.0, 0.0, -4.0), vec3(4.0, 0.0, -4.0), vec3(-4.0, 0.0, 4.0)],
+            [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)],
+            tex_idx,
+        );
+        colors.insert_face(
+            [vec3(4.0, 0.0, -4.0), vec3(4.0, 0.0, 4.0), vec3(-4.0, 0.0, 4.0)],
+            [vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0)],
+            tex_idx,
+        );
+        let snow_side = colors.at(vec3(-2.5, 0.0, 0.0)).unwrap();
+        let gravel_side = colors.at(vec3(2.5, 0.0, 0.0)).unwrap();
+        assert!(snow_side.r > 0.9 && snow_side.b > 0.9);
+        assert!(gravel_side.r > 0.45 && gravel_side.r < 0.60 && gravel_side.b < 0.25);
     }
 }

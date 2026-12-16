@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use glam::*;
 
 use super::{
     obstacles::Impact,
@@ -11,6 +11,8 @@ use super::{
 
 const BREAK_HEIGHT: f32 = 0.34;
 const BREAK_IMPULSE: f32 = 28_000.0;
+/// Timber utility pole fracture energy (Kent & Strother, SAE 980214: 10–50 kJ).
+const POLE_FRACTURE_ENERGY_J: f32 = 25_000.0;
 pub(super) const MAX_LEAN: f32 = 81.0_f32.to_radians();
 const LINEAR_FROM: f32 = 0.16;
 const YIELD_RATIO: f32 = 0.12;
@@ -19,9 +21,42 @@ const PLASTIC_FRACTION: f32 = 0.75;
 const BEND_TIME: f32 = 0.20;
 const RECOVERY_TIME: f32 = 0.55;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PoleProfile {
+    pub break_impulse: f32,
+    pub fracture_energy_j: f32,
+    pub break_height: f32,
+    pub plastic_fraction: f32,
+}
+
+impl PoleProfile {
+    pub const TIMBER: Self = Self {
+        break_impulse: BREAK_IMPULSE,
+        fracture_energy_j: POLE_FRACTURE_ENERGY_J,
+        break_height: BREAK_HEIGHT,
+        plastic_fraction: PLASTIC_FRACTION,
+    };
+
+    pub const METAL_LAMP: Self = Self {
+        break_impulse: 20_000.0,
+        fracture_energy_j: 16_000.0,
+        break_height: 0.30,
+        plastic_fraction: 0.85,
+    };
+
+    pub const LIGHT_POST: Self = Self {
+        break_impulse: 14_000.0,
+        fracture_energy_j: 10_000.0,
+        break_height: 0.28,
+        plastic_fraction: 0.80,
+    };
+}
+
 pub(super) struct Pole {
     pub foot: Vec3,
     pub height: f32,
+    pub(super) profile: PoleProfile,
+    pub(super) bump_cooldown: f32,
     support: Vec<Vec3>,
     lean: Vec3,
     previous_lean: Vec3,
@@ -56,10 +91,17 @@ impl Fall {
 }
 
 impl Pole {
-    fn new(foot: Vec3, height: f32, support: Vec<Vec3>) -> Self {
+    pub(super) fn new_with_profile(
+        foot: Vec3,
+        height: f32,
+        support: Vec<Vec3>,
+        profile: PoleProfile,
+    ) -> Self {
         Self {
             foot,
             height,
+            profile,
+            bump_cooldown: 0.0,
             support,
             lean: Vec3::ZERO,
             previous_lean: Vec3::ZERO,
@@ -70,7 +112,7 @@ impl Pole {
     }
 
     fn pivot(&self) -> Vec3 {
-        self.foot + Vec3::Y * BREAK_HEIGHT
+        self.foot + Vec3::Y * self.profile.break_height
     }
 
     pub fn reset(&mut self) {
@@ -79,6 +121,7 @@ impl Pole {
         self.permanent_lean = Vec3::ZERO;
         self.bend = None;
         self.fall = None;
+        self.bump_cooldown = 0.0;
     }
 
     pub fn intact(&self) -> bool {
@@ -92,7 +135,7 @@ impl Pole {
         hit: Impact,
         travel: Vec3,
         terrain: &Terrain,
-    ) {
+    ) -> Option<(Vec3, f32)> {
         let point = hit.point;
         let time = hit.time;
         let normal = hit.response_normal;
@@ -100,35 +143,47 @@ impl Pole {
         let rotation = car.pose().rotation;
         let center = car.position - travel * (1.0 - time) + rotation * axles.center_of_mass;
         let arm = point - center;
-        let velocity = vec3(car.velocity.x, car.vertical_speed, car.velocity.y);
+        let velocity = car.velocity;
         let approach = -(velocity + (rotation * car.angular_speed).cross(arm)).dot(normal);
         if approach <= 0.0 || direction == Vec3::ZERO {
-            return;
+            return None;
         }
 
         let chassis = axles.chassis;
-        let impulse = approach / chassis.inverse_mass_at(rotation, arm, normal);
+        let inv_mass_at = chassis.inverse_mass_at(rotation, arm, normal);
+        let impulse = approach / inv_mass_at;
         self.strike(direction, impulse, terrain);
         if self.intact() {
             // Keep the tangential displacement so a graze can slide around the pole.
             car.position -= normal * (travel.dot(normal) * (1.0 - time)).min(0.0);
         }
-        let reaction = normal * impulse.min(BREAK_IMPULSE);
+        let break_impulse = self.profile.break_impulse;
+        let reaction_mag = impulse.min(break_impulse);
+        let reaction = normal * reaction_mag;
         let velocity_change = chassis.inverse_mass() * reaction;
-        car.velocity += velocity_change.xz();
-        car.vertical_speed += velocity_change.y;
+        car.velocity += velocity_change;
         car.angular_speed +=
             rotation.conjugate() * chassis.inverse_inertia(rotation, arm.cross(reaction));
         car.scenery_hits = car.scenery_hits.saturating_add(1);
-        car.impacts.scenery.record(
+        // Exact kinetic energy dissipated by impulse J_r against approach speed v_n:
+        // ΔE = J_r * (v_n - 0.5 * J_r * inv_mass_at), minus fracture work.
+        let dissipated_j =
+            (reaction_mag * (approach - 0.5 * reaction_mag * inv_mass_at)).max(0.0);
+        let ratio = (reaction_mag / break_impulse).clamp(0.0, 1.0);
+        let pole_absorbed_j = self.profile.fracture_energy_j * ratio * ratio;
+        let car_energy_j = (dissipated_j - pole_absorbed_j).max(0.5 * dissipated_j);
+        car.impacts.scenery.record_with_energy(
             velocity_change.length(),
+            car_energy_j,
             (rotation.conjugate() * arm).x,
             point,
+            normal,
         );
+        Some((direction, impulse))
     }
 
-    fn strike(&mut self, direction: Vec3, impulse: f32, terrain: &Terrain) {
-        let ratio = impulse / BREAK_IMPULSE;
+    pub(super) fn strike(&mut self, direction: Vec3, impulse: f32, terrain: &Terrain) {
+        let ratio = impulse / self.profile.break_impulse;
         if ratio >= 1.0 {
             // At large angles, the existing lean determines where the mast will land.
             let axis = if self.lean.length() > 8.0_f32.to_radians() {
@@ -137,7 +192,8 @@ impl Pole {
                 Vec3::Y.cross(direction)
             };
             let angle = self.lean.dot(axis).max(0.0);
-            let shift = (Quat::from_scaled_axis(self.lean) * Vec3::Y - Vec3::Y) * BREAK_HEIGHT;
+            let shift =
+                (Quat::from_scaled_axis(self.lean) * Vec3::Y - Vec3::Y) * self.profile.break_height;
             let direction = axis.cross(Vec3::Y);
             self.fall = Some(Fall {
                 direction,
@@ -175,7 +231,7 @@ impl Pole {
         let limit = self.clearance_limit(peak.normalize_or_zero(), terrain);
         let peak = peak.clamp_length_max(limit);
         let permanent = if ratio > YIELD_RATIO {
-            PLASTIC_FRACTION
+            self.profile.plastic_fraction
         } else {
             0.0
         };
@@ -226,13 +282,15 @@ impl Pole {
 
     pub fn step(&mut self, terrain: &Terrain) {
         self.previous_lean = self.lean;
+        self.bump_cooldown = (self.bump_cooldown - STEP).max(0.0);
         let pivot = self.pivot();
         if let Some(fall) = &mut self.fall {
             if fall.stopped {
                 return;
             }
             let axis = Vec3::Y.cross(fall.direction);
-            fall.speed += (1.5 * GRAVITY / (self.height - BREAK_HEIGHT)) * fall.angle.sin() * STEP;
+            fall.speed +=
+                (1.5 * GRAVITY / (self.height - self.profile.break_height)) * fall.angle.sin() * STEP;
             let next = (fall.angle + fall.speed * STEP).min(1.9);
             let touches_ground = |angle| {
                 let pivot = pivot + fall.shift(angle);
@@ -304,7 +362,9 @@ impl Pole {
     pub fn fallen_segment(&self) -> Option<(Vec3, Vec3)> {
         let fall = self.fall.as_ref().filter(|fall| fall.stopped)?;
         let axis = Vec3::Y.cross(fall.direction);
-        let stem = Quat::from_axis_angle(axis, fall.angle) * Vec3::Y * (self.height - BREAK_HEIGHT);
+        let stem = Quat::from_axis_angle(axis, fall.angle)
+            * Vec3::Y
+            * (self.height - self.profile.break_height);
         Some((self.pivot() + fall.shift(fall.angle), stem))
     }
 }
@@ -319,6 +379,13 @@ pub(super) struct PoleFace<M> {
 // Split the placed model at its shaft. The clipped triangles preserve the
 // original position, UVs and normals in the upright pose.
 pub(super) fn split_pole<M: Copy>(faces: &[(M, [StageVertex; 3])]) -> (Pole, Vec<PoleFace<M>>) {
+    split_pole_with_profile(faces, PoleProfile::TIMBER)
+}
+
+pub(super) fn split_pole_with_profile<M: Copy>(
+    faces: &[(M, [StageVertex; 3])],
+    profile: PoleProfile,
+) -> (Pole, Vec<PoleFace<M>>) {
     let vertices = faces.iter().flat_map(|(_, face)| face.iter());
     let bottom = vertices
         .clone()
@@ -333,7 +400,7 @@ pub(super) fn split_pole<M: Copy>(faces: &[(M, [StageVertex; 3])]) -> (Pole, Vec
         |(low, high), v| (low.min(v.position), high.max(v.position)),
     );
     let foot = ((low + high) * 0.5).with_y(bottom);
-    let cut = foot + Vec3::Y * BREAK_HEIGHT;
+    let cut = foot + Vec3::Y * profile.break_height;
     let cut_normal = vec3(-0.26, 1.0, 0.31).normalize();
     let mut split = Vec::new();
     let mut support = Vec::new();
@@ -404,7 +471,7 @@ pub(super) fn split_pole<M: Copy>(faces: &[(M, [StageVertex; 3])]) -> (Pole, Vec
             }
         }
     }
-    (Pole::new(foot, top - bottom, support), split)
+    (Pole::new_with_profile(foot, top - bottom, support, profile), split)
 }
 
 #[cfg(test)]
@@ -419,7 +486,12 @@ fn utility_pole_recovers_elastically_and_keeps_a_plastic_set() {
         ],
         [(0, vec![[0, 1, 2], [0, 2, 3]])],
     );
-    let mut pole = Pole::new(Vec3::ZERO, 7.35, vec![Vec3::Y * (7.35 - BREAK_HEIGHT)]);
+    let mut pole = Pole::new_with_profile(
+        Vec3::ZERO,
+        7.35,
+        vec![Vec3::Y * (7.35 - BREAK_HEIGHT)],
+        PoleProfile::TIMBER,
+    );
     let measure = |pole: &mut Pole, direction: Vec3, ratio| {
         pole.strike(direction, BREAK_IMPULSE * ratio, &terrain);
         let mut peak = 0.0_f32;
@@ -505,7 +577,7 @@ fn france_utility_poles_use_the_installed_placements_and_collider() -> crate::Re
         let mut final_pose = None;
         for _ in 0..500 {
             let before = car;
-            car.position += vec3(car.velocity.x, 0.0, car.velocity.y) * STEP;
+            car.position += vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
             step_props(
                 &mut data.stage.props,
                 &data.obstacles,
@@ -515,6 +587,7 @@ fn france_utility_poles_use_the_installed_placements_and_collider() -> crate::Re
                 before,
                 &mut car,
                 axles,
+                None,
             );
             final_pose = data
                 .stage
@@ -563,6 +636,9 @@ fn utility_pole_families_load_across_installed_stages() -> crate::Result<()> {
     for (country, stage, textures, expected) in [
         ("Finland", "fin01hi", "finhit", 0),
         ("Finland", "fin03hi", "finhit", 12),
+        ("Finland", "fin05hi", "finhit", 12),
+        ("Finland", "fin06hi", "finhit", 6),
+        ("Finland", "fin08hi", "finhit", 12),
         ("Italy", "ita02hi", "itahit", 6),
         ("Kenya", "ken01hi", "kenhit", 6),
         ("Sweden", "swe01hi", "swehit", 55),

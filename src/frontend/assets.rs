@@ -1,10 +1,10 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs, io,
     path::{Path, PathBuf},
 };
 
-use macroquad::prelude::*;
+use crate::gfx::*;
 
 use super::menu::{CARS, COUNTRIES, PARTS, Selection};
 use crate::{Result, archive, decode, field, u16_at, u32_at};
@@ -17,11 +17,13 @@ pub const LEGAL: &str = "CountrySpecific/Europe/FEres1024E.bfl";
 pub const HUD: &str = "Game/Bigfiles/com1024.bfl";
 pub const SERVICE: &str = "SetupRep/1024/common.bfl";
 const GLYPH_PADDING: usize = 1;
+const MAX_SERVICE_ARCHIVES: usize = 2;
 
 pub struct Assets {
     game: PathBuf,
     archives: HashMap<String, Vec<u8>>,
     textures: HashMap<(String, String), Texture2D>,
+    service_lru: VecDeque<String>,
 }
 
 impl Assets {
@@ -30,7 +32,39 @@ impl Assets {
             game: game.into(),
             archives: HashMap::new(),
             textures: HashMap::new(),
+            service_lru: VecDeque::new(),
         }
+    }
+
+    fn is_ephemeral_service_pack(pack: &str) -> bool {
+        pack.starts_with("SetupRep/") && pack != SERVICE
+    }
+
+    fn touch_service_lru(&mut self, pack: &str) {
+        if !Self::is_ephemeral_service_pack(pack) {
+            return;
+        }
+        if let Some(pos) = self.service_lru.iter().position(|p| p == pack) {
+            self.service_lru.remove(pos);
+        }
+        self.service_lru.push_back(pack.to_owned());
+        while self.service_lru.len() > MAX_SERVICE_ARCHIVES {
+            if let Some(evicted) = self.service_lru.pop_front() {
+                self.archives.remove(&evicted);
+                self.textures.retain(|(p, _), _| p != &evicted);
+            }
+        }
+    }
+
+    pub fn purge_service_archives(&mut self) {
+        for evicted in self.service_lru.drain(..) {
+            self.archives.remove(&evicted);
+            self.textures.retain(|(p, _), _| p != &evicted);
+        }
+        self.archives
+            .retain(|p, _| !Self::is_ephemeral_service_pack(p));
+        self.textures
+            .retain(|(p, _), _| !Self::is_ephemeral_service_pack(p));
     }
 
     fn entries(&mut self, pack: &str) -> Result<BTreeMap<&str, &[u8]>> {
@@ -38,6 +72,7 @@ impl Assets {
             self.archives
                 .insert(pack.into(), decode(&self.game.join(pack))?);
         }
+        self.touch_service_lru(pack);
         archive(&self.archives[pack])
     }
 
@@ -119,6 +154,148 @@ struct Bitmap {
     rgba: Vec<u8>,
 }
 
+struct SyntheticGlyph {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+fn dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let denom = ab.length_squared();
+    if denom <= 1e-6 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / denom).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+fn measure_digit_ink(
+    atlas: &Bitmap,
+    glyphs: &[Glyph],
+    chars: &[Option<usize>; 256],
+    line: f32,
+) -> (usize, f32, f32) {
+    let reference = chars[usize::from(b'8')].or(chars[usize::from(b'0')]);
+    if let Some(index) = reference {
+        let source = glyphs[index].source;
+        let gx = (source.x.max(0.0) as usize).min(usize::from(atlas.width));
+        let gy = (source.y.max(0.0) as usize).min(usize::from(atlas.height));
+        let gw = (source.w.max(0.0) as usize).min(usize::from(atlas.width).saturating_sub(gx));
+        let gh = (source.h.max(0.0) as usize).min(usize::from(atlas.height).saturating_sub(gy));
+        let glyph_h = gh.max(8);
+        let mut min_y = None;
+        let mut max_y = None;
+        let stride = usize::from(atlas.width) * 4;
+        for row in 0..gh {
+            let row_offset = (gy + row) * stride + gx * 4;
+            for col in 0..gw {
+                if atlas.rgba[row_offset + col * 4 + 3] >= 128 {
+                    min_y = Some(min_y.map_or(row, |m: usize| m.min(row)));
+                    max_y = Some(max_y.map_or(row, |m: usize| m.max(row)));
+                }
+            }
+        }
+        if let (Some(top), Some(bottom)) = (min_y, max_y) {
+            return (glyph_h, top as f32, (bottom + 1) as f32);
+        }
+        return (glyph_h, glyph_h as f32 * 0.15, glyph_h as f32 * 0.85);
+    }
+    let glyph_h = (line.round() as usize).max(12);
+    (glyph_h, glyph_h as f32 * 0.15, glyph_h as f32 * 0.85)
+}
+
+fn rasterize_multiply_glyph(glyph_h: usize, ink_top: f32, ink_bottom: f32) -> SyntheticGlyph {
+    let ink_h = (ink_bottom - ink_top).max(6.0);
+    let cy = 0.5 * (ink_top + ink_bottom);
+    let stroke = (ink_h * 0.145).clamp(1.6, 4.5);
+    let width = (ink_h * 0.62).round().max(6.0) as usize;
+    let cx = width as f32 * 0.5;
+    let arm = ink_h * 0.23;
+    let radius = stroke * 0.52;
+    let seg1 = (vec2(cx - arm, cy - arm), vec2(cx + arm, cy + arm));
+    let seg2 = (vec2(cx - arm, cy + arm), vec2(cx + arm, cy - arm));
+    let mut rgba = vec![0u8; width * glyph_h * 4];
+    for y in 0..glyph_h {
+        for x in 0..width {
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let p = vec2(
+                        x as f32 + (sx as f32 + 0.5) * 0.25,
+                        y as f32 + (sy as f32 + 0.5) * 0.25,
+                    );
+                    let d = dist_to_segment(p, seg1.0, seg1.1)
+                        .min(dist_to_segment(p, seg2.0, seg2.1));
+                    if d <= radius {
+                        hits += 1;
+                    }
+                }
+            }
+            let offset = (y * width + x) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&[255, 255, 255, (hits * 255 / 16) as u8]);
+        }
+    }
+    SyntheticGlyph {
+        width,
+        height: glyph_h,
+        rgba,
+    }
+}
+
+fn rasterize_infinity_glyph(glyph_h: usize, ink_top: f32, ink_bottom: f32) -> SyntheticGlyph {
+    let ink_h = (ink_bottom - ink_top).max(6.0);
+    let cy = 0.5 * (ink_top + ink_bottom);
+    let stroke = (ink_h * 0.145).clamp(1.6, 4.5);
+    let width = (ink_h * 1.38).round().max(12.0) as usize;
+    let cx = width as f32 * 0.5;
+    let half_h = (ink_h * 0.36).max(2.5);
+    let half_w = (width as f32 * 0.5 - stroke * 0.65 - 0.5).max(3.0);
+    let radius = stroke * 0.55;
+    const SAMPLES: usize = 128;
+    let mut points = [Vec2::ZERO; SAMPLES];
+    for (i, point) in points.iter_mut().enumerate() {
+        let angle = i as f32 * std::f32::consts::TAU / SAMPLES as f32;
+        let s = angle.sin();
+        let c = angle.cos();
+        let denom = 1.0 + s * s;
+        *point = vec2(
+            cx + half_w * c / denom,
+            cy + (half_h / 0.353_553) * s * c / denom,
+        );
+    }
+    let mut rgba = vec![0u8; width * glyph_h * 4];
+    for y in 0..glyph_h {
+        for x in 0..width {
+            let mut hits = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let p = vec2(
+                        x as f32 + (sx as f32 + 0.5) * 0.25,
+                        y as f32 + (sy as f32 + 0.5) * 0.25,
+                    );
+                    let mut min_d = f32::INFINITY;
+                    for i in 0..SAMPLES {
+                        let a = points[i];
+                        let b = points[(i + 1) % SAMPLES];
+                        min_d = min_d.min(dist_to_segment(p, a, b));
+                    }
+                    if min_d <= radius {
+                        hits += 1;
+                    }
+                }
+            }
+            let offset = (y * width + x) * 4;
+            rgba[offset..offset + 4].copy_from_slice(&[255, 255, 255, (hits * 255 / 16) as u8]);
+        }
+    }
+    SyntheticGlyph {
+        width,
+        height: glyph_h,
+        rgba,
+    }
+}
+
 impl Bitmap {
     fn tga(data: &[u8]) -> Result<Self> {
         let header = field::<18>(data, 0)?;
@@ -171,24 +348,42 @@ impl Bitmap {
         })
     }
 
+    #[cfg(test)]
     fn pad_glyphs(self, glyphs: &mut [Glyph]) -> Result<Self> {
-        if glyphs.is_empty() {
+        let mut owned = glyphs.to_vec();
+        let padded = self.pad_glyphs_with_extras(&mut owned, &[])?;
+        glyphs.clone_from_slice(&owned);
+        Ok(padded)
+    }
+
+    fn pad_glyphs_with_extras(
+        self,
+        glyphs: &mut Vec<Glyph>,
+        extras: &[SyntheticGlyph],
+    ) -> Result<Self> {
+        let total = glyphs.len() + extras.len();
+        if total == 0 {
             return Ok(self);
         }
 
         let source_width = usize::from(self.width);
         let source_height = usize::from(self.height);
-        let (max_width, max_height) = glyphs.iter().fold((0, 0), |(width, height), glyph| {
-            (
-                width.max(glyph.source.w as usize),
-                height.max(glyph.source.h as usize),
-            )
-        });
+        let (mut max_width, mut max_height) =
+            glyphs.iter().fold((0, 0), |(width, height), glyph| {
+                (
+                    width.max(glyph.source.w as usize),
+                    height.max(glyph.source.h as usize),
+                )
+            });
+        for extra in extras {
+            max_width = max_width.max(extra.width);
+            max_height = max_height.max(extra.height);
+        }
         let cell_width = max_width + 2 * GLYPH_PADDING;
         let cell_height = max_height + 2 * GLYPH_PADDING;
-        let columns = (source_width / cell_width).clamp(1, glyphs.len());
+        let columns = (source_width / cell_width).clamp(1, total);
         let width = u16::try_from(columns * cell_width)?;
-        let height = u16::try_from(glyphs.len().div_ceil(columns) * cell_height)?;
+        let height = u16::try_from(total.div_ceil(columns) * cell_height)?;
         let stride = usize::from(width) * 4;
         // White RGB keeps the antialiased edges from darkening as alpha fades to zero.
         let mut rgba = [255, 255, 255, 0].repeat(usize::from(width) * usize::from(height));
@@ -211,6 +406,28 @@ impl Bitmap {
             source.y = top as f32;
         }
 
+        let base = glyphs.len();
+        for (offset, extra) in extras.iter().enumerate() {
+            let index = base + offset;
+            let left = (index % columns) * cell_width + GLYPH_PADDING;
+            let top = (index / columns) * cell_height + GLYPH_PADDING;
+            for row in 0..extra.height {
+                let from = row * extra.width * 4;
+                let to = (top + row) * stride + left * 4;
+                rgba[to..to + extra.width * 4]
+                    .copy_from_slice(&extra.rgba[from..from + extra.width * 4]);
+            }
+            glyphs.push(Glyph {
+                source: Rect::new(
+                    left as f32,
+                    top as f32,
+                    extra.width as f32,
+                    extra.height as f32,
+                ),
+                kerning: Vec::new(),
+            });
+        }
+
         Ok(Self {
             width,
             height,
@@ -224,6 +441,8 @@ pub struct Font {
     atlas: Texture2D,
     chars: [Option<usize>; 256],
     glyphs: Vec<Glyph>,
+    multiply_glyph: Option<usize>,
+    infinity_glyph: Option<usize>,
     pub line: f32,
     space: f32,
     spacing: f32,
@@ -273,20 +492,32 @@ impl Font {
             let mapped = u16_at(data, 24 + 2 * index)? as usize;
             *slot = (mapped < count).then_some(mapped);
         }
-        let bitmap = atlas.pad_glyphs(&mut glyphs)?;
+        let line = u32_at(data, 8)? as f32;
+        let (glyph_h, ink_top, ink_bottom) = measure_digit_ink(&atlas, &glyphs, &chars, line);
+        let extras = [
+            rasterize_multiply_glyph(glyph_h, ink_top, ink_bottom),
+            rasterize_infinity_glyph(glyph_h, ink_top, ink_bottom),
+        ];
+        let base = glyphs.len();
+        let bitmap = atlas.pad_glyphs_with_extras(&mut glyphs, &extras)?;
         let atlas = Texture2D::from_rgba8(bitmap.width, bitmap.height, &bitmap.rgba);
         atlas.set_filter(FilterMode::Linear);
         Ok(Self {
             atlas,
             chars,
             glyphs,
-            line: u32_at(data, 8)? as f32,
+            multiply_glyph: Some(base),
+            infinity_glyph: Some(base + 1),
+            line,
             space: u32_at(data, 12)? as f32,
             spacing: u32_at(data, 16)? as i32 as f32,
         })
     }
 
     fn code(&self, c: char) -> u8 {
+        if c == '×' {
+            return b'x';
+        }
         let byte = u8::try_from(u32::from(c)).unwrap_or(match c {
             '\u{2019}' => b'\'',
             '\u{2013}' | '\u{2014}' => b'-',
@@ -317,17 +548,44 @@ impl Font {
 
     fn layout(&self, text: &str, mut draw: impl FnMut(Rect, f32)) -> f32 {
         let mut x = 0.0;
-        let mut codes = text.chars().map(|c| self.code(c)).peekable();
-        while let Some(code) = codes.next() {
-            if code == b' ' {
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == ' ' {
                 x += self.space;
-            } else if let Some(index) = self.chars[usize::from(code)] {
+                continue;
+            }
+            let (index, regular_code) = match c {
+                '×' => (
+                    self.multiply_glyph.or(self.chars[usize::from(b'x')]),
+                    None,
+                ),
+                '∞' => (
+                    self.infinity_glyph.or(self.chars[usize::from(b'?')]),
+                    None,
+                ),
+                _ => {
+                    let code = self.code(c);
+                    if code == b' ' {
+                        x += self.space;
+                        continue;
+                    }
+                    (self.chars[usize::from(code)], Some(code))
+                }
+            };
+            if let Some(index) = index {
                 let glyph = &self.glyphs[index];
                 draw(glyph.source, x);
-                let kern = glyph
-                    .kerning
-                    .iter()
-                    .find(|(next, _)| Some(next) == codes.peek());
+                let next_code = chars
+                    .peek()
+                    .copied()
+                    .filter(|&next| !matches!(next, ' ' | '×' | '∞'))
+                    .map(|next| self.code(next));
+                let kern = regular_code.and_then(|_| {
+                    glyph
+                        .kerning
+                        .iter()
+                        .find(|(next, _)| Some(*next) == next_code)
+                });
                 x += glyph.source.w + self.spacing + kern.map_or(0.0, |entry| entry.1);
             }
         }
@@ -544,5 +802,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn synthesizes_padded_multiply_and_infinity_glyphs() {
+        let atlas = Bitmap {
+            width: 32,
+            height: 32,
+            rgba: [255, 255, 255, 255].repeat(32 * 32),
+        };
+        let mut glyphs = vec![Glyph {
+            source: Rect::new(0.0, 0.0, 12.0, 24.0),
+            kerning: Vec::new(),
+        }];
+        let extras = [
+            rasterize_multiply_glyph(24, 3.0, 21.0),
+            rasterize_infinity_glyph(24, 3.0, 21.0),
+        ];
+        for extra in &extras {
+            assert!(extra.width >= 6 && extra.height == 24);
+            assert!(extra.rgba.chunks_exact(4).any(|px| px[3] > 200));
+            assert!(extra.rgba.chunks_exact(4).any(|px| px[3] == 0));
+        }
+        assert!(extras[1].width > extras[0].width);
+        let padded = atlas.pad_glyphs_with_extras(&mut glyphs, &extras).unwrap();
+        assert_eq!(glyphs.len(), 3);
+        let stride = usize::from(padded.width) * 4;
+        for glyph in &glyphs[1..] {
+            let left = glyph.source.x as usize;
+            let top = glyph.source.y as usize;
+            let w = glyph.source.w as usize;
+            let h = glyph.source.h as usize;
+            for col in (left - 1)..=(left + w) {
+                assert_eq!(padded.rgba[(top - 1) * stride + col * 4 + 3], 0);
+                assert_eq!(padded.rgba[(top + h) * stride + col * 4 + 3], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn service_archive_lru_evicts_oldest_and_purge_preserves_resident_packs() {
+        let mut assets = Assets::new(Path::new("."));
+        assets.archives.insert(MENU.to_owned(), vec![1, 2, 3]);
+        assets.archives.insert(SERVICE.to_owned(), vec![4, 5, 6]);
+        for pack in [
+            "SetupRep/1024/finDay1.bfl",
+            "SetupRep/1024/greDay1.bfl",
+            "SetupRep/1024/sweDay1.bfl",
+        ] {
+            assets.archives.insert(pack.to_owned(), vec![9]);
+            assets.touch_service_lru(pack);
+        }
+        assert!(!assets.archives.contains_key("SetupRep/1024/finDay1.bfl"));
+        assert!(assets.archives.contains_key("SetupRep/1024/greDay1.bfl"));
+        assert!(assets.archives.contains_key("SetupRep/1024/sweDay1.bfl"));
+        assert!(assets.archives.contains_key(MENU));
+        assert!(assets.archives.contains_key(SERVICE));
+
+        assets.purge_service_archives();
+        assert!(!assets.archives.contains_key("SetupRep/1024/greDay1.bfl"));
+        assert!(!assets.archives.contains_key("SetupRep/1024/sweDay1.bfl"));
+        assert!(assets.archives.contains_key(MENU));
+        assert!(assets.archives.contains_key(SERVICE));
     }
 }

@@ -17,17 +17,23 @@ pub fn data_dir() -> PathBuf {
         .join("CMR2-Rust-Demo")
 }
 
+pub(crate) fn validate_asset_path(name: &str) -> Result<&Path> {
+    let relative = Path::new(name);
+    if name.is_empty()
+        || name.contains(['\\', ':'])
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(format!("Chemin de ressource invalide : {name}").into());
+    }
+    Ok(relative)
+}
+
 pub fn run() -> Result<()> {
     let game = data_dir().join(format!("assets-{ASSET_VERSION}"));
     for (name, data) in archive(ASSETS)? {
-        let relative = Path::new(name);
-        if name.contains(['\\', ':'])
-            || !relative
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err(format!("Chemin de ressource invalide : {name}").into());
-        }
+        let relative = validate_asset_path(name)?;
         let path = game.join(relative);
         let ready = || fs::metadata(&path).is_ok_and(|file| file.len() == data.len() as u64);
         if ready() {
@@ -62,5 +68,28 @@ pub fn report_error(message: &str) {
                 MB_ICONERROR,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_asset_path_accepts_normal_relative_paths() {
+        assert_eq!(
+            validate_asset_path("Game/Cars/206a1N.c3d").unwrap(),
+            Path::new("Game/Cars/206a1N.c3d")
+        );
+    }
+
+    #[test]
+    fn validate_asset_path_rejects_traversal_and_windows_separators() {
+        assert!(validate_asset_path("").is_err());
+        assert!(validate_asset_path("../secret.txt").is_err());
+        assert!(validate_asset_path("Game/../secret.txt").is_err());
+        assert!(validate_asset_path(r"Game\Cars\206.c3d").is_err());
+        assert!(validate_asset_path("C:/Windows/win.ini").is_err());
+        assert!(validate_asset_path("/etc/passwd").is_err());
     }
 }

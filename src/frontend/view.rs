@@ -1,11 +1,11 @@
-use macroquad::prelude::*;
+use crate::gfx::*;
 
 use super::flags::FLAGS;
 use super::{
     assets::{Assets, COMMON, Font, HUD, LEGAL, MENU, Strings, draw_sprite},
     menu::{Action, CARS, COUNTRIES, Page, Row, Selection, Settings, race_time},
 };
-use crate::{Result, drive::Stage as DriveStage};
+use crate::Result;
 
 pub const BACKGROUND: Color = color_u8!(153, 176, 167, 255);
 pub const INK: Color = color_u8!(215, 235, 218, 255);
@@ -64,6 +64,7 @@ pub struct Canvas {
     horizontal: f32,
     text_aspect: Vec2,
     origin: Vec2,
+    logical_width: f32,
 }
 
 pub const PORTRAIT_WIDTH: f32 = 432.0;
@@ -82,23 +83,56 @@ impl Canvas {
         if Self::portrait() {
             Self::fit(PORTRAIT_WIDTH, PORTRAIT_HEIGHT)
         } else {
-            Self::menu()
+            Self::widescreen()
+        }
+    }
+
+    /// Uniform 1:1 widescreen canvas: 640×480 at 4:3, 853.3×480 at 16:9,
+    /// 1146.7×480 at 21:9, 1706.7×480 at 32:9 — zero horizontal stretching.
+    pub fn widescreen() -> Self {
+        let sw = screen_width().max(1.0);
+        let sh = screen_height().max(1.0);
+        if sw / sh < 640.0 / 480.0 {
+            return Self::fit(640.0, 480.0);
+        }
+        let scale = sh / 480.0;
+        Self {
+            scale,
+            horizontal: scale,
+            text_aspect: Vec2::ONE,
+            origin: Vec2::ZERO,
+            logical_width: (sw / scale).max(640.0),
         }
     }
 
     pub fn service() -> Self {
         if Self::portrait() {
-            return Self::responsive();
+            return Self::fit(PORTRAIT_WIDTH, PORTRAIT_HEIGHT);
         }
-        Self {
-            scale: screen_height() / 480.0,
-            horizontal: screen_width() / 640.0,
-            text_aspect: vec2(
-                (screen_height() / screen_width() * 4.0 / 3.0).clamp(0.75, 1.0),
-                0.85,
-            ),
-            origin: Vec2::ZERO,
-        }
+        let mut c = Self::widescreen();
+        c.text_aspect = vec2(1.0, 0.85);
+        c
+    }
+
+    pub fn width(&self) -> f32 {
+        self.logical_width
+    }
+
+    /// Progressive side margin beyond 16:9 (0 at 4:3..16:9, gentle inset at 21:9..32:9+).
+    pub fn side_margin(&self) -> f32 {
+        ((self.logical_width - 853.33).max(0.0) * 0.25).clamp(0.0, 260.0)
+    }
+
+    pub fn left_edge(&self) -> f32 {
+        28.0 + self.side_margin()
+    }
+
+    pub fn right_edge(&self) -> f32 {
+        self.logical_width - 28.0 - self.side_margin()
+    }
+
+    pub fn center_offset_x(&self) -> f32 {
+        (self.logical_width - 640.0) * 0.5
     }
 
     fn fit(width: f32, height: f32) -> Self {
@@ -110,6 +144,7 @@ impl Canvas {
             horizontal: scale,
             text_aspect: Vec2::ONE,
             origin: (screen - size * scale) * 0.5,
+            logical_width: width,
         }
     }
 
@@ -119,6 +154,7 @@ impl Canvas {
             horizontal: self.horizontal * scale,
             text_aspect: self.text_aspect,
             origin: self.point(x, y),
+            logical_width: self.logical_width,
         }
     }
 
@@ -132,7 +168,7 @@ impl Canvas {
         let end = (self.point(rect.right(), rect.bottom()) * dpi).round();
         (
             start.x as i32,
-            ((screen_height() * dpi).round() - end.y) as i32,
+            start.y as i32,
             (end.x - start.x).max(1.0) as i32,
             (end.y - start.y).max(1.0) as i32,
         )
@@ -278,6 +314,8 @@ pub struct Frame<'a> {
     pub time: f32,
     pub age: f32,
     pub service_zoom: bool,
+    pub service_zoom_t: f32,
+    pub service_preview_stage: usize,
     pub slide: f32,
 }
 
@@ -324,18 +362,80 @@ impl View {
         c.text(&self.regular, label, 43.0, 282.0, 0.64, INK);
     }
 
+    pub fn welcome_country(&self, country: &str, language: usize) {
+        clear_background(BLACK);
+        let c = Canvas::widescreen();
+        let welcome = if language == 1 { "bienvenue" } else { "welcome" };
+        let x = c.left_edge();
+        let y = 230.0;
+        let scale = 0.68;
+        c.text(&self.regular, welcome, x, y, scale, WHITE);
+        let sep_x = x + self.regular.width(welcome) * scale + 10.0;
+        c.rect(Rect::new(sep_x, y - 8.0, 1.0, 26.0), WHITE);
+        c.text(
+            &self.regular,
+            &country.to_lowercase(),
+            sep_x + 10.0,
+            y,
+            scale,
+            WHITE,
+        );
+    }
+
+    pub fn loading_stage(&self, country: &str, stage_num: usize, language: usize, progress: f32) {
+        clear_background(BACKGROUND);
+        let c = Canvas::widescreen();
+        let (load_word, rally_word, stage_word) = if language == 1 {
+            ("charge", "rallye", "étape")
+        } else {
+            ("loading", "rally", "stage")
+        };
+        let stage_label = format!("{stage_word} {stage_num}");
+        let parts = [load_word, rally_word, country, stage_label.as_str()];
+        let mut x = c.left_edge();
+        let y = 228.0;
+        let scale = 0.72;
+        for (i, part) in parts.iter().enumerate() {
+            let label = part.to_lowercase();
+            let tint = if i + 1 == parts.len() { WHITE } else { INK };
+            c.text(&self.regular, &label, x, y, scale, tint);
+            x += self.regular.width(&label) * scale + 10.0;
+            if i + 1 != parts.len() {
+                c.rect(Rect::new(x, y - 10.0, 1.0, 30.0), INK);
+                x += 10.0;
+            }
+        }
+        // Dotted white progress bar at bottom right (matching PC `charge` screen).
+        let segments = 10usize;
+        let seg_w = 6.0;
+        let seg_gap = 3.0;
+        let total_w = segments as f32 * (seg_w + seg_gap) - seg_gap;
+        let bar_x = c.right_edge() - total_w;
+        let bar_y = 446.0;
+        let filled = ((progress.clamp(0.0, 1.0) * segments as f32).ceil() as usize).max(1);
+        for i in 0..segments {
+            let color = if i < filled { WHITE } else { DIM };
+            c.rect(
+                Rect::new(bar_x + i as f32 * (seg_w + seg_gap), bar_y, seg_w, 8.0),
+                color,
+            );
+        }
+    }
+
     pub fn draw(&self, assets: &mut Assets, frame: &Frame<'_>) -> Result<()> {
         clear_background(BACKGROUND);
         if Canvas::portrait() {
             return self.draw_portrait(assets, frame);
         }
+        let wide = Canvas::widescreen();
         let c = Canvas::menu();
         let text = &frame.text.menu;
         let clock = race_time(frame.time);
         let size = 0.48;
-        c.right(&self.clock, &clock, 592.0, 33.0, size, INK);
-        let label_x = 592.0 - self.clock.width(&clock) * size - 10.0;
-        c.right(&self.regular, &text[0x4e], label_x, 31.0, 0.59, INK);
+        let clock_right = wide.right_edge();
+        wide.right(&self.clock, &clock, clock_right, 33.0, size, INK);
+        let label_x = clock_right - self.clock.width(&clock) * size - 10.0;
+        wide.right(&self.regular, &text[0x4e], label_x, 31.0, 0.59, INK);
         let mut heading = vec![text[0].as_str()];
         if frame.page != Page::Main {
             if let Some(section) = frame.path.iter().map(|(page, _)| *page).find(|page| {
@@ -344,23 +444,24 @@ impl View {
                     Page::Rally | Page::Arcade | Page::Options | Page::Pilots | Page::Network
                 )
             }) {
-                heading.push(&text[section.title()]);
+                heading.push(section.title_text(text));
             }
-            heading.push(&text[frame.page.title()]);
+            heading.push(frame.page.title_text(text));
         }
         let width = heading
             .iter()
             .map(|title| self.regular.width(title))
             .sum::<f32>();
-        let available = label_x - self.regular.width(&text[0x4e]) * 0.59 - 39.0;
+        let left_start = wide.left_edge();
+        let available = label_x - self.regular.width(&text[0x4e]) * 0.59 - left_start - 15.0;
         let scale = ((available - 15.0 * (heading.len() - 1) as f32) / width.max(1.0)).min(0.59);
-        let mut x = 24.0;
+        let mut x = left_start;
         for (i, title) in heading.iter().enumerate() {
             let tint = if i + 1 == heading.len() { WHITE } else { INK };
-            c.text(&self.regular, title, x, 31.0, scale, tint);
+            wide.text(&self.regular, title, x, 31.0, scale, tint);
             x += self.regular.width(title) * scale + 7.0;
             if i + 1 != heading.len() {
-                c.rect(Rect::new(x, 29.0, 0.7, 13.0), INK);
+                wide.rect(Rect::new(x, 29.0, 0.7, 13.0), INK);
                 x += 7.0;
             }
         }
@@ -400,7 +501,7 @@ impl View {
 
     fn draw_portrait(&self, assets: &mut Assets, frame: &Frame<'_>) -> Result<()> {
         let c = Canvas::responsive();
-        let title = &frame.text.menu[frame.page.title()];
+        let title = frame.page.title_text(&frame.text.menu);
         let scale = (392.0 / self.regular.width(title).max(1.0)).min(1.18);
         c.text(&self.regular, title, 20.0, 43.0, scale, DIM);
         c.rect(Rect::new(20.0, 80.0, 392.0, 1.0), DIM);
@@ -439,17 +540,6 @@ impl View {
         {
             self.carousel_item(c, &frame.rows[index], x, width, selected);
         }
-        // The carousel repeats past the viewport in the original.
-        let left = c.point(0.0, 0.0).x;
-        let right = c.point(640.0, 0.0).x;
-        draw_rectangle(0.0, 0.0, left, screen_height(), BACKGROUND);
-        draw_rectangle(
-            right,
-            0.0,
-            screen_width() - right,
-            screen_height(),
-            BACKGROUND,
-        );
     }
 
     fn carousel_positions(
@@ -460,6 +550,9 @@ impl View {
     ) -> Vec<(usize, f32, f32, bool)> {
         let count = rows.len();
         let width = |i: usize| self.big.width(&rows[i].label.to_lowercase()) * CAROUSEL_SCALE;
+        let wide = Canvas::widescreen();
+        let left_bound = -wide.center_offset_x();
+        let right_bound = 640.0 + wide.center_offset_x();
         let center = 102.0 + slide;
         let mut items = Vec::new();
         let mut x = center;
@@ -468,7 +561,7 @@ impl View {
             let w = width(i);
             items.push((i, x, w, offset == 0));
             x += w + CAROUSEL_SPACING;
-            if x > 640.0 {
+            if x > right_bound {
                 break;
             }
         }
@@ -477,7 +570,7 @@ impl View {
             let i = (current + count - offset % count) % count;
             let w = width(i);
             x -= w + CAROUSEL_SPACING;
-            if x + w <= 0.0 {
+            if x + w <= left_bound {
                 break;
             }
             items.push((i, x, w, false));
@@ -493,9 +586,13 @@ impl View {
         slide: f32,
     ) -> Option<(usize, i32)> {
         let portrait = Canvas::portrait();
-        let pos = Canvas::responsive().pointer();
+        let pos = if portrait {
+            Canvas::responsive().pointer()
+        } else {
+            Canvas::menu().pointer()
+        };
         if page.horizontal() && !portrait {
-            if !(384.0..429.0).contains(&pos.y) || !(0.0..640.0).contains(&pos.x) {
+            if !(384.0..429.0).contains(&pos.y) {
                 return None;
             }
             return self
@@ -608,16 +705,27 @@ impl View {
                 };
                 self.animation(c, animation, frame.time);
             }
+            Page::Players => {
+                self.players(c, frame.selection + 1, frame.time);
+            }
             Page::Language | Page::Country => {
                 let flag = if frame.page == Page::Language {
                     [10, 2, 9, 6, 8][selection]
+                } else if let Some(Action::Country(index)) =
+                    frame.rows.get(selection).and_then(|row| row.action)
+                {
+                    index
                 } else {
                     selection
                 };
                 self.flag(c, flag, frame.time);
             }
             Page::Cars => {
-                let index = if rally.class == 0 {
+                let index = if let Some(Action::Car(index)) =
+                    frame.rows.get(selection).and_then(|row| row.action)
+                {
+                    index
+                } else if rally.class == 0 {
                     selection
                 } else {
                     selection + 7
@@ -636,18 +744,45 @@ impl View {
                 );
             }
             Page::Stage => {
-                self.map(assets, c, rally, selection, vec2(56.0, 78.0), 7.6)?;
-                let (prefix, _) = COUNTRIES[rally.country];
+                let (prefix, count) = COUNTRIES[rally.country];
                 let banner = assets.texture(MENU, &format!("b{prefix}.tga"))?;
                 c.sprite(&banner, Rect::new(360.0, 141.0, 218.0, 109.0), WHITE);
-                c.text(
-                    &self.regular,
-                    &format!("{} {:02}", frame.text.menu[0x31], selection + 1),
-                    360.0,
-                    237.0,
-                    0.72,
-                    WHITE,
-                );
+                if selection < count {
+                    self.map(assets, c, rally, selection, vec2(56.0, 78.0), 7.6)?;
+                    c.text(
+                        &self.regular,
+                        &format!("{} {:02}", frame.text.menu[0x31], selection + 1),
+                        360.0,
+                        237.0,
+                        0.72,
+                        WHITE,
+                    );
+                    if let Some(entry) =
+                        crate::drive::championship_calendar::ChampionshipCalendar::wrc_2000()
+                            .stage_by_code(prefix, (selection + 1) as u8)
+                    {
+                        c.text(
+                            &self.small,
+                            &format!("{}  {}", entry.stage.date, entry.stage.local_time),
+                            360.0,
+                            259.0,
+                            0.62,
+                            INK,
+                        );
+                        c.text(
+                            &self.small,
+                            &entry.stage.locale,
+                            360.0,
+                            274.0,
+                            0.58,
+                            INK,
+                        );
+                    }
+                } else {
+                    let random_label = ["Random", "Aléatoire", "Aleatorio", "Casuale", "Zufällig"]
+                        [frame.config.language.min(4)];
+                    c.text(&self.regular, random_label, 360.0, 237.0, 0.72, WHITE);
+                }
             }
             Page::Name => {
                 c.text(
@@ -672,16 +807,13 @@ impl View {
                 c.sprite(&trophy, Rect::new(224.0, 102.0, 193.0, 193.0), WHITE);
             }
             Page::RecordTable => {
-                let record = frame
+                let mut records: Vec<_> = frame
                     .config
                     .best
                     .iter()
-                    .find(|record| record.matches(rally.record, None, DriveStage::Finland));
-                let value = if let Some(record) = record {
-                    format!("{}   {}", record.name, race_time(record.time))
-                } else {
-                    frame.text.menu[0x171].clone()
-                };
+                    .filter(|record| record.mode == rally.record)
+                    .collect();
+                records.sort_by(|a, b| a.stage.cmp(&b.stage).then_with(|| a.time.total_cmp(&b.time)));
                 c.text(
                     &self.regular,
                     &frame.text.menu[rally.record],
@@ -690,7 +822,39 @@ impl View {
                     0.58,
                     INK,
                 );
-                c.text(&self.regular, &value, 398.0, 145.0, 0.7, WHITE);
+                if records.is_empty() {
+                    c.text(
+                        &self.regular,
+                        &frame.text.menu[0x171],
+                        398.0,
+                        145.0,
+                        0.7,
+                        WHITE,
+                    );
+                } else {
+                    for (idx, record) in records.iter().take(10).enumerate() {
+                        let car_tag = record
+                            .car
+                            .as_deref()
+                            .map(|id| format!(" [{id}]"))
+                            .unwrap_or_default();
+                        let line = format!(
+                            "{}{} · {}  {}",
+                            record.stage.name(),
+                            car_tag,
+                            record.name,
+                            race_time(record.time)
+                        );
+                        c.text(
+                            &self.small,
+                            &line,
+                            398.0,
+                            145.0 + idx as f32 * 22.0,
+                            0.56,
+                            WHITE,
+                        );
+                    }
+                }
             }
             Page::Credits => {
                 let travel =
@@ -786,6 +950,54 @@ impl View {
             }
         }
         Ok(())
+    }
+
+    fn players(&self, c: &Canvas, count: usize, time: f32) {
+        // Exact PC dotted-matrix human silhouette (9x16 grid, matching `sheet-01.jpg` at 00:00:40).
+        const FIGURE: [&[u8; 9]; 16] = [
+            b"...111...",
+            b"..11111..",
+            b"..11111..",
+            b"...111...",
+            b"....1....",
+            b".1111111.",
+            b"111111111",
+            b"1.11111.1",
+            b"1.11111.1",
+            b"1.11111.1",
+            b"..11111..",
+            b"..11.11..",
+            b"..11.11..",
+            b"..11.11..",
+            b"..11.11..",
+            b"..11.11..",
+        ];
+        let count = count.clamp(1, 4);
+        let step = 7.5;
+        let fig_w = 9.0 * step;
+        let fig_h = 16.0 * step;
+        let gap = 24.0;
+        let total_w = count as f32 * fig_w + (count.saturating_sub(1)) as f32 * gap;
+        let start_x = 320.0 - total_w * 0.5;
+        let start_y = 225.0 - fig_h * 0.5;
+        for f in 0..count {
+            let ox = start_x + f as f32 * (fig_w + gap);
+            for (row, line) in FIGURE.iter().enumerate() {
+                for (col, &cell) in line.iter().enumerate() {
+                    if cell != b'1' {
+                        continue;
+                    }
+                    let x = ox + col as f32 * step;
+                    let y = start_y + row as f32 * step;
+                    let wave = 0.78 + 0.22 * ((x * 0.04 + y * 0.03 - time * 3.8).sin());
+                    c.sprite(
+                        &self.dot,
+                        Rect::new(x, y, 6.5, 6.5),
+                        Color::new(wave, wave, wave, 0.92),
+                    );
+                }
+            }
+        }
     }
 
     fn flag(&self, c: &Canvas, index: usize, time: f32) {

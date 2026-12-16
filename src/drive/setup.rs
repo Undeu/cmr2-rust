@@ -68,11 +68,13 @@ const RIDE_HEIGHT_STEP_MM: i32 = 5;
 const PREVIOUS_SPRING_RATE_STEP_PERCENT: i32 = 4;
 const DEFAULT_BRAKE_BIAS: i32 = 4;
 const DEFAULT_STEERING: i32 = 4;
+const STRATOS_FRANCE_STEERING: i32 = -1;
 const DEFAULT_BRAKE_POWER: i32 = 15;
 const GEARING_OFFSETS: [i32; 5] = [-10, -5, 0, 5, 10];
-const FRANCE_GEARING: i32 = -25;
-const FRANCE_SUSPENSION: i32 = 10;
-const TARMAC_RIDE_HEIGHT_MM: i32 = -32;
+const FRANCE_GEARING: i32 = -35;
+const FRANCE_SUSPENSION: i32 = 15;
+const TARMAC_REFERENCE_SUSPENSION: i32 = 10;
+const TARMAC_RIDE_HEIGHT_MM: i32 = -24;
 const TARMAC_HEIGHT_STEP_MM: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +86,10 @@ pub(crate) struct CarSetup {
         deserialize_with = "deserialize_gearing"
     )]
     gearing: i32,
-    #[serde(deserialize_with = "deserialize_suspension")]
+    #[serde(
+        serialize_with = "serialize_suspension",
+        deserialize_with = "deserialize_suspension"
+    )]
     suspension: i32,
     #[serde(deserialize_with = "deserialize_level::<HALF_RANGE, _>")]
     power_split: i32,
@@ -92,7 +97,7 @@ pub(crate) struct CarSetup {
     brake_bias: i32,
     #[serde(deserialize_with = "deserialize_level::<DEFAULT_BRAKE_POWER, _>")]
     brake_power: i32,
-    #[serde(deserialize_with = "deserialize_level::<DEFAULT_STEERING, _>")]
+    #[serde(deserialize_with = "deserialize_steering")]
     steering: i32,
     #[serde(skip)]
     tarmac_suspension: bool,
@@ -142,6 +147,23 @@ impl CarSetup {
         }
     }
 
+    pub(super) fn sweden() -> Self {
+        Self {
+            tires: Tires::Snow,
+            suspension: 0,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn stratos_france() -> Self {
+        Self {
+            tires: Tires::DryTarmac,
+            suspension: 10,
+            tarmac_suspension: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_tarmac_suspension(self) -> bool {
         self.tarmac_suspension
     }
@@ -156,48 +178,40 @@ impl CarSetup {
         self.suspension = self
             .suspension
             .clamp(stock.suspension - HALF_RANGE, stock.suspension + HALF_RANGE);
+        self.steering = self
+            .steering
+            .clamp(stock.steering - HALF_RANGE, stock.steering + HALF_RANGE);
         self
     }
 
-    pub(super) fn sdk_brake_share(self, base: f32) -> f32 {
+    pub(super) fn brake_share(self, base: f32) -> f32 {
         (base + (self.front_brake_percent() - Self::default().front_brake_percent()) as f32 / 100.0)
             .clamp(0.0, 1.0)
     }
 
-    pub(super) fn final_drive_scale(self, sdk: bool) -> f32 {
-        let base = if sdk {
-            Self::default().final_drive_percent()
-        } else {
-            100.0
-        };
-        self.final_drive_percent() / base
+    pub(super) fn final_drive_scale(self) -> f32 {
+        self.final_drive_percent() / Self::default().final_drive_percent()
     }
 
-    pub(super) fn spring_scale(self, sdk: bool) -> f32 {
-        let base = if sdk {
-            Self::DEFAULT_SPRING_RATE_PERCENT as f32
-        } else {
+    pub(super) fn spring_scale(self) -> f32 {
+        let base = if self.tarmac_suspension {
             100.0
+        } else {
+            Self::DEFAULT_SPRING_RATE_PERCENT as f32
         };
         self.spring_rate_percent() / base
     }
 
-    pub(super) fn brake_scale(self, sdk: bool) -> f32 {
-        let base = if sdk {
-            Self::default().brake_power_percent()
-        } else {
-            100
-        };
-        self.brake_power_percent() as f32 / base as f32
+    pub(super) fn brake_scale(self) -> f32 {
+        self.brake_power_percent() as f32 / Self::default().brake_power_percent() as f32
     }
 
-    pub(super) fn steering_scale(self, sdk: bool) -> f32 {
-        let base = if sdk {
-            Self::default().steering_rate_percent()
-        } else {
-            100
-        };
-        self.steering_rate_percent() as f32 / base as f32
+    pub(super) fn steering_scale(self) -> f32 {
+        self.steering_rate_percent() as f32 / Self::default().steering_rate_percent() as f32
+    }
+
+    pub(crate) fn steering_response_seconds(self) -> f32 {
+        0.060 / self.steering_scale()
     }
 
     #[cfg(test)]
@@ -241,7 +255,7 @@ impl CarSetup {
             Adjustment::PowerSplit => position(self.power_split, HALF_RANGE),
             Adjustment::BrakeBias => position(self.brake_bias, DEFAULT_BRAKE_BIAS),
             Adjustment::BrakePower => position(self.brake_power, DEFAULT_BRAKE_POWER),
-            Adjustment::Steering => position(self.steering, DEFAULT_STEERING),
+            Adjustment::Steering => position(self.steering, stock.steering),
         }
     }
 
@@ -268,7 +282,7 @@ impl CarSetup {
             Adjustment::BrakePower => {
                 self.brake_power = position + DEFAULT_BRAKE_POWER - HALF_RANGE
             }
-            Adjustment::Steering => self.steering = position + DEFAULT_STEERING - HALF_RANGE,
+            Adjustment::Steering => self.steering = position + stock.steering - HALF_RANGE,
         }
     }
 
@@ -278,7 +292,7 @@ impl CarSetup {
 
     pub fn spring_rate_percent(self) -> f32 {
         if self.tarmac_suspension {
-            return (100 + 5 * (self.suspension - FRANCE_SUSPENSION)) as f32;
+            return (100 + 5 * (self.suspension - TARMAC_REFERENCE_SUSPENSION)) as f32;
         }
         let step = self.suspension - HALF_RANGE;
         let delta = if step < 0 { 15 } else { 6 };
@@ -326,8 +340,13 @@ impl CarSetup {
 
     pub fn ride_height_mm(self) -> i32 {
         if self.tarmac_suspension {
+            // Past the previous lowest detent, use smaller height increments
+            // to retain bump travel while allowing the full spring-rate range.
+            let established_detent = self.suspension.min(FRANCE_SUSPENSION);
+            let lower_detents = self.suspension - established_detent;
             return TARMAC_RIDE_HEIGHT_MM
-                - (self.suspension - FRANCE_SUSPENSION) * TARMAC_HEIGHT_STEP_MM;
+                - (established_detent - TARMAC_REFERENCE_SUSPENSION) * TARMAC_HEIGHT_STEP_MM
+                - lower_detents;
         }
         (HALF_RANGE - self.suspension) * RIDE_HEIGHT_STEP_MM
     }
@@ -380,10 +399,35 @@ fn deserialize_level<'de, const CENTRE: i32, D: serde::Deserializer<'de>>(
         .map(|level| level.clamp(CENTRE - HALF_RANGE, CENTRE + HALF_RANGE))
 }
 
+#[derive(Serialize, Deserialize)]
+struct SuspensionDetent {
+    detent: i32,
+}
+
+fn serialize_suspension<S: serde::Serializer>(level: &i32, serializer: S) -> Result<S::Ok, S::Error> {
+    if *level < 0 {
+        SuspensionDetent { detent: *level }.serialize(serializer)
+    } else {
+        serializer.serialize_i32(*level)
+    }
+}
+
 fn deserialize_suspension<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<i32, D::Error> {
-    i32::deserialize(deserializer).map(|level| {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedSuspension {
+        Detent(SuspensionDetent),
+        Number(i32),
+    }
+    SavedSuspension::deserialize(deserializer).map(|saved| {
+        let level = match saved {
+            SavedSuspension::Detent(value) => {
+                return value.detent.clamp(-HALF_RANGE, FRANCE_SUSPENSION + HALF_RANGE);
+            }
+            SavedSuspension::Number(level) => level,
+        };
         if level < 0 {
             // Legacy levels were -15..=-5, at 70..=130% of the same profile.
             // Keep the previous migration to a detent, including 130% at centre.
@@ -398,6 +442,151 @@ fn deserialize_suspension<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+fn deserialize_steering<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+    i32::deserialize(deserializer).map(|level| {
+        level.clamp(
+            STRATOS_FRANCE_STEERING - HALF_RANGE,
+            DEFAULT_STEERING + HALF_RANGE,
+        )
+    })
+}
+
 fn percent(level: i32, neutral: i32, step: i32) -> i32 {
     neutral + (level - HALF_RANGE) * step
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_roundtrip_preserves_detents_and_tires() {
+        for stock in [
+            CarSetup::default(),
+            CarSetup::france(),
+            CarSetup::sweden(),
+            CarSetup::stratos_france(),
+        ] {
+            let json = serde_json::to_string(&stock).unwrap();
+            let decoded: CarSetup = serde_json::from_str(&json).unwrap();
+            assert!(!decoded.is_tarmac_suspension());
+            let restored = decoded.fit_range(stock);
+            assert_eq!(restored, stock);
+        }
+
+        for tires in Tires::ALL {
+            let setup = CarSetup::with_tires(tires);
+            let json = serde_json::to_string(&setup).unwrap();
+            let decoded: CarSetup = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, setup);
+        }
+    }
+
+    #[test]
+    fn gearing_half_steps_serialize_and_clamp() {
+        // Odd half-step values serialize as fractional numbers; even values as integers.
+        let default_json: serde_json::Value = serde_json::to_value(CarSetup::default()).unwrap();
+        assert_eq!(default_json["gearing"], serde_json::json!(-7.5));
+
+        let france_json: serde_json::Value = serde_json::to_value(CarSetup::france()).unwrap();
+        assert_eq!(france_json["gearing"], serde_json::json!(-17.5));
+
+        let mut even = CarSetup::default();
+        even.set_position_from(Adjustment::Gearing, 3, CarSetup::default()); // -15 + 5 = -10
+        let even_json: serde_json::Value = serde_json::to_value(even).unwrap();
+        assert_eq!(even_json["gearing"], serde_json::json!(-5));
+
+        // Fractional rounding and range clamping on deserialize.
+        let rounded: CarSetup = serde_json::from_str(r#"{"gearing": -7.49}"#).unwrap();
+        assert_eq!(rounded.gearing, DEFAULT_GEARING);
+
+        let too_low: CarSetup = serde_json::from_str(r#"{"gearing": -100.0}"#).unwrap();
+        assert_eq!(too_low.gearing, FRANCE_GEARING + GEARING_OFFSETS[0]);
+
+        let too_high: CarSetup = serde_json::from_str(r#"{"gearing": 100.0}"#).unwrap();
+        assert_eq!(too_high.gearing, DEFAULT_GEARING + GEARING_OFFSETS[4]);
+    }
+
+    #[test]
+    fn suspension_legacy_migration_and_negative_detents() {
+        // Legacy integer levels (-15..=-5) migrate to 0..=5 detents.
+        for (legacy, expected) in [(-20, 0), (-15, 0), (-10, 0), (-7, 2), (-5, 5)] {
+            let setup: CarSetup =
+                serde_json::from_str(&format!(r#"{{"suspension": {legacy}}}"#)).unwrap();
+            assert_eq!(setup.suspension, expected, "legacy {legacy}");
+        }
+
+        // New negative detents (e.g. Sweden lowest detent = -5) serialize as {"detent": -5}
+        // and round-trip without triggering legacy migration.
+        let mut sweden_soft = CarSetup::sweden();
+        sweden_soft.set_position_from(Adjustment::Suspension, 0, CarSetup::sweden());
+        assert_eq!(sweden_soft.suspension, -5);
+        let value = serde_json::to_value(sweden_soft).unwrap();
+        assert_eq!(value["suspension"], serde_json::json!({"detent": -5}));
+        let decoded: CarSetup = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.suspension, -5);
+
+        // Upper clamp on non-negative integer and detent object.
+        let high_int: CarSetup = serde_json::from_str(r#"{"suspension": 99}"#).unwrap();
+        assert_eq!(high_int.suspension, FRANCE_SUSPENSION + HALF_RANGE);
+        let low_detent: CarSetup =
+            serde_json::from_str(r#"{"suspension": {"detent": -99}}"#).unwrap();
+        assert_eq!(low_detent.suspension, -HALF_RANGE);
+    }
+
+    #[test]
+    fn fit_range_clamps_detents_and_adopts_stock_hardware() {
+        let mut custom = CarSetup::default();
+        custom.tires = Tires::WetTarmac;
+        custom.power_split = 8;
+        custom.brake_bias = 6;
+        custom.brake_power = 12;
+        custom.gearing = -5; // above France range [-45, -25]
+        custom.suspension = 0; // below France range [10, 20]
+        custom.steering = 9; // within default range [-1, 9]
+
+        let fitted = custom.fit_range(CarSetup::france());
+        assert!(fitted.is_tarmac_suspension());
+        assert_eq!(fitted.gearing, FRANCE_GEARING + GEARING_OFFSETS[4]);
+        assert_eq!(fitted.suspension, FRANCE_SUSPENSION - HALF_RANGE);
+        assert_eq!(fitted.steering, custom.steering);
+        assert_eq!(fitted.tires, Tires::WetTarmac);
+        assert_eq!(fitted.power_split, 8);
+        assert_eq!(fitted.brake_bias, 6);
+        assert_eq!(fitted.brake_power, 12);
+
+        // Fitting a tarmac setup back to gravel clears tarmac_suspension and clamps down.
+        let gravel = CarSetup::france().fit_range(CarSetup::default());
+        assert!(!gravel.is_tarmac_suspension());
+        assert_eq!(gravel.gearing, DEFAULT_GEARING + GEARING_OFFSETS[0]);
+        assert_eq!(gravel.suspension, HALF_RANGE + HALF_RANGE);
+    }
+
+    #[test]
+    fn scales_and_positions_match_center_reference() {
+        let default = CarSetup::default();
+        assert_eq!(default.final_drive_scale(), 1.0);
+        assert_eq!(default.spring_scale(), 1.0);
+        assert_eq!(default.brake_scale(), 1.0);
+        assert_eq!(default.steering_scale(), 1.0);
+        assert!((default.brake_share(0.64) - 0.64).abs() < 1e-6);
+
+        assert!((CarSetup::france().spring_scale() - 1.25).abs() < 1e-6);
+        assert!((CarSetup::stratos_france().spring_scale() - 1.0).abs() < 1e-6);
+
+        for stock in [
+            CarSetup::default(),
+            CarSetup::france(),
+            CarSetup::sweden(),
+            CarSetup::stratos_france(),
+        ] {
+            for item in Adjustment::ALL {
+                for pos in 0..=item.last_position() {
+                    let mut setup = stock;
+                    setup.set_position_from(item, pos, stock);
+                    assert_eq!(setup.position_from(item, stock), pos);
+                }
+            }
+        }
+    }
 }

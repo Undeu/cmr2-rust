@@ -37,11 +37,11 @@
       -144
     ],
     "link_inboard_mm": [
-      -408,
+      -390,
       -52,
       -129
     ],
-    "rack_half_stroke_mm": 64,
+    "rack_half_stroke_mm": 76,
     "anti_roll": {
       "outer_diameter_mm": 14.3,
       "inner_diameter_mm": 0,
@@ -99,10 +99,10 @@
     "compression_n_s_per_m": 2900,
     "rebound_n_s_per_m": 3500,
     "camber_deg": -1.5,
-    "toe_in_deg": 0.60,
+    "toe_in_deg": 0.35,
     "ball_mm": [
-      -79,
-      -115,
+      -92,
+      -118,
       95
     ],
     "top_mount_mm": [
@@ -113,23 +113,23 @@
     "arm_pivots_mm": [
       [
         -438,
-        -105,
+        -108,
         0
       ],
       [
-        -170,
-        -72,
+        -120,
+        -108,
         615
       ]
     ],
     "link_upright_mm": [
-      -105,
-      -125,
-      -104
+      -92,
+      -118,
+      -95
     ],
     "link_inboard_mm": [
       -438,
-      -105,
+      -108,
       0
     ],
     "rack_half_stroke_mm": 0,

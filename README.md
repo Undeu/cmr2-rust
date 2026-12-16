@@ -24,7 +24,7 @@ cargo test --locked --release
 - Pour contrôler le rendu sans modifier les préférences, définir `CMR2_SERVICE_REVIEW` vers un dossier sous `target/references/`, puis lancer la build de développement avec `--play --skip-intro`. Elle capture les phases claire et sombre du clignotement pour Info. dézoomé/zoomé, Réglage, Réparation, Exécuter et Fin en 1920 × 1080, 1024 × 768, 480 × 800 et 800 × 480, puis se ferme. La comparaison visuelle porte actuellement sur Finlande 1 avec la 206 ; les références fournies utilisent une Focus. Les métadonnées détaillées de l’écran Info. sont renseignées pour Finlande 1. Les réparations restent un aperçu sans simulation de dommages.
 - `src/` contient les sources Rust et `tools/` les outils du projet.
 - `--drive` ouvre Finlande 1 en roulage libre avec le même HUD, les mêmes commandes et le même menu pause qu’une course. `F8` affiche la géométrie de suspension et la télémétrie des quatre roues, `F9` marque le journal. Le stick droit fait pivoter la caméra extérieure.
-- Dans la build de développement, **Rallye → Simple étape** ou **Course contre la montre**, puis **France → 01 France 1**, ouvre la première spéciale française du jeu PC à partir de `fra01hi.bfl` et `frahit.bfl`. Le terrain, les textures, le décor, les collisions, le départ, les huit passages chronométrés et les annonces viennent des fichiers installés. Les menus utilisent les cartes originales ; les anciens records du Col des Genêts restent séparés. Pour le roulage libre, lancer `target\release\cmr2-import.exe --drive --manual --stage france-1`.
+- Dans la build de développement, **Rallye → Simple étape** ou **Course contre la montre**, puis **France → 01 France 1**, ouvre la première spéciale française du jeu PC à partir de `fra01hi.bfl` et `frahit.bfl`. Le terrain, les textures, le décor, les collisions, le départ, les huit passages chronométrés et les annonces viennent des fichiers installés. Les menus utilisent les cartes originales ; les records France PC utilisent la révision dédiée. Pour le roulage libre, lancer `target\release\cmr2-import.exe --drive --manual --stage france-1`.
 - La 206 charge en France son setup asphalte, chaussé par défaut en gommes asphalte sec. Au cran médian, la caisse descend de 32 mm par rapport au profil terre médian. Le curseur couvre −12 à −52 mm par pas de 4 mm, avec une raideur de ressort de 75 à 125 % du tarage asphalte. Les combinés avant et arrière ont chacun une loi dégressive de compression et de détente, une butée hydraulique de compression et des tampons de fin de course. La course de la liaison est de 160 mm par essieu, contre 270 mm pour le profil terre. Les ressorts sont tarés à 57 et 49 N/mm et les barres pleines font 17,5 et 16,4 mm, dans l’ordre avant/arrière. Ces valeurs sont des estimations pour le simulateur. Les réglages France sont enregistrés par spéciale et les pneus choisis ne changent pas le type de suspension.
 - En développement, choisir **Simple étape** ou **Course contre la montre** dans **Rallye**, puis **Suède → 01 Suède 1**. La spéciale se charge depuis l’installation PC. La 206 part en pneus neige, avec la suspension terre et une sauvegarde de réglages propre à la spéciale. La piste alterne entre neige tassée et neige granuleuse. Le réglage de la neige granuleuse prend la neige de bordure comme référence et reste à confirmer à la manette. Pour rouler librement, lancer `target\release\cmr2-import.exe --drive --manual --stage sweden-1`.
 - `target/release/cmr2-import.exe` est l’exécutable de développement. Cargo stocke ses intermédiaires sous `target/`.
@@ -59,18 +59,42 @@ $exports = 'target/exports/map-sdk'
 # Créer un gabarit à modifier dans Blender.
 blender --factory-startup -b --python-exit-code 1 --python tools/map_sdk.py -- template "$exports/gabarit.blend"
 
-# Générer le Col des Genêts et l’ouvrir dans Blender.
-& $jeu --export-map-example "$exports/col-des-genets"
-blender --factory-startup -b --python-exit-code 1 --python tools/map_sdk.py -- open "$exports/col-des-genets" "$exports/col-des-genets.blend"
+# Générer l’exemple minimal du SDK et l’ouvrir dans Blender.
+& $jeu --export-map-example "$exports/exemple-sdk"
+blender --factory-startup -b --python-exit-code 1 --python tools/map_sdk.py -- open "$exports/exemple-sdk" "$exports/exemple-sdk.blend"
 
 # Réexporter après édition. L’outil valide avant de publier le dossier.
-blender --factory-startup -b "$exports/col-des-genets.blend" --python-exit-code 1 --python tools/map_sdk.py -- export "$exports/col-des-genets-blender"
-& $jeu --check-map "$exports/col-des-genets-blender"
-& $jeu --drive-map "$exports/col-des-genets-blender" --timed
-& $jeu --drive-map "$exports/col-des-genets-blender" --at 2
+blender --factory-startup -b "$exports/exemple-sdk.blend" --python-exit-code 1 --python tools/map_sdk.py -- export "$exports/exemple-sdk-blender"
+& $jeu --check-map "$exports/exemple-sdk-blender"
+& $jeu --check-map "$exports/exemple-sdk-blender" --json
+& $jeu --drive-map "$exports/exemple-sdk-blender" --timed
+& $jeu --drive-map "$exports/exemple-sdk-blender" --at 2
+& $jeu --drive-map "$exports/exemple-sdk-blender" --at-m 65
 ```
 
-L’export peut recevoir `--engine <exécutable>`. Les sorties sont créées dans de nouveaux dossiers. Le dossier du jeu est autodétecté, ou se précise en dernier argument de `--drive-map`. Le lancement est en boîte manuelle et accepte `--car <id>` après le mode. Sans option, le roulage libre part de la grille. Avec `--at 1`, `--at 2`, etc., il commence juste avant le passage correspondant, l’arrivée ayant le dernier numéro. `--timed` active le départ chronométré, les annonces du copilote et l’arrivée.
+L’export peut recevoir `--engine <exécutable>`. Les sorties sont créées dans de nouveaux dossiers. Le dossier du jeu est autodétecté, ou se précise en dernier argument de `--drive-map`. Le lancement est en boîte manuelle et accepte `--car <id>` après le mode. Sans option, le roulage libre part de la grille. Avec `--at 1`, `--at 2`, etc., il commence juste avant le passage correspondant, l’arrivée ayant le dernier numéro. Avec `--at-m <mètres>`, il place la voiture directement à un chaînage précis le long du tracé (pratique pour retester un point signalé par `F9` ou `--check-map`). `--timed` active le départ chronométré, les annonces du copilote et l’arrivée.
+
+### Chaîne déclarative, audit et boucle `F9` (`tools/map_sdk.py`)
+
+`tools/map_sdk.py` fonctionne aussi directement avec Python 3 seul (sans lancer Blender) pour construire une spéciale depuis une spécification déclarative (`stage-spec.json` ou trace GPX), calculer les annonces copilote et inspecter les captures `F9` :
+
+```powershell
+# Générer une spécification d’exemple (~580 m, courbes, épingle, murs, chevrons, poteaux) puis compiler et auditer.
+python tools/map_sdk.py sample-spec "$exports/col-aveyron-spec.json"
+python tools/map_sdk.py build "$exports/col-aveyron-spec.json" "$exports/col-aveyron-demo" --overwrite
+
+# Calculer ou réappliquer automatiquement les annonces copilote (.cod) depuis la géométrie du tracé.
+python tools/map_sdk.py generate-calls "$exports/col-aveyron-demo" --apply
+
+# Passe visuelle automatisée (vues route + vue de dessus tous les 25 m + planche-contact index.html).
+$env:CMR2_MAP_REVIEW = 'target/references/col-aveyron-review'
+$env:CMR2_MAP_REVIEW_STEP_M = '25'
+& $jeu --drive-map "$exports/col-aveyron-demo"
+Remove-Item Env:CMR2_MAP_REVIEW, Env:CMR2_MAP_REVIEW_STEP_M
+```
+
+- **Audit `--check-map [--json]`** : en plus du format, des textures et du tracé, vérifie tous les mètres les marches longitudinales et transversales sur chaussée, les nappes de terrain superposées, le gabarit de dégagement (`±1,05 m`, `0,28–1,85 m`) contre les obstacles/mâts en collision, ainsi que la largeur de route, la pente max et le dévers max.
+- **Boucle de test-drive `F9`** : en roulage, appuyer sur `F9` marque le CSV et enregistre en arrière-plan dans `target/drive-logs/f9-snaps/` la capture écran courante (`now.png`) et un JSON contenant la pose à `t` **et** la pose à `t − 1 s` (chaînage exact en mètres, déport latéral gauche/droite, vitesse, surface, caméra). Définir `CMR2_MAP_REVIEW_F9=<dossier f9-snaps>` avec `CMR2_MAP_REVIEW` re-rend les vues `−1 s` et de dessus pour chaque marqueur ; `python tools/map_sdk.py review-f9 <dossier> <sortie.html>` génère une page HTML interactive permettant d’annoter chaque capture et d’exporter les retours en JSON.
 
 En chronométré, le replay démarre à l’arrivée et tourne derrière les résultats. Le moteur choisit ses positions de caméra à partir du roulage enregistré, du terrain et des obstacles. Les cartes SDK déjà exportées utilisent ce comportement dès leur prochain lancement sans réglage dans Blender. Espace ou le bouton ouest masque les résultats. R ou le bouton nord recommence le replay.
 
@@ -85,7 +109,7 @@ En chronométré, le replay démarre à l’arrivée et tourne derrière les ré
 - Dans `Tracé SDK`, l’objet `Grille` définit la position et la direction de départ. Les autres objets vides ont un `order` entier consécutif à partir de zéro. Cocher `split` sur les intermédiaires et le dernier point, qui fait office d’arrivée. La propriété optionnelle `call` encode une annonce, par exemple `0x12` pour gauche 5 et `0x22` pour droite 5. Modifier les repères pour modifier le tracé. La courbe affichée à l’ouverture sert uniquement de guide.
 - Ajouter des points dans les courbes pour que l’axe reste sur la route. Le contrôle échantillonne les segments tous les mètres environ, vérifie la hauteur au sol et simule le passage des portes dans le sens de la course. Il signale aussi les textures absentes et les faces invalides.
 
-Le format version 1 stocke les sommets sous la forme `[x, y, z, u, v]`, en triangles consécutifs dans chaque couche. Dans le manifeste, Y est vertical, +Z est l’avant à cap zéro, et les UV partent du coin supérieur gauche. Les normales par face sont calculées au chargement. Les maillages de décor portant `utility_pole` utilisent un seul corps par identifiant dans `stage.json`, y compris quand Blender exporte une couche par matériau. Les arbres du Col des Genêts réexporté utilisent des maillages de collision fixes, avec des normales facettées.
+Le format version 1 stocke les sommets sous la forme `[x, y, z, u, v]`, en triangles consécutifs dans chaque couche. Dans le manifeste, Y est vertical, +Z est l’avant à cap zéro, et les UV partent du coin supérieur gauche. Les normales par face sont calculées au chargement. Les maillages de décor portant `utility_pole` utilisent un seul corps par identifiant dans `stage.json`, y compris quand Blender exporte une couche par matériau.
 
 ### Inventorier une spéciale PC
 
@@ -95,7 +119,7 @@ Le format version 1 stocke les sommets sous la forme `[x, y, z, u, v]`, en trian
 & $jeu --inventory-pc-stage sweden 1 > "$exports/inventaire-suede-1.txt"
 ```
 
-L’inventaire liste les entrées et tailles des archives de géométrie et de textures, en haute et basse définition. Il compte les triangles HPC par identifiant physique et vérifie la présence des textures principales référencées par le terrain et le décor dans la banque correspondante. Il lit les archives en place sans exporter de fichiers du jeu. Le Col des Genêts est l’exemple original jouable du SDK.
+L’inventaire liste les entrées et tailles des archives de géométrie et de textures, en haute et basse définition. Il compte les triangles HPC par identifiant physique et vérifie la présence des textures principales référencées par le terrain et le décor dans la banque correspondante. Il lit les archives en place sans exporter de fichiers du jeu. `exemple-sdk` (généré par `--export-map-example`) et le gabarit Blender servent d’exemples jouables du SDK.
 
 Pour reproduire le test complet, renseigner `CMR2_MAP_TEST` avec le chemin du dossier réexporté depuis Blender, puis exécuter `cargo test --release --locked --features acoustics drives_the_206_on_the_blender_sdk_round_trip -- --ignored --nocapture`. L’essai utilise la 206 installée et traverse les passages chronométrés jusqu’à l’arrivée.
 
@@ -185,6 +209,9 @@ d’échappement. Le décalage est en mètres selon +Y.
 Le champ facultatif `body_visual_offset_m` décale verticalement la carrosserie
 affichée en course et dans le réglage, en mètres selon +Y. Les roues, le maillage
 de collision, les appuis sous caisse et le centre de gravité gardent leur position.
+`underbody_points_z_m` fixe les trois positions longitudinales des appuis sous
+caisse dans l’ordre arrière, milieu, avant. Dans `suspension.json`, une barre
+antiroulis peut définir `stiffness_scale` pour ajuster sa raideur à cotes égales.
 
 Pour fournir un son, ajouter un dossier `sound/` avec des WAV PCM mono
 16 bits. Le mixeur lit `fs-engine.wav`, `rs-engine.wav`, `fm-engine.wav`,
@@ -205,3 +232,62 @@ couple est disponible sur les intégrales. Les colonnes `setup_*_pct` des CSV SD
 indiquent les multiplicateurs par rapport au profil du dossier (100 % au cran
 central) pour la démultiplication, les ressorts, la puissance des freins et la
 direction. Les pourcentages de répartition indiquent la part réelle de l’avant.
+
+### Peugeot 206 WRC en dossier SDK
+
+Le jeu charge `target/exports/car-sdk/206` depuis Rallye, le sélecteur SDK et
+`--drive`. Le dossier fournit le modèle Blender, les réglages de terre et
+d’asphalte, ainsi que les références aux jantes asphalte et neige et aux sons
+de l’installation PC. Les préférences et records existants gardent leur identifiant.
+
+```powershell
+$jeu = 'target/release/cmr2-import.exe'
+$exports = 'target/exports/car-sdk'
+$profil = 'target/car-sdk-profile-206'
+& $jeu --export-206-sdk-profile $profil
+blender --factory-startup -b target/exports/peugeot-206.blend --python-exit-code 1 --python tools/car_sdk.py -- prepare-206 "$exports/peugeot-206-sdk.blend"
+blender --factory-startup -b "$exports/peugeot-206-sdk.blend" --python-exit-code 1 --python tools/car_sdk.py -- export 206 'Peugeot 206 WRC' --profile $profil --cars $exports
+& $jeu --check-car 206
+& $jeu --drive --manual
+```
+
+La préparation remet l’export source dans le repère du SDK et place les pivots
+de roue et le repère d’échappement. `--profile` prend un dossier avec `car.json`
+et `suspension.json` et garde les décalages de caisse et la référence audio
+explicitement configurés. Utiliser des chemins de sortie libres, puis remplacer
+l’export après validation. Le test `drives_exported_206_sdk_on_finland` compare
+le départ à la 206 historique. `CMR2_CARS` peut fournir un autre dossier `206`.
+
+## Fin de spéciale
+
+En mode Rallye → Simple étape, Finlande 1 avec la Peugeot 206 propose un
+plan d’arrivée avec chrono figé, un replay automatique, huit durées de section
+(dernière comprise), le total mesuré, un nouveau record personnel éventuel,
+le résultat et les options. Le replay continue derrière les pages. Entrée et
+le bouton sud de la manette avancent ; Échap et le bouton est reviennent.
+Haut/bas choisissent une option ; les trois lignes sont aussi cliquables.
+R (bouton nord) rembobine le replay hors options et Espace (bouton ouest)
+revient à sa vue sans tableau.
+
+Recommencer conserve la spéciale, la voiture, les réglages, la météo et la
+transmission. Le résultat est traité une fois avant la relance. Le retour au
+service ouvre Info. avec la carte dézoomée ; quitter rejoint le menu principal.
+Les données et règles des concurrents ne sont pas encore établies : le résultat
+affiche seulement le joueur et son temps, sans lui inventer une place.
+La référence PC de nouveau record et les confirmations éventuelles restent à
+relever. Les nouveaux écrans utilisent une présentation Rust propre au projet.
+
+Pour contrôler le rendu dans le moteur sans modifier les préférences :
+
+```powershell
+$env:CMR2_FINISH_REVIEW = 'C:\Rust\cmr2-rust\target\references\finish-review'
+& 'C:\Rust\cmr2-rust\target\release\cmr2-import.exe' --play --skip-intro
+Remove-Item Env:CMR2_FINISH_REVIEW
+```
+
+Ce mode de développement construit une trace courte à partir des portes CAT
+installées, contrôle les trois sorties et capture les pages en paysage,
+portrait et ultra-large. Il ne remplace pas un roulage manuel depuis le menu,
+ni la vérification physique du clavier et de la manette. Les contrôles du
+27 novembre sont détaillés dans
+`target/references/finish-milestone-20261127/VALIDATION.md`.

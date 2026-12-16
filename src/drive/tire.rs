@@ -1,13 +1,14 @@
-use macroquad::prelude::*;
+use glam::*;
+
+use serde::Deserialize;
 
 use super::{
     Tires,
+    footprint::{Footprint, MAX_SURFACES, contact_length},
     physics::STEP,
     suspension::Wheel,
     tarmac_hard::{self, Contact},
-    terrain::{
-        ASPHALT, GRAINY_SNOW, ICE, PACKED_SNOW, ROCK, SNOW_BANK, SNOW_FIELD, SNOW_SCRUB, is_road,
-    },
+    terrain::SurfaceKind,
 };
 
 const SOIL_PLOWING: f32 = 0.95;
@@ -15,37 +16,228 @@ const GRASS_PLOWING: f32 = 1.25 * 0.5;
 const LOOSE_GROUND_YIELD_LOAD: f32 = 1.55 * tarmac_hard::REFERENCE_LOAD;
 const SOIL_YIELD: f32 = 0.46;
 const GRASS_YIELD: f32 = 0.52;
-const DRY_TARMAC_GRIP_GAIN: f32 = 1.03;
-const SNOW_ON_ASPHALT_GRIP_GAIN: f32 = 0.85;
-const GRAVEL_ON_DIRT_GRIP_GAIN: f32 = 0.90;
 const SNOW_BASE_TREAD_GRIP: f32 = 0.95;
+const DRY_ASPHALT_LATERAL_ROLLING_REDUCTION: f32 = 0.45;
+const TREAD_RELAXATION_LENGTH: f32 = 0.20 * tarmac_hard::RELAXATION_LENGTH;
+const TREAD_LATERAL_STIFFNESS_SCALE: f32 = 1.25;
+// Visual tire width of the reference 206 WRC mesh (m). Width scaling is 1.0 at this width.
+pub(super) const REFERENCE_TIRE_WIDTH: f32 = 0.2417;
+const LATERAL_SHEAR_RATE_N_PER_M: f32 = 450_000.0;
+const LATERAL_SHEAR_TRAVEL_M: f32 = 0.030;
+const STUD_RISE_SPEED_MPS: f32 = 1.75;
+const STUD_DECAY_ONSET_MPS: f32 = 5.0;
+const STUD_DECAY_SPAN_MPS: f32 = 12.0;
+const STUD_HIGH_SLIP_FLOOR: f32 = 0.86;
+const STUD_LATERAL_RATIO: f32 = 0.72;
+const STUD_LOAD_EXPONENT: f32 = 0.85;
+const STUD_STATIC_SHARE: f32 = 0.55;
+const STUD_ALIGNING_TRAIL_SHARE: f32 = 0.04;
+
+fn stud_bite(slip_speed: f32) -> f32 {
+    if slip_speed <= 0.0 {
+        return 0.0;
+    }
+    let rise = slip_speed / slip_speed.hypot(STUD_RISE_SPEED_MPS);
+    let excess = (slip_speed - STUD_DECAY_ONSET_MPS).max(0.0) / STUD_DECAY_SPAN_MPS;
+    let decay = STUD_HIGH_SLIP_FLOOR + (1.0 - STUD_HIGH_SLIP_FLOOR) / (1.0 + excess * excess);
+    rise * decay
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TreadGroup {
+    Neutral,
+    Gravel,
+    Soil,
+    SoilGrassEdge,
+    Grass,
+    Winter,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(super) struct SurfaceProperties {
+    pub base_grip: f32,
+    tread_group: TreadGroup,
+    pub plowing: f32,
+    pub soil_yield: f32,
+    pub is_grass: bool,
+    pub is_winter_snow: bool,
+    pub dry_asphalt_eligible: bool,
+    pub stud_peak: f32,
+}
+
+/// Maps legacy Finland 1 / PC HPC numeric surface IDs to semantic `SurfaceKind`s.
+pub(super) fn surface_kind_from_id(id: u16) -> SurfaceKind {
+    SurfaceKind::from_id(id)
+}
+
+/// Data-driven surface property table decoupled from raw HPC / Finland 1 surface IDs.
+pub(super) const fn surface_properties(kind: SurfaceKind) -> SurfaceProperties {
+    match kind {
+        SurfaceKind::Asphalt => SurfaceProperties {
+            base_grip: 1.0,
+            tread_group: TreadGroup::Neutral,
+            plowing: 0.0,
+            soil_yield: 0.0,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: true,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::Road
+        | SurfaceKind::Mud
+        | SurfaceKind::ShallowWater
+        | SurfaceKind::DeepWater => SurfaceProperties {
+            base_grip: 1.0,
+            tread_group: TreadGroup::Neutral,
+            plowing: 0.0,
+            soil_yield: 0.0,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::Gravel => SurfaceProperties {
+            base_grip: 0.68,
+            tread_group: TreadGroup::Gravel,
+            plowing: 0.68,
+            soil_yield: 0.38,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::Soil => SurfaceProperties {
+            base_grip: 0.56,
+            tread_group: TreadGroup::Soil,
+            plowing: SOIL_PLOWING,
+            soil_yield: SOIL_YIELD,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::SoilGrassEdge => SurfaceProperties {
+            base_grip: 0.56,
+            tread_group: TreadGroup::SoilGrassEdge,
+            plowing: (SOIL_PLOWING + GRASS_PLOWING) * 0.5,
+            soil_yield: (SOIL_YIELD + GRASS_YIELD) * 0.5,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::Grass => SurfaceProperties {
+            base_grip: 0.60,
+            tread_group: TreadGroup::Grass,
+            plowing: GRASS_PLOWING,
+            soil_yield: GRASS_YIELD,
+            is_grass: true,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::Rock => SurfaceProperties {
+            base_grip: 0.65,
+            tread_group: TreadGroup::Neutral,
+            plowing: 0.0,
+            soil_yield: 0.0,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+        SurfaceKind::PackedSnow => SurfaceProperties {
+            base_grip: 0.35,
+            tread_group: TreadGroup::Winter,
+            plowing: 0.16,
+            soil_yield: 0.32,
+            is_grass: false,
+            is_winter_snow: true,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.38,
+        },
+        SurfaceKind::GrainySnow => SurfaceProperties {
+            base_grip: 0.30,
+            tread_group: TreadGroup::Winter,
+            plowing: 0.36,
+            soil_yield: 0.39,
+            is_grass: false,
+            is_winter_snow: true,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.24,
+        },
+        SurfaceKind::Ice => SurfaceProperties {
+            base_grip: 0.22,
+            tread_group: TreadGroup::Winter,
+            plowing: 0.0,
+            soil_yield: 0.0,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.46,
+        },
+        SurfaceKind::SnowBank => SurfaceProperties {
+            base_grip: 0.25,
+            tread_group: TreadGroup::Winter,
+            plowing: 0.62,
+            soil_yield: 0.52,
+            is_grass: false,
+            is_winter_snow: true,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.08,
+        },
+        SurfaceKind::SnowField => SurfaceProperties {
+            base_grip: 0.32,
+            tread_group: TreadGroup::Winter,
+            plowing: 0.48,
+            soil_yield: 0.44,
+            is_grass: false,
+            is_winter_snow: true,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.10,
+        },
+        SurfaceKind::SnowScrub => SurfaceProperties {
+            base_grip: 0.32,
+            tread_group: TreadGroup::Winter,
+            plowing: 0.54,
+            soil_yield: 0.47,
+            is_grass: false,
+            is_winter_snow: true,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.10,
+        },
+        SurfaceKind::Default => SurfaceProperties {
+            base_grip: 0.60,
+            tread_group: TreadGroup::Neutral,
+            plowing: 0.0,
+            soil_yield: 0.0,
+            is_grass: false,
+            is_winter_snow: false,
+            dry_asphalt_eligible: false,
+            stud_peak: 0.0,
+        },
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Surface {
     grip: f32,
-    grip_gain: f32,
     plowing: f32,
     tread_shear: f32,
     grass: bool,
     soil_yield: f32,
-    stud_slope: f32,
+    stud_peak: f32,
+    dry_asphalt_curve: bool,
 }
 
 impl Surface {
     pub fn from_id(id: u16, tires: Tires) -> Self {
-        // Keep the existing tread grip proxies. Finland 1's surface groups for
-        // plowing come from matching the HPC faces to the rendered materials.
-        let grip = match id {
-            13 => 0.75,
-            PACKED_SNOW => 0.52,
-            GRAINY_SNOW => 0.42,
-            ICE => 0.34,
-            SNOW_BANK => 0.32,
-            SNOW_FIELD | SNOW_SCRUB => 0.39,
-            ROCK => 0.65,
-            id if is_road(id) => 1.0,
-            _ => 0.60,
-        };
+        Self::from_kind(surface_kind_from_id(id), tires)
+    }
+
+    pub fn from_kind(kind: SurfaceKind, tires: Tires) -> Self {
+        let props = surface_properties(kind);
         // Relative tread grip on dry Finland 1, calibrated against the existing
         // gravel baseline. The contact still uses the same carcass and brush.
         let [gravel, soil, grass] = match tires {
@@ -57,59 +249,47 @@ impl Surface {
             Tires::WetMud => [0.83, 1.05, 1.10],
             Tires::Snow => [0.68, 0.74, 0.83],
         };
-        let is_grass = matches!(id, 21 | 22 | 32);
-        // Initial estimates for a studded winter tire relative to the other
-        // compounds. Ice carries tire grip only, without loose-snow resistance.
         let winter_grip = match tires {
             Tires::Snow => SNOW_BASE_TREAD_GRIP,
             Tires::DryTarmac | Tires::WetTarmac => 0.48,
             _ => 0.64,
         };
-        let (tread, plowing, soil_yield) = match id {
-            ICE => (winter_grip, 0.0, 0.0),
-            PACKED_SNOW => (winter_grip, 0.19, 0.32),
-            GRAINY_SNOW => (winter_grip, 0.40, 0.39),
-            SNOW_BANK => (winter_grip, 0.83, 0.52),
-            SNOW_FIELD => (winter_grip, 0.56, 0.44),
-            SNOW_SCRUB => (winter_grip, 0.64, 0.47),
-            13 | 19 => (gravel, 0.68, 0.38), // Gravel and packed dirt.
-            26 | 46 | 47 | 50 => (soil, SOIL_PLOWING, SOIL_YIELD),
-            // Mix the ordinary soil and grass resistance at the transition.
-            38 | 48 => (
-                (soil + grass) * 0.5,
-                (SOIL_PLOWING + GRASS_PLOWING) * 0.5,
-                (SOIL_YIELD + GRASS_YIELD) * 0.5,
-            ),
-            21 | 22 | 32 => (grass * 0.5, GRASS_PLOWING, GRASS_YIELD),
-            _ => (1.0, 0.0, 0.0),
+        let tread = match props.tread_group {
+            TreadGroup::Neutral => 1.0,
+            TreadGroup::Gravel => gravel,
+            TreadGroup::Soil => soil,
+            TreadGroup::SoilGrassEdge => (soil + grass) * 0.5,
+            TreadGroup::Grass => grass * 0.5,
+            TreadGroup::Winter => winter_grip,
+        };
+        let tread_shear = if props.plowing > 0.0 {
+            if props.is_winter_snow {
+                0.32 * tread * (props.plowing / 0.68).min(1.0)
+            } else {
+                0.32 * tread
+            }
+        } else {
+            0.0
         };
         Self {
-            grip: grip * tread,
-            grip_gain: match (tires, id) {
-                (Tires::DryTarmac, _) => DRY_TARMAC_GRIP_GAIN,
-                (Tires::Snow, ASPHALT) => SNOW_ON_ASPHALT_GRIP_GAIN,
-                (Tires::DryGravel | Tires::WetGravel, 19 | 26 | 46 | 47 | 50) => {
-                    GRAVEL_ON_DIRT_GRIP_GAIN
-                }
-                _ => 1.0,
-            },
-            plowing,
-            tread_shear: if plowing > 0.0 { 0.32 * tread } else { 0.0 },
-            grass: is_grass,
-            soil_yield: 1.65 * soil_yield,
-            // Added fraction of longitudinal capacity per unit of drive slip.
-            stud_slope: if tires == Tires::Snow {
-                match id {
-                    ICE => 1.06,
-                    PACKED_SNOW => 0.91,
-                    GRAINY_SNOW => 0.44,
-                    SNOW_BANK | SNOW_FIELD | SNOW_SCRUB => 0.19,
-                    _ => 0.0,
-                }
+            grip: props.base_grip * tread,
+            dry_asphalt_curve: props.dry_asphalt_eligible && tires == Tires::DryTarmac,
+            plowing: props.plowing,
+            tread_shear,
+            grass: props.is_grass,
+            soil_yield: 1.65 * props.soil_yield,
+            stud_peak: if tires == Tires::Snow {
+                props.stud_peak
             } else {
                 0.0
             },
         }
+    }
+
+    pub fn scaled_grip(mut self, scale: f32) -> Self {
+        self.grip *= scale;
+        self.stud_peak *= scale;
+        self
     }
 
     fn load_efficiency(self, load: f32) -> f32 {
@@ -164,7 +344,7 @@ impl Surface {
         };
         let coefficient = soil * (1.0 - lateral_reduction) + sidewall;
         let speed_gain = ((speed - 1.0) / 3.0).clamp(0.0, 1.0);
-        -velocity.y.signum() * effective_load * coefficient * speed_gain * self.grip_gain
+        -velocity.y.signum() * effective_load * coefficient * speed_gain
     }
 }
 
@@ -187,6 +367,15 @@ pub(super) struct WheelRotation {
 }
 
 impl WheelRotation {
+    pub fn locked() -> Self {
+        // A fixed wheel has zero angular speed and zero response to torque.
+        Self {
+            free_spin: 0.0,
+            brake_step: 0.0,
+            step_over_inertia: 0.0,
+        }
+    }
+
     #[cfg(test)]
     pub fn new(spin: f32, front: bool, drive_torque: f32, brake_torque: f32) -> Self {
         Self::with_inertia(
@@ -216,17 +405,60 @@ impl WheelRotation {
 #[derive(Clone, Copy)]
 pub(super) struct Patch {
     pub surface: Surface,
-    pub grip_scale: f32,
     pub speed: Vec2,
-    pub lateral_response: f32,
+    pub chassis_response: Vec2,
     pub load: f32,
     pub free_radius: f32,
     pub loaded_radius: f32,
     pub camber: f32,
+    pub tread_width_m: f32,
+}
+
+#[derive(Clone, Copy)]
+struct MaterialContact {
+    contact: Contact,
+    surface: Surface,
+    share: f32,
+    capacity: Vec2,
+    stud_capacity: Vec2,
+    load_efficiency: f32,
 }
 
 impl Patch {
     pub fn solve(self, wheel: &mut Wheel, rotation: &WheelRotation) -> TireForces {
+        self.solve_surfaces(wheel, rotation, &[(self.surface, 1.0)])
+    }
+
+    pub fn solve_footprint(
+        mut self,
+        wheel: &mut Wheel,
+        rotation: &WheelRotation,
+        footprint: &Footprint,
+        tires: Tires,
+    ) -> TireForces {
+        if footprint.length_m == 0.0 {
+            return self.solve(wheel, rotation);
+        }
+        let shares = footprint.surfaces.as_slice();
+        if let [(id, _)] = shares {
+            self.surface = Surface::from_id(*id, tires);
+        }
+        if shares.len() <= 1 {
+            return self.solve(wheel, rotation);
+        }
+        let mut surfaces = [(self.surface, 0.0); MAX_SURFACES];
+        for (surface, &(id, weight)) in surfaces.iter_mut().zip(shares) {
+            *surface = (Surface::from_id(id, tires), weight);
+        }
+        self.solve_surfaces(wheel, rotation, &surfaces[..shares.len()])
+    }
+
+    fn solve_surfaces(
+        self,
+        wheel: &mut Wheel,
+        rotation: &WheelRotation,
+        surfaces: &[(Surface, f32)],
+    ) -> TireForces {
         let speed = self.speed.length();
         let direction = if self.speed.x == 0.0 {
             rotation.free_spin.signum()
@@ -234,39 +466,90 @@ impl Patch {
             self.speed.x.signum()
         };
         let pressure = tarmac_hard::IDEAL_PRESSURE;
-        let load_efficiency = self.surface.load_efficiency(self.load);
-        // The brush already loses efficiency with load. The additional soil
-        // reaction has no such falloff of its own, so apply the full reduction there.
-        let friction = self.surface.grip
-            * load_efficiency.sqrt()
-            * self.grip_scale
-            * tarmac_hard::grip_multiplier(pressure, tarmac_hard::IDEAL_TEMPERATURE);
-        let patch_length = 2.0
-            * (self.free_radius.powi(2) - self.loaded_radius.powi(2))
-                .max(0.0)
-                .sqrt();
-        let contact = Contact {
+        let patch_length = contact_length(self.free_radius, self.loaded_radius);
+        let width_ratio = (if self.tread_width_m > 0.0 {
+            self.tread_width_m
+        } else {
+            REFERENCE_TIRE_WIDTH
+        } / REFERENCE_TIRE_WIDTH)
+            .clamp(0.65, 1.65);
+        let width_grip = width_ratio.powf(0.22);
+        let width_stiffness = width_ratio.powf(0.45);
+        let base_contact = Contact {
             load: self.load,
             speed,
             camber: self.camber,
-            friction,
+            friction: 0.0,
             pressure_ratio: pressure / tarmac_hard::IDEAL_PRESSURE - 1.0,
             patch_length,
+            lateral_stiffness_scale: TREAD_LATERAL_STIFFNESS_SCALE * width_stiffness,
             // At the fixed optimal temperature neither thermal defect develops.
             grain: 0.0,
             blister: 0.0,
         };
+        let mut components = [MaterialContact {
+            contact: base_contact,
+            surface: self.surface,
+            share: 0.0,
+            capacity: Vec2::ZERO,
+            stud_capacity: Vec2::ZERO,
+            load_efficiency: 0.0,
+        }; MAX_SURFACES];
+        let grip_multiplier =
+            tarmac_hard::grip_multiplier(pressure, tarmac_hard::IDEAL_TEMPERATURE);
+        for (component, &(surface, share)) in components.iter_mut().zip(surfaces) {
+            let load_efficiency = surface.load_efficiency(self.load);
+            // The brush already models load sensitivity. Loose ground applies
+            // the full additional reduction to its soil reaction.
+            let friction = surface.grip * load_efficiency.sqrt() * grip_multiplier * width_grip;
+            let stud_capacity = if surface.stud_peak > 0.0 && self.load > 0.0 {
+                let stud_load = tarmac_hard::REFERENCE_LOAD
+                    * (self.load / tarmac_hard::REFERENCE_LOAD).powf(STUD_LOAD_EXPONENT)
+                    * load_efficiency.sqrt();
+                let longitudinal = stud_load * surface.stud_peak;
+                vec2(longitudinal, longitudinal * STUD_LATERAL_RATIO)
+            } else {
+                Vec2::ZERO
+            };
+            *component = MaterialContact {
+                contact: Contact {
+                    friction,
+                    ..base_contact
+                },
+                surface,
+                share,
+                capacity: tarmac_hard::load_grip(self.load, surface.dry_asphalt_curve) * friction,
+                stud_capacity,
+                load_efficiency,
+            };
+        }
+        let components = &components[..surfaces.len()];
 
         let relaxed = wheel.relaxed_slip;
         // V10 blends the relaxation length with load and the previous step's
-        // normalized slip. Linear slip velocity regularizes the standstill case.
+        // normalized slip.
         let length_at_limit = 2.0 * (0.7 + 0.3 * self.load / tarmac_hard::REFERENCE_LOAD);
         let blend = wheel.normalized_slip.clamp(0.0, 1.0);
-        let length =
-            tarmac_hard::RELAXATION_LENGTH * (length_at_limit + blend * (1.0 - length_at_limit));
-        let response = (speed * STEP / length).clamp(0.04, 1.0);
+        let length = TREAD_RELAXATION_LENGTH * (length_at_limit + blend * (1.0 - length_at_limit));
+        let response = (speed * STEP / length).min(1.0);
         let rolling = tarmac_hard::ROLLING_RESISTANCE;
         let rr_pressure = tarmac_hard::rolling_pressure_gain(pressure);
+        let dry_asphalt_share: f32 = components
+            .iter()
+            .filter(|part| part.surface.dry_asphalt_curve)
+            .map(|part| part.share)
+            .sum();
+        let rolling_slip_scale = if dry_asphalt_share > 0.0 {
+            // Reduce the extra rolling loss generated by sideways scrub.
+            // Pure longitudinal slip retains the original rolling loss.
+            let (across, forward) = relaxed.y.sin_cos();
+            let across_squared = across.powi(2);
+            let sliding_squared = across_squared + (relaxed.x * forward).powi(2);
+            let lateral_share = across_squared / sliding_squared.max(f32::EPSILON);
+            1.0 - DRY_ASPHALT_LATERAL_ROLLING_REDUCTION * dry_asphalt_share * lateral_share
+        } else {
+            1.0
+        };
         let rolling_torque = |spin: f32, normalized_slip: f32| {
             let spin = spin.abs();
             let tread = spin * self.free_radius;
@@ -283,75 +566,141 @@ impl Patch {
                 * self.free_radius
                 * (rolling.x + rolling.y * tread.powi(2))
                 * rr_pressure
-                * (1.0 + 0.001 * rolling.z * rr_pressure * slip)
+                * (1.0 + 0.001 * rolling.z * rr_pressure * slip * rolling_slip_scale)
         };
 
-        // Implicit integration against the wheel inertia. At very low speed also
-        // account for the chassis acceleration at this patch during the step.
+        // Blend the elastic contact into the rolling brush over walking speeds.
+        // The two regimes share the same material capacities and small-slip stiffness.
+        let transition = ((speed - 0.5) / 1.5).clamp(0.0, 1.0);
+        let rolling_share = transition * transition * (3.0 - 2.0 * transition);
+        let mut elastic_capacity = Vec2::ZERO;
+        let mut stiffness = Vec2::ZERO;
+        let elastic_length = TREAD_RELAXATION_LENGTH * length_at_limit;
+        if rolling_share < 1.0 {
+            for part in components {
+                elastic_capacity +=
+                    part.share * (part.capacity + part.stud_capacity * STUD_STATIC_SHARE);
+                stiffness += part.share
+                    * part
+                        .contact
+                        .brush_stiffness(part.capacity, part.surface.dry_asphalt_curve)
+                    / elastic_length;
+            }
+        }
         let old_rr = rolling_torque(wheel.spin_rate, wheel.normalized_slip);
-        let raw_ratio = |along_slip: f32| {
-            if speed < 1.0 {
-                0.5 * along_slip
-            } else if self.speed.x != 0.0 {
-                along_slip / self.speed.x.abs()
+        let prior_shear = wheel.lateral_shear_m;
+        let shear_at = |lateral_force: f32| {
+            (lateral_force / LATERAL_SHEAR_RATE_N_PER_M)
+                .clamp(-LATERAL_SHEAR_TRAVEL_M, LATERAL_SHEAR_TRAVEL_M)
+        };
+        let slips_at = |force: Vec2| {
+            let spin = rotation.spin_rate(force.x * self.loaded_radius, old_rr);
+            let patch_speed = self.speed + force * self.chassis_response;
+            // Moving tread changes the velocity seen by the road. Solve the
+            // spring displacement and contact reaction at the same step.
+            let shear_speed = (shear_at(force.y) - prior_shear) / STEP;
+            let slip_velocity = vec2(
+                spin * self.free_radius - patch_speed.x,
+                -patch_speed.y - shear_speed,
+            );
+            let longitudinal_speed = patch_speed.x.abs();
+            let ratio = if longitudinal_speed > f32::EPSILON {
+                slip_velocity.x / longitudinal_speed
             } else {
                 0.0
-            }
-        };
-        let slips_at = |longitudinal_force: f32, lateral_force: f32| {
-            let spin = rotation.spin_rate(longitudinal_force * self.loaded_radius, old_rr);
-            let along_slip = spin * self.free_radius - self.speed.x;
-            let across_speed = self.speed.y + lateral_force * self.lateral_response;
-            let raw_slip = if speed < 1.0 {
-                vec2(
-                    raw_ratio(along_slip).clamp(-1.0, 1.0),
-                    (-5.5 * across_speed).clamp(-1.0, 1.0),
-                )
-            } else {
-                vec2(
-                    raw_ratio(along_slip),
-                    -across_speed.atan2(self.speed.x.abs()),
-                )
             };
-            (relaxed + response * (raw_slip - relaxed), along_slip)
+            let raw_slip = vec2(ratio, slip_velocity.y.atan2(longitudinal_speed));
+            let slip = relaxed + response * (raw_slip - relaxed);
+            (slip, slip_velocity)
         };
-        let capacity = tarmac_hard::load_grip(self.load).x * friction;
-        let studded = self.surface.stud_slope > 0.0;
-        let stud_reference_speed = self.speed.x.abs().max(2.0);
+        let elastic_at = |slip_velocity: Vec2| {
+            // Rolling brings fresh tread into contact. At rest, the stored
+            // deformation can sustain a load with zero slip velocity.
+            let displaced = (wheel.contact_deflection + slip_velocity * STEP)
+                / (1.0 + self.speed.x.abs() * STEP / elastic_length);
+            let trial = stiffness * displaced;
+            let demand = (trial / elastic_capacity.max(Vec2::splat(f32::MIN_POSITIVE))).length();
+            (trial / demand.max(1.0), demand.min(1.0))
+        };
         let at = |x, y| {
-            let (slip, along_slip) = slips_at(x, y);
+            let (slip, slip_velocity) = slips_at(vec2(x, y));
             let drive_slip = slip.x * direction;
-            let mut output = contact.solve(drive_slip, slip.y, studded);
-            let stud_slip = along_slip * direction / stud_reference_speed;
-            if studded && stud_slip > 0.0 {
-                let gain = self.surface.stud_slope * stud_slip;
-                let limit = std::f32::consts::FRAC_PI_2 - 1e-6;
-                let across = slip.y.clamp(-limit, limit).tan();
-                let traction_share = stud_slip / stud_slip.hypot(across);
-                output.force.x += capacity * gain * traction_share;
-                let lateral_share = 1.0 - (gain / (1.0 + gain)) * traction_share.powi(2);
-                output.force.y *= lateral_share;
-                output.aligning_moment *= lateral_share;
+            let mut combined = tarmac_hard::Forces::default();
+            // Evaluate the slip law at the whole wheel load for each material.
+            // Splitting the load before SCTM would spuriously raise capacity.
+            for &MaterialContact {
+                contact,
+                surface,
+                share,
+                stud_capacity,
+                ..
+            } in components
+            {
+                let mut output = tarmac_hard::Forces::default();
+                if rolling_share > 0.0 {
+                    output = contact.solve(drive_slip, slip.y, surface.dry_asphalt_curve);
+                }
+                output.force.x *= direction;
+                if rolling_share > 0.0 && stud_capacity.x > 0.0 {
+                    let stud_speed = slip_velocity.length();
+                    if stud_speed > f32::EPSILON {
+                        let bite = stud_bite(stud_speed);
+                        let dir = slip_velocity / stud_speed;
+                        let stud_force = stud_capacity * dir * bite;
+                        output.force += stud_force;
+                        output.aligning_moment += -stud_force.y
+                            * (patch_length * STUD_ALIGNING_TRAIL_SHARE * speed.clamp(0.0, 1.0));
+                    }
+                }
+                combined.force += share * output.force;
+                combined.aligning_moment += share * output.aligning_moment;
+                combined.normalized_slip += share * output.normalized_slip;
             }
-            output.force *= self.surface.grip_gain;
-            output.force.x *= direction;
-            output.aligning_moment *= self.surface.grip_gain;
-            output
+            if rolling_share < 1.0 {
+                let (force, normalized_slip) = elastic_at(slip_velocity);
+                combined.force = force.lerp(combined.force, rolling_share);
+                combined.normalized_slip =
+                    normalized_slip + rolling_share * (combined.normalized_slip - normalized_slip);
+                combined.aligning_moment *= rolling_share;
+            }
+            combined
         };
 
-        let brush_limit = capacity * tarmac_hard::BRAKING_GAIN * self.surface.grip_gain;
+        let max_x_force = components
+            .iter()
+            .map(|part| {
+                (part.capacity.x * tarmac_hard::BRAKING_GAIN + part.stud_capacity.x) * part.share
+            })
+            .sum::<f32>();
+        let hint = wheel.last_tire_force;
         let solve_x = |y| {
             let initial = at(0.0, y).force.x;
             if initial == 0.0 {
                 return 0.0;
             }
-            // On drive, the free-spinning wheel gives the upper bound for
-            // this step: reaction torque can only reduce its drive slip.
-            let mut far = if studded && initial * direction > 0.0 {
-                initial
-            } else {
-                brush_limit * initial.signum()
-            };
+            if hint.x * initial > 0.0 {
+                let margin = (hint.x.abs() * 0.15).max(50.0);
+                let sign = initial.signum();
+                let mut near = (hint.x.abs() - margin).max(0.0) * sign;
+                let mut far = (hint.x.abs() + margin) * sign;
+                if (at(near, y).force.x - near) * initial > 0.0
+                    && (at(far, y).force.x - far) * initial <= 0.0
+                {
+                    for _ in 0..11 {
+                        let x = (near + far) * 0.5;
+                        if (at(x, y).force.x - x) * initial > 0.0 {
+                            near = x;
+                        } else {
+                            far = x;
+                        }
+                    }
+                    return (near + far) * 0.5;
+                }
+            }
+            let mut far = max_x_force.max(initial.abs()) * initial.signum();
+            while (at(far, y).force.x - far) * initial > 0.0 {
+                far *= 2.0;
+            }
             let mut near = 0.0;
             for _ in 0..14 {
                 let x = (near + far) * 0.5;
@@ -365,42 +714,96 @@ impl Patch {
         };
         let mut x = solve_x(0.0);
         let mut y = at(x, 0.0).force.y;
-        if self.lateral_response > 0.0 && y != 0.0 {
-            let mut near = 0.0;
-            let mut far = y;
-            for _ in 0..12 {
-                let trial = (near + far) * 0.5;
-                if (at(x, trial).force.y - trial) * y > 0.0 {
-                    near = trial;
-                } else {
-                    far = trial;
+        if y != 0.0 {
+            let mut solved_warm = false;
+            if hint.y * y > 0.0 {
+                let margin = (hint.y.abs() * 0.15).max(50.0);
+                let sign = y.signum();
+                let mut near = (hint.y.abs() - margin).max(0.0) * sign;
+                let mut far = (hint.y.abs() + margin) * sign;
+                if (at(x, near).force.y - near) * y > 0.0
+                    && (at(x, far).force.y - far) * y <= 0.0
+                {
+                    for _ in 0..11 {
+                        let trial = (near + far) * 0.5;
+                        if (at(x, trial).force.y - trial) * y > 0.0 {
+                            near = trial;
+                        } else {
+                            far = trial;
+                        }
+                    }
+                    y = (near + far) * 0.5;
+                    solved_warm = true;
                 }
             }
-            y = (near + far) * 0.5;
+            if !solved_warm {
+                let mut near = 0.0;
+                let mut far = y;
+                // On the falling side of the slip curve, reducing slip can
+                // increase the contact force past the zero-reaction estimate.
+                while (at(x, far).force.y - far) * y > 0.0 {
+                    far *= 2.0;
+                }
+                for _ in 0..14 {
+                    let trial = (near + far) * 0.5;
+                    if (at(x, trial).force.y - trial) * y > 0.0 {
+                        near = trial;
+                    } else {
+                        far = trial;
+                    }
+                }
+                y = (near + far) * 0.5;
+            }
             x = solve_x(y);
         }
+        wheel.last_tire_force = vec2(x, y);
         let output = at(x, y);
-        if self.lateral_response == 0.0 {
-            y = output.force.y;
-        }
-        wheel.relaxed_slip = slips_at(x, y).0;
+        let (relaxed_slip, slip_velocity) = slips_at(vec2(x, y));
+        wheel.lateral_shear_m = shear_at(y);
+        wheel.relaxed_slip = if rolling_share == 0.0 {
+            Vec2::ZERO
+        } else {
+            relaxed_slip
+        };
+        wheel.contact_deflection = if rolling_share < 1.0 {
+            // Keep only the elastic part when the contact reaches its friction limit.
+            elastic_at(slip_velocity).0 / stiffness.max(Vec2::splat(f32::MIN_POSITIVE))
+        } else {
+            Vec2::ZERO
+        };
         wheel.normalized_slip = output.normalized_slip;
         wheel.spin_rate = rotation.spin_rate(x * self.loaded_radius, old_rr);
         let tread_speed = wheel.spin_rate * self.free_radius;
-        let slip_velocity = tread_speed - self.speed.x;
-        let ground_force = self.surface.loose_ground_force(
-            self.speed,
-            speed,
-            self.load * load_efficiency,
-            tread_speed,
-        );
+        let longitudinal_slip_speed = tread_speed - self.speed.x;
+        let ground_force = components
+            .iter()
+            .map(|part| {
+                part.share
+                    * part.surface.loose_ground_force(
+                        self.speed,
+                        speed,
+                        self.load * part.load_efficiency,
+                        tread_speed,
+                    )
+            })
+            .sum::<f32>();
+        let slip_reference = if rolling_share < 1.0 {
+            // Report a bounded slip ratio near standstill, including wheelspin.
+            let rolling_speed = self.speed.x.abs();
+            tread_speed.abs().max(rolling_speed) * (1.0 - rolling_share)
+                + rolling_speed * rolling_share
+        } else {
+            self.speed.x.abs()
+        };
+        let slip_ratio = longitudinal_slip_speed / slip_reference.max(f32::EPSILON);
+        let lateral_force = y + ground_force;
         TireForces {
-            force: vec2(x, y + ground_force),
+            force: vec2(x, lateral_force),
             aligning_moment: output.aligning_moment,
             rolling_torque: old_rr,
-            slip_ratio: raw_ratio(slip_velocity),
+            slip_ratio,
             slip_angle: -self.speed.y.atan2(self.speed.x.abs()),
-            slip_speed: slip_velocity.hypot(self.speed.y),
+            slip_speed: longitudinal_slip_speed.hypot(slip_velocity.y),
             tread_speed,
             normalized_slip: output.normalized_slip,
         }
@@ -410,28 +813,202 @@ impl Patch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::terrain::{
+        GRAINY_SNOW, GRASS_VERGE_A, GRAVEL_ROAD_A, GRAVEL_ROAD_B, ICE, PACKED_SNOW, ROCK,
+        SNOW_BANK, SNOW_FIELD, SNOW_SCRUB, SOIL_GRASS_EDGE_A, SOIL_SHOULDER_A,
+    };
+    use crate::drive::terrain::ASPHALT;
+
+    #[test]
+    fn lateral_shear_builds_and_returns_within_physical_travel() {
+        let speed = 25.0;
+        let rotation = WheelRotation::new(speed / tarmac_hard::RADIUS, true, 0.0, 0.0);
+        let step = |wheel: &mut Wheel, lateral_speed, load, surface| {
+            Patch {
+                surface,
+                load,
+                ..patch(vec2(speed, lateral_speed))
+            }
+            .solve(wheel, &rotation)
+        };
+        let nominal_load = tarmac_hard::REFERENCE_LOAD;
+        let dry = Surface::from_id(ASPHALT, Tires::DryTarmac);
+        let ice = Surface::from_id(ICE, Tires::Snow);
+        let mut ordinary = Wheel::default();
+        step(&mut ordinary, 2.8, 2.0 * nominal_load, dry);
+        let first = ordinary.lateral_shear_m;
+        for _ in 0..24 {
+            step(&mut ordinary, 2.8, 2.0 * nominal_load, dry);
+        }
+        assert!(ordinary.lateral_shear_m < first && first < 0.0);
+        let ordinary_travel = -ordinary.lateral_shear_m / LATERAL_SHEAR_TRAVEL_M;
+        assert!((0.4..0.7).contains(&ordinary_travel), "{ordinary_travel}");
+
+        for (surface, expected_limit) in [(dry, true), (ice, false)] {
+            let mut wheel = Wheel::default();
+            for _ in 0..24 {
+                step(&mut wheel, 2.8, 5.0 * nominal_load, surface);
+            }
+            assert_eq!(wheel.lateral_shear_m == -LATERAL_SHEAR_TRAVEL_M, expected_limit);
+            let released = step(&mut wheel, 0.0, 2.0 * nominal_load, surface);
+            assert!(released.force.y < 0.0);
+            for _ in 0..60 {
+                step(&mut wheel, 0.0, 2.0 * nominal_load, surface);
+            }
+            assert!(wheel.lateral_shear_m.abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn stationary_tread_keeps_elastic_force_and_limits_combined_sliding() {
+        let surface = Surface::from_id(ASPHALT, Tires::DryTarmac);
+        let mut wheel = Wheel::default();
+        let locked = WheelRotation::new(0.0, true, 0.0, 5000.0);
+        let solve = |speed, wheel: &mut Wheel| {
+            Patch {
+                surface,
+                ..patch(speed)
+            }
+            .solve(wheel, &locked)
+        };
+
+        let drag = solve(vec2(0.02, -0.015), &mut wheel).force;
+        assert!(drag.x < -10.0 && drag.y > 10.0, "{drag}");
+        let held = solve(Vec2::ZERO, &mut wheel).force;
+        assert!(held.abs_diff_eq(drag, 1.0), "{held}, {drag}");
+        let reversed = solve(vec2(-0.08, 0.06), &mut wheel).force;
+        assert!(reversed.x > 0.0 && reversed.y < 0.0, "{reversed}");
+
+        for _ in 0..60 {
+            solve(vec2(0.25, 0.25), &mut wheel);
+        }
+        let saturated = solve(Vec2::ZERO, &mut wheel).force;
+        assert!(saturated.cmplt(Vec2::ZERO).all(), "{saturated}");
+        assert!(
+            saturated.length()
+                <= 1.001 * tarmac_hard::load_grip(patch(Vec2::ZERO).load, false).max_element()
+        );
+    }
+
+    #[test]
+    fn tread_force_is_continuous_through_walking_speeds() {
+        let locked = WheelRotation::new(0.0, true, 0.0, 5000.0);
+        let force = |speed| {
+            patch(vec2(speed, 0.04))
+                .solve(&mut Wheel::default(), &locked)
+                .force
+        };
+        for speed in [0.5_f32, 1.0, 2.0] {
+            let below = force(speed - 0.001);
+            let above = force(speed + 0.001);
+            assert!(below.distance(above) < 20.0, "{speed}: {below}, {above}");
+        }
+    }
+
+    #[test]
+    fn asphalt_rolling_loss_reduces_only_the_lateral_scrub_increment() {
+        let dry = Surface::from_id(ASPHALT, Tires::DryTarmac);
+        let reference = Surface {
+            dry_asphalt_curve: false,
+            ..dry
+        };
+        let rolling_loss = |surface, slip, normalized_slip| {
+            let patch = Patch {
+                surface,
+                ..patch(vec2(20.0, 0.0))
+            };
+            let mut wheel = Wheel {
+                spin_rate: 60.0,
+                relaxed_slip: slip,
+                normalized_slip,
+                ..Wheel::default()
+            };
+            patch
+                .solve(&mut wheel, &WheelRotation::new(60.0, true, 0.0, 0.0))
+                .rolling_torque
+        };
+        let base = rolling_loss(reference, Vec2::ZERO, 0.0);
+        assert_eq!(base, rolling_loss(dry, Vec2::ZERO, 0.0));
+        let straight = vec2(-0.3, 0.0);
+        assert_eq!(
+            rolling_loss(reference, straight, 1.0),
+            rolling_loss(dry, straight, 1.0)
+        );
+        let lateral = vec2(0.0, 0.35);
+        assert!(
+            (rolling_loss(dry, lateral, 1.0)
+                - base
+                - 0.55 * (rolling_loss(reference, lateral, 1.0) - base))
+                .abs()
+                < 1e-4
+        );
+    }
+
+    #[test]
+    fn blended_footprint_preserves_full_load_capacity_and_transitions_to_grass() {
+        let tires = Tires::DryTarmac;
+        let patch = Patch {
+            surface: Surface::from_id(ASPHALT, tires),
+            ..patch(vec2(20.0, 3.0))
+        };
+        let run = |grass| {
+            let mut footprint = Footprint {
+                length_m: 0.15,
+                ..Footprint::default()
+            };
+            if grass < 1.0 {
+                footprint.surfaces.add(ASPHALT, 1.0 - grass);
+            }
+            if grass > 0.0 {
+                footprint.surfaces.add(21, grass);
+            }
+            let rotation = WheelRotation::new(55.0, true, 0.0, 500.0);
+            let initial = Wheel {
+                spin_rate: 55.0,
+                relaxed_slip: vec2(-0.10, -0.14),
+                ..Wheel::default()
+            };
+            let mut reference_wheel = initial;
+            let mut blended_wheel = initial;
+            let reference = patch.solve(&mut reference_wheel, &rotation);
+            let result = patch.solve_footprint(&mut blended_wheel, &rotation, &footprint, tires);
+            (result.force, reference.force)
+        };
+        let (asphalt, reference) = run(0.0);
+        assert_eq!(asphalt, reference);
+        let mut previous = asphalt;
+        for i in 1..=100 {
+            let force = run(i as f32 / 100.0).0;
+            assert!(
+                force.x > previous.x && force.y > previous.y,
+                "{force:?} {previous:?}"
+            );
+            assert!(force.distance(previous) < 60.0, "{force:?} {previous:?}");
+            previous = force;
+        }
+    }
 
     fn patch(speed: Vec2) -> Patch {
         Patch {
             speed,
             surface: Surface::from_id(13, Tires::DryGravel),
-            grip_scale: 1.0,
-            lateral_response: 0.0,
+            chassis_response: Vec2::ZERO,
             load: tarmac_hard::REFERENCE_LOAD,
             free_radius: tarmac_hard::RADIUS,
             loaded_radius: 0.310,
             camber: 0.0,
+    tread_width_m: REFERENCE_TIRE_WIDTH,
         }
     }
 
     #[test]
-    fn winter_studs_increase_longitudinal_grip_linearly_with_drive_slip() {
-        let solve = |surface, ratio: f32, angle: f32, direction: f32| {
-            let speed = vec2(15.0 * direction, 15.0 * angle.tan());
+    fn winter_studs_bite_in_braking_accel_and_cornering_within_bounds() {
+        let solve = |surface, speed: Vec2, ratio: f32, direction: f32| {
             let spin = speed.x * (1.0 + ratio) / tarmac_hard::RADIUS;
+            let angle = -speed.y.atan2(speed.x.abs());
             let mut wheel = Wheel {
                 spin_rate: spin,
-                relaxed_slip: vec2(ratio * direction, -angle),
+                relaxed_slip: vec2(ratio * direction, angle),
                 normalized_slip: 1.0,
                 ..Wheel::default()
             };
@@ -439,102 +1016,109 @@ mod tests {
                 surface,
                 ..patch(speed)
             }
-            .solve(&mut wheel, &WheelRotation::new(spin, true, 0.0, 0.0))
+            .solve(&mut wheel, &WheelRotation::with_inertia(spin, f32::INFINITY, 0.0, 0.0))
         };
-        let force =
-            |surface, ratio, angle, direction| solve(surface, ratio, angle, direction).force;
+        let force = |surface, ratio: f32, angle: f32, direction: f32| {
+            let speed = vec2(20.0 * direction, 20.0 * angle.tan());
+            solve(surface, speed, ratio, direction).force
+        };
         let ice = Surface::from_id(ICE, Tires::Snow);
         let packed = Surface::from_id(PACKED_SNOW, Tires::Snow);
         let grainy = Surface::from_id(GRAINY_SNOW, Tires::Snow);
         let deep = Surface::from_id(SNOW_BANK, Tires::Snow);
         let baseline = |surface| Surface {
-            stud_slope: 0.0,
+            stud_peak: 0.0,
             ..surface
         };
-        let straight = |surface, ratio| force(surface, ratio, 0.0, 1.0).x;
-        // Include the 15–21° drift angles and wheelspin beyond 100% from Sweden.
+        let load = tarmac_hard::REFERENCE_LOAD;
         for (id, surface) in [
             (ICE, ice),
             (PACKED_SNOW, packed),
             (GRAINY_SNOW, grainy),
             (SNOW_BANK, deep),
         ] {
-            for angle in [0.0_f32, 15.0, 21.0, 45.0] {
-                let traction = |ratio| force(surface, ratio, angle.to_radians(), 1.0).x;
-                let mut previous = traction(0.0);
-                for step in 1..=160 {
-                    let ratio = step as f32 * 0.025;
-                    let current = traction(ratio);
-                    assert!(
-                        current + 0.5 >= previous,
-                        "{id}, {angle}°, {ratio}: {previous} -> {current}"
-                    );
-                    previous = current;
-                }
-                assert!(traction(1.5) > traction(0.4));
-                assert!(traction(8.0) > traction(4.0));
-            }
-            // In a straight line, past the peak of the tread, equal increases
-            // in actual slip give equal increases in longitudinal force.
-            let [low, mid, high] = [0.4, 1.5, 4.0].map(|ratio| solve(surface, ratio, 0.0, 1.0));
-            let slope = |a: TireForces, b: TireForces| {
-                (b.force.x - a.force.x) / (b.slip_ratio - a.slip_ratio)
-            };
-            assert!((slope(low, mid) - slope(mid, high)).abs() < 1.0);
-            assert_eq!(straight(surface, -1.0), straight(baseline(surface), -1.0));
-            assert!((force(surface, 0.4, 0.0, -1.0).x + straight(surface, 0.4)).abs() < 0.01);
+            // Studs add real grip in acceleration, braking, AND pure lateral cornering.
+            let accel = force(surface, 0.25, 0.0, 1.0).x;
+            let accel_base = force(baseline(surface), 0.25, 0.0, 1.0).x;
+            assert!(accel > accel_base, "{id}: accel {accel} <= {accel_base}");
+
+            let brake = force(surface, -0.25, 0.0, 1.0).x;
+            let brake_base = force(baseline(surface), -0.25, 0.0, 1.0).x;
+            assert!(brake < brake_base, "{id}: brake {brake} >= {brake_base}");
+
+            // Threshold braking outperforms full lock while locked studs still bite.
+            let locked = force(surface, -1.0, 0.0, 1.0).x;
+            let locked_base = force(baseline(surface), -1.0, 0.0, 1.0).x;
+            assert!(brake.abs() > locked.abs(), "{id}: {brake} vs {locked}");
+            assert!(locked.abs() > locked_base.abs(), "{id}: {locked} vs {locked_base}");
+
+            let lat = force(surface, 0.0, 10.0_f32.to_radians(), 1.0).y.abs();
+            let lat_base = force(baseline(surface), 0.0, 10.0_f32.to_radians(), 1.0).y.abs();
+            assert!(lat > lat_base, "{id}: lat {lat} <= {lat_base}");
+
+            // Forward / reverse symmetry.
+            assert!(
+                (force(surface, 0.25, 0.0, -1.0).x + accel).abs() < 0.05,
+                "{id}: reverse symmetry"
+            );
+
+            // Bounded traction even at extreme wheelspin (no mu=4.8 explosions).
+            let high_spin = force(surface, 2.0, 0.0, 1.0).x;
+            assert!(high_spin / load < 1.0, "{id}: high_spin mu={}", high_spin / load);
         }
-        let extra = |surface, ratio| straight(surface, ratio) - straight(baseline(surface), ratio);
-        let relative_gain = |surface| extra(surface, 0.85) / straight(baseline(surface), 0.85);
-        assert!(relative_gain(ice) > relative_gain(packed));
-        assert!(extra(packed, 0.22) > extra(grainy, 0.22));
-        assert!(extra(grainy, 0.22) > extra(deep, 0.22));
-        let corner = force(packed, 0.22, 0.18, 1.0);
-        let no_studs = force(baseline(packed), 0.22, 0.18, 1.0);
-        assert!(corner.x > no_studs.x && corner.x < straight(packed, 0.22));
-        assert!(corner.y < 0.0 && corner.y.abs() < no_studs.y.abs());
+
+        // Former Sweden exploits: 80 deg drift spin and low-speed launch stay bounded.
+        let drift_80 = solve(
+            packed,
+            Vec2::from_angle(80.0_f32.to_radians()) * 15.0,
+            6.0,
+            1.0,
+        )
+        .force;
+        assert!(drift_80.x / load < 1.05, "80 deg drift mu_x={}", drift_80.x / load);
+        let launch_6 = solve(packed, vec2(1.7, 0.0), 3.5, 1.0).force;
+        assert!(launch_6.x / load < 1.05, "launch mu_x={}", launch_6.x / load);
+
+        // Relative stud gain hierarchy: ICE > PACKED_SNOW > GRAINY_SNOW > SNOW_BANK.
+        let rel_gain = |surface| {
+            let f = force(surface, 0.25, 0.0, 1.0).x;
+            let b = force(baseline(surface), 0.25, 0.0, 1.0).x;
+            (f - b) / b
+        };
+        assert!(rel_gain(ice) > rel_gain(packed));
+        assert!(rel_gain(packed) > rel_gain(grainy));
+        assert!(rel_gain(grainy) > rel_gain(deep));
+
+        // Trophée Andros drift at 25 deg: throttle trades lateral hold for forward pull cleanly.
+        let drift_angle = 25.0_f32.to_radians();
+        let coast = force(packed, 0.0, drift_angle, 1.0);
+        let mid_gas = force(packed, 0.40, drift_angle, 1.0);
+        let full_gas = force(packed, 1.00, drift_angle, 1.0);
+        assert!(mid_gas.x > coast.x && full_gas.x > mid_gas.x);
+        assert!(coast.y.abs() > mid_gas.y.abs() && mid_gas.y.abs() > full_gas.y.abs());
+
         for tires in Tires::ALL.into_iter().filter(|tires| *tires != Tires::Snow) {
-            assert_eq!(Surface::from_id(ICE, tires).stud_slope, 0.0);
+            assert_eq!(Surface::from_id(ICE, tires).stud_peak, 0.0);
         }
-        assert_eq!(Surface::from_id(13, Tires::Snow).stud_slope, 0.0);
+        assert_eq!(Surface::from_id(13, Tires::Snow).stud_peak, 0.0);
     }
 
     #[test]
-    fn winter_tuning_trades_low_slip_grip_for_high_slip_traction() {
-        let forward_speed = 15.0;
-        let traction = |surface, slip: f32| {
-            let spin = forward_speed * (1.0 + slip) / tarmac_hard::RADIUS;
-            let mut wheel = Wheel {
-                spin_rate: spin,
-                relaxed_slip: vec2(slip, 0.0),
-                ..Wheel::default()
-            };
-            let rotation = WheelRotation::with_inertia(spin, f32::INFINITY, 0.0, 0.0);
+    fn winter_studs_are_continuous_through_walking_speeds() {
+        let packed = Surface::from_id(PACKED_SNOW, Tires::Snow);
+        let locked = WheelRotation::new(0.0, true, 0.0, 5000.0);
+        let force = |speed| {
             Patch {
-                surface,
-                ..patch(vec2(forward_speed, 0.0))
+                surface: packed,
+                ..patch(vec2(speed, 0.04))
             }
-            .solve(&mut wheel, &rotation)
+            .solve(&mut Wheel::default(), &locked)
             .force
-            .x
         };
-        for (id, old_grip, old_slope) in [
-            (ICE, 0.34, 0.72),
-            (PACKED_SNOW, 0.52, 0.58),
-            (GRAINY_SNOW, 0.42, 0.24),
-            (SNOW_BANK, 0.32, 0.07),
-        ] {
-            let tuned = Surface::from_id(id, Tires::Snow);
-            let previous = Surface {
-                grip: old_grip,
-                stud_slope: old_slope,
-                ..tuned
-            };
-            let change = |slip| 100.0 * (traction(tuned, slip) / traction(previous, slip) - 1.0);
-            let low = change(0.15);
-            let strong = change(1.0);
-            assert!(low < 0.0 && strong > 0.0, "{id}: {low:.1}%, {strong:.1}%");
-            println!("{id}: 15% slip {low:+.1}%, 100% slip {strong:+.1}%");
+        for speed in [0.5_f32, 1.0, 2.0] {
+            let below = force(speed - 0.001);
+            let above = force(speed + 0.001);
+            assert!(below.distance(above) < 25.0, "{speed}: {below}, {above}");
         }
     }
 
@@ -544,7 +1128,7 @@ mod tests {
             surface: Surface::from_id(PACKED_SNOW, Tires::Snow),
             ..patch(vec2(15.0, 0.0))
         };
-        let drive_torque = 950.0;
+        let drive_torque = 550.0;
         let settled = |initial_slip| {
             let mut wheel = Wheel {
                 spin_rate: patch.speed.x * (1.0 + initial_slip) / patch.free_radius,
@@ -563,8 +1147,20 @@ mod tests {
         let from_below = settled(0.0);
         let from_above = settled(2.0);
         println!("Equilibrium slip: {from_below:.3} / {from_above:.3}");
-        assert!(from_below > 0.1 && from_above < 2.0);
-        assert!((from_below - from_above).abs() < 0.001);
+        assert!(from_below > 0.01 && from_above < 0.5);
+        assert!((from_below - from_above).abs() < 0.002);
+
+        // Excessive torque spins the wheel without letting longitudinal force explode.
+        let mut wheel = Wheel {
+            spin_rate: patch.speed.x / patch.free_radius,
+            ..Wheel::default()
+        };
+        let mut result = TireForces::default();
+        for _ in 0..120 {
+            let rotation = WheelRotation::new(wheel.spin_rate, true, 950.0, 0.0);
+            result = patch.solve(&mut wheel, &rotation);
+        }
+        assert!(result.slip_ratio > 0.5 && result.force.x < patch.load);
     }
 
     #[test]
@@ -613,72 +1209,20 @@ mod tests {
                 .y
                 .abs()
             };
+            let packed_force = force(packed);
             let verge = force(on(SNOW_BANK));
             let grainy = force(on(GRAINY_SNOW));
-            let old_grainy = force(Surface { grip: 0.28, ..ice });
             let ice_force = force(ice);
+            let bare_ice = force(Surface::from_id(ICE, Tires::DryGravel));
             println!(
-                "{degrees:.0}° : ancienne neige {old_grainy:.0} N, neige granuleuse {grainy:.0} N, bordure {verge:.0} N, glace {ice_force:.0} N"
+                "{degrees:.0}° : tassée {packed_force:.0} N, granuleuse {grainy:.0} N, bordure {verge:.0} N, glace cloutée {ice_force:.0} N, glace sans clous {bare_ice:.0} N"
             );
             assert!(
                 ((0.80 * verge)..=(1.25 * verge)).contains(&grainy),
                 "À {degrees}°, neige granuleuse {grainy:.0} N, bordure {verge:.0} N"
             );
-            assert!(grainy > 1.50 * old_grainy);
-            assert!(ice_force < 0.75 * grainy);
-        }
-    }
-
-    #[test]
-    fn grip_gain_scales_both_axes_for_the_selected_tires_and_surfaces() {
-        let speed = vec2(2.0, 18.0);
-        let force = |surface| {
-            let mut wheel = Wheel {
-                relaxed_slip: vec2(-1.0, -speed.y.atan2(speed.x)),
-                ..Wheel::default()
-            };
-            let rotation = WheelRotation::new(0.0, true, 0.0, 5000.0);
-            Patch {
-                surface,
-                ..patch(speed)
-            }
-            .solve(&mut wheel, &rotation)
-            .force
-        };
-        for id in [
-            ASPHALT,
-            13,
-            19,
-            21,
-            22,
-            26,
-            32,
-            38,
-            46,
-            47,
-            48,
-            50,
-            PACKED_SNOW,
-            u16::MAX,
-        ] {
-            for tires in Tires::ALL {
-                let gain = match (tires, id) {
-                    (Tires::DryTarmac, _) => 1.03,
-                    (Tires::Snow, ASPHALT) => 0.85,
-                    (Tires::DryGravel | Tires::WetGravel, 19 | 26 | 46 | 47 | 50) => 0.90,
-                    _ => 1.0,
-                };
-                let surface = Surface::from_id(id, tires);
-                let baseline = force(Surface {
-                    grip_gain: 1.0,
-                    ..surface
-                });
-                assert!(baseline.cmplt(Vec2::ZERO).all(), "{id}: {baseline}");
-                assert!(
-                    force(surface).abs_diff_eq(baseline * gain, 0.01),
-                    "{id}: {tires:?}"
-                );
-            }
+            assert!(packed_force > grainy && grainy > ice_force);
+            assert!(bare_ice < 0.45 * ice_force);
         }
     }
 
@@ -707,18 +1251,30 @@ mod tests {
     }
 
     #[test]
-    fn lateral_force_builds_with_distance() {
-        let mut wheel = Wheel {
-            spin_rate: 5.0 / tarmac_hard::RADIUS,
-            ..Wheel::default()
-        };
-        let mut step = || {
-            let rotation = WheelRotation::new(wheel.spin_rate, true, 0.0, 0.0);
-            patch(vec2(5.0, 0.4)).solve(&mut wheel, &rotation).force.y
-        };
-        let first = step();
-        let second = step();
-        assert!(second < first && first < 0.0, "{first} / {second}");
+    fn short_relaxation_uses_the_moving_tread_velocity_in_one_step() {
+        for speed in [5.0, 25.0] {
+            for surface in [
+                Surface::from_id(ASPHALT, Tires::DryTarmac),
+                Surface::from_id(13, Tires::DryGravel),
+                Surface::from_id(PACKED_SNOW, Tires::Snow),
+            ] {
+                let spin = speed / tarmac_hard::RADIUS;
+                let mut wheel = Wheel {
+                    spin_rate: spin,
+                    ..Wheel::default()
+                };
+                for lateral_speed in [speed * 0.04, 0.0] {
+                    let prior_shear = wheel.lateral_shear_m;
+                    Patch {
+                        surface,
+                        ..patch(vec2(speed, lateral_speed))
+                    }
+                    .solve(&mut wheel, &WheelRotation::new(spin, true, 0.0, 0.0));
+                    let relative_speed = -lateral_speed - (wheel.lateral_shear_m - prior_shear) / STEP;
+                    assert!((wheel.relaxed_slip.y - relative_speed.atan2(speed)).abs() < 1e-6);
+                }
+            }
+        }
     }
 
     #[test]
@@ -761,7 +1317,7 @@ mod tests {
                 assert!(solve(-speed, surface).abs_diff_eq(-force, 0.01));
                 previous[i] = -force.y;
                 // Compare the ground profiles independently of their tire grip gains.
-                resistance[i] = (base.y - force.y) / surface.grip_gain;
+                resistance[i] = base.y - force.y;
             }
             assert!(resistance[1] > resistance[0]);
             if degrees < 82.0 {
@@ -794,7 +1350,6 @@ mod tests {
             // Compare the underlying plowing without the separate grass sidewall effect.
             let surface = Surface {
                 grass: false,
-                grip_gain: 1.0,
                 ..Surface::from_id(id, Tires::DryGravel)
             };
             -surface.loose_ground_force(speed, 20.0, 5000.0, 0.0)
@@ -880,5 +1435,119 @@ mod tests {
         }
         let hard_ground = Surface::from_id(0, Tires::DryTarmac);
         assert_eq!(hard_ground.load_efficiency(3.0 * nominal), 1.0);
+    }
+
+    #[test]
+    fn wider_tread_increases_lateral_grip_and_stiffness() {
+        let eval = |width: f32, lateral_speed: f32| {
+            let mut wheel = Wheel {
+                spin_rate: 20.0 / tarmac_hard::RADIUS,
+                ..Wheel::default()
+            };
+            let rotation = WheelRotation::new(wheel.spin_rate, false, 0.0, 0.0);
+            let patch = Patch {
+                surface: Surface::from_id(ASPHALT, Tires::DryTarmac),
+                speed: vec2(20.0, lateral_speed),
+                chassis_response: Vec2::ZERO,
+                load: tarmac_hard::REFERENCE_LOAD,
+                free_radius: tarmac_hard::RADIUS,
+                loaded_radius: tarmac_hard::RADIUS - 0.01,
+                camber: 0.0,
+                tread_width_m: width,
+            };
+            let mut out = TireForces::default();
+            for _ in 0..30 {
+                out = patch.solve(&mut wheel, &rotation);
+            }
+            out.force.y.abs()
+        };
+        let ref_low = eval(REFERENCE_TIRE_WIDTH, 0.5);
+        let wide_low = eval(0.325, 0.5);
+        let ref_peak = eval(REFERENCE_TIRE_WIDTH, 4.0);
+        let wide_peak = eval(0.325, 4.0);
+        assert!(wide_low > ref_low * 1.05, "stiffness: {ref_low} -> {wide_low}");
+        assert!(wide_peak > ref_peak * 1.04, "peak: {ref_peak} -> {wide_peak}");
+    }
+
+    #[test]
+    fn soil_and_shoulder_surfaces_stay_below_gravel_and_asphalt_grip() {
+        let asphalt = Surface::from_id(ASPHALT, Tires::DryGravel).grip;
+        let gravel = Surface::from_id(13, Tires::DryGravel).grip;
+        assert_eq!(asphalt, 1.0);
+        assert_eq!(gravel, 0.68);
+        assert_eq!(Surface::from_id(19, Tires::DryGravel).grip, gravel);
+        for id in [26, 46, 47, 50] {
+            let soil = Surface::from_id(id, Tires::DryGravel).grip;
+            assert!((soil - 0.56).abs() < 1e-6, "surface {id}: {soil}");
+            assert!(soil < gravel && gravel < asphalt);
+        }
+        assert_eq!(
+            Surface::from_id(38, Tires::DryGravel).grip,
+            Surface::from_id(48, Tires::DryGravel).grip
+        );
+        for id in [21, 22, 32] {
+            let grass = Surface::from_id(id, Tires::DryGravel).grip;
+            assert!((grass - 0.30).abs() < 1e-6, "grass {id}: {grass}");
+        }
+    }
+
+    #[test]
+    fn surface_table_decouples_surface_kinds_from_finland_ids() {
+        for (id, expected_kind) in [
+            (ASPHALT, SurfaceKind::Asphalt),
+            (GRAVEL_ROAD_A, SurfaceKind::Gravel),
+            (GRAVEL_ROAD_B, SurfaceKind::Gravel),
+            (SOIL_SHOULDER_A, SurfaceKind::Soil),
+            (SOIL_GRASS_EDGE_A, SurfaceKind::SoilGrassEdge),
+            (GRASS_VERGE_A, SurfaceKind::Grass),
+            (PACKED_SNOW, SurfaceKind::PackedSnow),
+            (GRAINY_SNOW, SurfaceKind::GrainySnow),
+            (ICE, SurfaceKind::Ice),
+            (SNOW_BANK, SurfaceKind::SnowBank),
+            (SNOW_FIELD, SurfaceKind::SnowField),
+            (SNOW_SCRUB, SurfaceKind::SnowScrub),
+            (ROCK, SurfaceKind::Rock),
+        ] {
+            assert_eq!(surface_kind_from_id(id), expected_kind);
+            let from_id = Surface::from_id(id, Tires::Snow);
+            let from_kind = Surface::from_kind(expected_kind, Tires::Snow);
+            assert!((from_id.grip - from_kind.grip).abs() < 1e-6);
+            assert!((from_id.plowing - from_kind.plowing).abs() < 1e-6);
+            assert!((from_id.stud_peak - from_kind.stud_peak).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn warm_start_bisection_matches_cold_start_within_half_newton() {
+        let mut p = patch(vec2(18.0, 3.5));
+        p.surface = Surface::from_id(ASPHALT, Tires::DryTarmac);
+        p.load = 3800.0;
+        let rotation = WheelRotation::new(18.0 / 0.31, true, 420.0, 0.0);
+        let footprint = Footprint::default();
+
+        // Warm up a wheel over 5 consecutive steps so `last_tire_force` is populated.
+        let mut warm_wheel = Wheel {
+            spin_rate: 18.0 / 0.31,
+            ..Wheel::default()
+        };
+        let mut warm_forces = TireForces::default();
+        for _ in 0..5 {
+            warm_forces = p.solve_footprint(&mut warm_wheel, &rotation, &footprint, Tires::DryTarmac);
+        }
+        assert!(warm_wheel.last_tire_force.length() > 100.0);
+
+        // Compare one more warm-started step against an identical cold-started step.
+        let mut cold_wheel = warm_wheel;
+        cold_wheel.last_tire_force = Vec2::ZERO;
+        let warm_next = p.solve_footprint(&mut warm_wheel, &rotation, &footprint, Tires::DryTarmac);
+        let cold_next = p.solve_footprint(&mut cold_wheel, &rotation, &footprint, Tires::DryTarmac);
+        let diff = (warm_next.force - cold_next.force).length();
+        assert!(
+            diff < 0.5,
+            "warm-start diverged from cold-start by {diff:.4} N (warm={}, cold={})",
+            warm_next.force,
+            cold_next.force
+        );
+        assert!(warm_forces.force.length() > 100.0);
     }
 }

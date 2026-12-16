@@ -1,43 +1,95 @@
 use std::{
     mem::size_of,
-    sync::{Arc, mpsc::SyncSender},
-    thread,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::SyncSender,
+    },
+    thread::{self, JoinHandle},
 };
 
-use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    Media::{
-        Audio::{
-            AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient,
-            IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-            WAVEFORMATEXTENSIBLE, eConsole, eRender,
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Media::{
+            Audio::{
+                AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_ENDPOINT_CREATE_FAILED,
+                AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient, IAudioRenderClient,
+                IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+                eConsole, eRender,
+            },
+            KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE},
+            Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
         },
-        KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE},
-        Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
-    },
-    System::{
-        Com::{
-            CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-            CoUninitialize,
+        System::{
+            Com::{
+                CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
+            Threading::{
+                AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+                SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+            },
         },
-        Threading::{CreateEventW, WaitForSingleObject},
     },
+    core::w,
 };
 
 use super::{AudioTarget, DriveMixer, Renderer, Result, spatial::speaker_order};
 
+struct StopEvent {
+    handle: isize,
+    signaled: AtomicBool,
+}
+
+impl StopEvent {
+    fn new() -> windows::core::Result<Self> {
+        let handle = unsafe { CreateEventW(None, true, false, None)? };
+        Ok(Self {
+            handle: handle.0,
+            signaled: AtomicBool::new(false),
+        })
+    }
+
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.handle)
+    }
+
+    fn signal(&self) {
+        self.signaled.store(true, Ordering::Release);
+        unsafe {
+            let _ = SetEvent(self.handle());
+        }
+    }
+
+    fn is_signaled(&self) -> bool {
+        self.signaled.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for StopEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle());
+        }
+    }
+}
+
 pub(super) struct Stream {
-    _shutdown: std::sync::mpsc::Sender<()>,
+    stop: Arc<StopEvent>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Stream {
     pub fn start(mixer: DriveMixer, target: Arc<AudioTarget>, exhaust_pan: f32) -> Result<Self> {
         let (ready, status) = std::sync::mpsc::sync_channel(1);
-        let (shutdown, stopped) = std::sync::mpsc::channel();
-        thread::Builder::new()
+        let stop = Arc::new(StopEvent::new()?);
+        let worker_stop = stop.clone();
+        let thread = thread::Builder::new()
             .name("cmr2-wasapi".to_owned())
             .spawn(move || {
-                if let Err(error) = run(mixer, &target, exhaust_pan, &ready, &stopped)
+                if let Err(error) = run(mixer, &target, exhaust_pan, &ready, &worker_stop)
                     && ready.try_send(Err(error.to_string())).is_err()
                 {
                     eprintln!("Sortie audio WASAPI : {error}");
@@ -47,8 +99,18 @@ impl Stream {
             .recv()?
             .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
         Ok(Self {
-            _shutdown: shutdown,
+            stop,
+            thread: Some(thread),
         })
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop.signal();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -58,6 +120,16 @@ impl Drop for ComApartment {
     fn drop(&mut self) {
         // All interfaces created on this audio thread have already been dropped.
         unsafe { CoUninitialize() };
+    }
+}
+
+struct MmcssGuard(HANDLE);
+
+impl Drop for MmcssGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = AvRevertMmThreadCharacteristics(self.0);
+        }
     }
 }
 
@@ -85,19 +157,30 @@ enum Encoding {
     Pcm { bytes: usize, padding: u16 },
 }
 
-fn run(
-    mixer: DriveMixer,
-    target: &AudioTarget,
-    exhaust_pan: f32,
-    ready: &SyncSender<std::result::Result<(), String>>,
-    stopped: &std::sync::mpsc::Receiver<()>,
-) -> Result<()> {
-    // Create and use the COM objects on the same thread.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let _com = ComApartment;
-    let event = Event(unsafe { CreateEventW(None, false, false, None)? });
-    let devices: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+struct WasapiDevice {
+    client: IAudioClient,
+    render: IAudioRenderClient,
+    capacity: u32,
+    encoding: Encoding,
+    speakers: Vec<u32>,
+    channels: usize,
+    rate: u32,
+    mask: u32,
+}
+
+fn is_device_invalidated(error: &windows::core::Error) -> bool {
+    matches!(
+        error.code(),
+        AUDCLNT_E_DEVICE_INVALIDATED
+            | AUDCLNT_E_ENDPOINT_CREATE_FAILED
+            | AUDCLNT_E_SERVICE_NOT_RUNNING
+    )
+}
+
+fn open_default_device(
+    devices: &IMMDeviceEnumerator,
+    audio_event: HANDLE,
+) -> Result<WasapiDevice> {
     let device = unsafe { devices.GetDefaultAudioEndpoint(eRender, eConsole)? };
     let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
     let format = MixFormat(unsafe { client.GetMixFormat()? });
@@ -141,40 +224,123 @@ fn run(
         }
     };
     let speakers = speaker_order(channels, mask);
-    let mut renderer = Renderer::new(mixer, &speakers, exhaust_pan, rate as f32, target);
     // Use the exact format from this endpoint, including the speaker mask.
+    // Request a 25 ms shared buffer (250_000 x 100 ns) for glitch headroom, falling back to 0.
     unsafe {
-        client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            0,
-            0,
-            format.0,
-            None,
-        )?;
-        client.SetEventHandle(event.0)?;
+        if client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                250_000,
+                0,
+                format.0,
+                None,
+            )
+            .is_err()
+        {
+            client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                0,
+                0,
+                format.0,
+                None,
+            )?;
+        }
+        client.SetEventHandle(audio_event)?;
     }
     let render: IAudioRenderClient = unsafe { client.GetService()? };
     let capacity = unsafe { client.GetBufferSize()? };
-    write_frames(&render, &mut renderer, target, capacity, encoding)?;
-    unsafe { client.Start()? };
-    eprintln!("Audio WASAPI : {channels} canaux à {rate} Hz, masque {mask:#x}");
+    Ok(WasapiDevice {
+        client,
+        render,
+        capacity,
+        encoding,
+        speakers,
+        channels,
+        rate,
+        mask,
+    })
+}
+
+fn run(
+    mixer: DriveMixer,
+    target: &AudioTarget,
+    exhaust_pan: f32,
+    ready: &SyncSender<std::result::Result<(), String>>,
+    stop: &StopEvent,
+) -> Result<()> {
+    // Create and use the COM objects on the same thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let _com = ComApartment;
+    let mut task_index = 0_u32;
+    let _mmcss = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index).ok() }
+        .map(MmcssGuard);
+    let event = Event(unsafe { CreateEventW(None, false, false, None)? });
+    let devices: IMMDeviceEnumerator =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    let mut dev = open_default_device(&devices, event.0)?;
+    let mut renderer = Renderer::new(mixer, &dev.speakers, exhaust_pan, dev.rate as f32, target);
+    write_frames(&dev.render, &mut renderer, target, dev.capacity, dev.encoding)?;
+    unsafe { dev.client.Start()? };
+    eprintln!(
+        "Audio WASAPI : {} canaux à {} Hz, masque {:#x}",
+        dev.channels, dev.rate, dev.mask
+    );
     ready.send(Ok(()))?;
 
-    while stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
-        match unsafe { WaitForSingleObject(event.0, 100) } {
-            WAIT_OBJECT_0 => {
-                let pending = unsafe { client.GetCurrentPadding()? };
-                let available = capacity.saturating_sub(pending);
-                if available > 0 {
-                    write_frames(&render, &mut renderer, target, available, encoding)?;
-                }
+    let handles = [event.0, stop.handle()];
+    let wait_stop = WAIT_OBJECT_0.0 + 1;
+    while !stop.is_signaled() {
+        let wait = unsafe { WaitForMultipleObjects(&handles, false, 200) };
+        if wait.0 == wait_stop {
+            break;
+        }
+        if wait == WAIT_TIMEOUT {
+            continue;
+        }
+        if wait != WAIT_OBJECT_0 {
+            return Err(windows::core::Error::from_win32().into());
+        }
+        let step_result: windows::core::Result<()> = (|| {
+            let pending = unsafe { dev.client.GetCurrentPadding()? };
+            let available = dev.capacity.saturating_sub(pending);
+            if available > 0 {
+                write_frames(&dev.render, &mut renderer, target, available, dev.encoding)?;
             }
-            WAIT_TIMEOUT => {}
-            _ => return Err(windows::core::Error::from_win32().into()),
+            Ok(())
+        })();
+        if let Err(error) = step_result {
+            if !is_device_invalidated(&error) {
+                return Err(error.into());
+            }
+            eprintln!("Périphérique audio WASAPI invalidé, réouverture du périphérique par défaut…");
+            let _ = unsafe { dev.client.Stop() };
+            drop(dev);
+            let reopened = loop {
+                if stop.is_signaled() {
+                    return Ok(());
+                }
+                match open_default_device(&devices, event.0) {
+                    Ok(next) => break next,
+                    Err(_) => {
+                        let _ = unsafe { WaitForSingleObject(stop.handle(), 250) };
+                    }
+                }
+            };
+            dev = reopened;
+            renderer.reopen(&dev.speakers, exhaust_pan, dev.rate as f32, target);
+            if write_frames(&dev.render, &mut renderer, target, dev.capacity, dev.encoding).is_ok()
+                && unsafe { dev.client.Start() }.is_ok()
+            {
+                eprintln!(
+                    "Audio WASAPI rouvert : {} canaux à {} Hz, masque {:#x}",
+                    dev.channels, dev.rate, dev.mask
+                );
+            }
         }
     }
-    unsafe { client.Stop()? };
+    let _ = unsafe { dev.client.Stop() };
     Ok(())
 }
 
@@ -184,7 +350,7 @@ fn write_frames(
     target: &AudioTarget,
     frames: u32,
     encoding: Encoding,
-) -> Result<()> {
+) -> windows::core::Result<()> {
     // WASAPI owns the interleaved buffer until ReleaseBuffer; the sample type
     // and frame size were checked against the exact format passed to Initialize.
     unsafe {

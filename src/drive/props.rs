@@ -1,4 +1,4 @@
-use macroquad::prelude::*;
+use glam::*;
 
 use super::{
     obstacles::{BillboardBasis, CarCollider, CarPose, Obstacles},
@@ -8,6 +8,64 @@ use super::{
     terrain::Terrain,
 };
 
+// Lightweight ejectable rally/timing boards (`rsn_*`): thin plastic/Al plate on light stake.
+const SIGN_BOARD_MASS_KG: f32 = 3.5;
+const SIGN_BOARD_BREAKAWAY_J: f32 = 120.0;
+const SIGN_BOARD_CAR_SHARE: f32 = 0.25;
+
+// Roadside warning & chevron sign posts (`tsn_*`, `sgn_chv*`): EN 12767 Annex K
+// galvanized steel tube (Ø60–76 mm S235JR, plastic hinge M_p * pi/2 ≈ 3.8 kJ) + plate.
+const FOLDING_SIGN_MASS_KG: f32 = 14.0;
+const FOLDING_SIGN_YIELD_J: f32 = 3_800.0;
+const FOLDING_SIGN_CAR_SHARE: f32 = 0.35;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PropResistance {
+    pub mass_kg: f32,
+    pub yield_energy_j: f32,
+    pub car_share: f32,
+    pub drag_scale: f32,
+}
+
+impl PropResistance {
+    pub const LIGHT_BOARD: Self = Self {
+        mass_kg: SIGN_BOARD_MASS_KG,
+        yield_energy_j: SIGN_BOARD_BREAKAWAY_J,
+        car_share: SIGN_BOARD_CAR_SHARE,
+        drag_scale: 1.0,
+    };
+
+    pub const METAL_SIGN: Self = Self {
+        mass_kg: FOLDING_SIGN_MASS_KG,
+        yield_energy_j: FOLDING_SIGN_YIELD_J,
+        car_share: FOLDING_SIGN_CAR_SHARE,
+        drag_scale: 1.0,
+    };
+
+    pub const SHRUB: Self = Self {
+        mass_kg: 4.0,
+        yield_energy_j: 200.0,
+        car_share: 0.0,
+        drag_scale: 1.0,
+    };
+}
+
+fn prop_car_energy_j(
+    car_mass_kg: f32,
+    speed_mps: f32,
+    prop_mass_kg: f32,
+    yield_energy_j: f32,
+    car_share: f32,
+) -> f32 {
+    if speed_mps <= 0.0 || car_mass_kg <= 0.0 {
+        return 0.0;
+    }
+    let reduced_mass = (car_mass_kg * prop_mass_kg) / (car_mass_kg + prop_mass_kg);
+    let inertial_j = 0.5 * reduced_mass * speed_mps * speed_mps;
+    let car_ke = 0.5 * car_mass_kg * speed_mps * speed_mps;
+    (inertial_j + yield_energy_j).min(car_ke) * car_share
+}
+
 pub(super) struct Prop {
     origin: Vec3,
     shape: Shape,
@@ -15,8 +73,15 @@ pub(super) struct Prop {
 }
 
 enum Shape {
-    Folding { height: f32, billboard: bool },
-    Sign { support: Vec<Vec3> },
+    Folding {
+        height: f32,
+        billboard: bool,
+        resistance: PropResistance,
+    },
+    Sign {
+        support: Vec<Vec3>,
+        resistance: PropResistance,
+    },
     UtilityPole(Pole),
 }
 
@@ -52,6 +117,51 @@ pub(super) struct PropTransform {
     pub detached: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PropStrike {
+    FoldingOrFlying {
+        id: usize,
+        point: Vec3,
+        direction: Vec3,
+        speed: f32,
+        billboard: BillboardBasis,
+    },
+    Pole {
+        id: usize,
+        direction: Vec3,
+        impulse: f32,
+    },
+}
+
+pub(super) fn replay_props(props: &mut [Prop], strikes: &[PropStrike], terrain: &Terrain) {
+    for &strike in strikes {
+        match strike {
+            PropStrike::FoldingOrFlying {
+                id,
+                point,
+                direction,
+                speed,
+                billboard,
+            } => {
+                props[id].strike(point, direction, speed, billboard, terrain);
+            }
+            PropStrike::Pole {
+                id,
+                direction,
+                impulse,
+            } => {
+                let Shape::UtilityPole(pole) = &mut props[id].shape else {
+                    unreachable!("replay pole strike targets a different prop shape");
+                };
+                pole.strike(direction, impulse, terrain);
+            }
+        }
+    }
+    for prop in props {
+        prop.step(terrain);
+    }
+}
+
 impl Prop {
     pub fn shrub(origin: Vec3, height: f32) -> Self {
         Self {
@@ -59,6 +169,7 @@ impl Prop {
             shape: Shape::Folding {
                 height,
                 billboard: true,
+                resistance: PropResistance::SHRUB,
             },
             motion: None,
         }
@@ -70,6 +181,7 @@ impl Prop {
             shape: Shape::Folding {
                 height,
                 billboard: false,
+                resistance: PropResistance::METAL_SIGN,
             },
             motion: None,
         }
@@ -92,7 +204,10 @@ impl Prop {
         }
         Self {
             origin,
-            shape: Shape::Sign { support },
+            shape: Shape::Sign {
+                support,
+                resistance: PropResistance::LIGHT_BOARD,
+            },
             motion: None,
         }
     }
@@ -132,6 +247,7 @@ impl Prop {
             Shape::Folding {
                 height,
                 billboard: is_shrub,
+                resistance,
             } => {
                 let sideways = Vec3::Y.cross(direction);
                 let right = if sideways.dot(billboard.right()) >= 0.0 {
@@ -156,12 +272,12 @@ impl Prop {
                     duration: (0.32 - 0.009 * speed).clamp(0.12, 0.32),
                 });
                 if is_shrub {
-                    (speed * 0.11).min(1.9)
+                    (speed * 0.11).min(1.9) * resistance.drag_scale
                 } else {
-                    (speed * 0.25).min(4.4)
+                    (speed * 0.25).min(4.4) * resistance.drag_scale
                 }
             }
-            Shape::Sign { .. } => {
+            Shape::Sign { resistance, .. } => {
                 let pose = SignPose {
                     position: self.origin,
                     rotation: Quat::IDENTITY,
@@ -177,7 +293,7 @@ impl Prop {
                     spin: spin.clamp_length_max(18.0),
                     resting: false,
                 });
-                (speed * 0.027).min(0.8)
+                (speed * 0.027).min(0.8) * resistance.drag_scale
             }
             Shape::UtilityPole(_) => unreachable!(),
         }
@@ -199,7 +315,7 @@ impl Prop {
                 *progress = (*progress + STEP / *duration).min(1.0);
             }
             (
-                Shape::Sign { support },
+                Shape::Sign { support, .. },
                 Some(Motion::Flying {
                     previous,
                     pose,
@@ -383,6 +499,7 @@ pub(super) fn step_props(
     previous: Car,
     car: &mut Car,
     axles: Axles,
+    mut strikes: Option<&mut Vec<PropStrike>>,
 ) {
     let initial_travel = car.position - previous.position;
     if initial_travel != Vec3::ZERO || car.angular_speed != Vec3::ZERO {
@@ -395,7 +512,14 @@ pub(super) fn step_props(
             .or_else(|| obstacles.hit_pole(collider, car.pose(), Vec3::ZERO, pole_pose))
             && let Shape::UtilityPole(pole) = &mut props[id].shape
         {
-            pole.collide(car, axles, impact, initial_travel, terrain);
+            let strike = pole.collide(car, axles, impact, initial_travel, terrain);
+            if let (Some((direction, impulse)), Some(strikes)) = (strike, strikes.as_deref_mut()) {
+                strikes.push(PropStrike::Pole {
+                    id,
+                    direction,
+                    impulse,
+                });
+            }
         }
     }
     let travel = car.position - previous.position;
@@ -421,17 +545,48 @@ pub(super) fn step_props(
         {
             let prop = &mut props[id];
             let loss = prop.strike(point, direction, speed, billboard, terrain);
+            if let Some(strikes) = strikes.as_deref_mut() {
+                strikes.push(PropStrike::FoldingOrFlying {
+                    id,
+                    point,
+                    direction,
+                    speed,
+                    billboard,
+                });
+            }
             match prop.shape {
-                Shape::Folding { billboard, .. } => {
+                Shape::Folding {
+                    billboard,
+                    resistance,
+                    ..
+                } => {
                     apply_drag_at(car, pose, axles, point, loss);
                     if !billboard {
                         let local_x = (pose.rotation.conjugate() * (point - pose.position)).x;
-                        car.impacts.sign.record(speed, local_x, point);
+                        let energy_j = prop_car_energy_j(
+                            axles.chassis.mass_kg,
+                            speed,
+                            resistance.mass_kg,
+                            resistance.yield_energy_j,
+                            resistance.car_share,
+                        );
+                        car.impacts
+                            .sign
+                            .record_with_energy(speed, energy_j, local_x, point, -direction);
                     }
                 }
-                Shape::Sign { .. } if loss > 0.0 => {
+                Shape::Sign { resistance, .. } if loss > 0.0 => {
                     let local_x = (pose.rotation.conjugate() * (point - pose.position)).x;
-                    car.impacts.sign.record(speed, local_x, point);
+                    let energy_j = prop_car_energy_j(
+                        axles.chassis.mass_kg,
+                        speed,
+                        resistance.mass_kg,
+                        resistance.yield_energy_j,
+                        resistance.car_share,
+                    );
+                    car.impacts
+                        .sign
+                        .record_with_energy(speed, energy_j, local_x, point, -direction);
                     flying_drag += loss;
                 }
                 Shape::Sign { .. } | Shape::UtilityPole(_) => {}
@@ -453,17 +608,50 @@ pub(super) fn step_props(
                 }
             );
             apply_passage_drag(car, pose, axles, point, vegetation);
+            if let Shape::UtilityPole(pole) = &mut prop.shape {
+                let horiz_speed = car.horizontal_speed();
+                if horiz_speed > 2.0 && pole.bump_cooldown <= 0.0 {
+                    apply_fallen_pole_bump(car, pose, axles, point, horiz_speed);
+                    pole.bump_cooldown = 0.25;
+                }
+            }
         }
         prop.step(terrain);
     }
-    car.velocity -= car
-        .velocity
-        .clamp_length_max(flying_drag.min(car.velocity.length() * 0.4));
+    let horiz = car.horizontal_velocity();
+    let drag = horiz.clamp_length_max(flying_drag.min(horiz.length() * 0.4));
+    car.velocity.x -= drag.x;
+    car.velocity.z -= drag.y;
+}
+
+fn apply_fallen_pole_bump(
+    car: &mut Car,
+    pose: CarPose,
+    axles: Axles,
+    point: Vec3,
+    horiz_speed: f32,
+) {
+    let chassis = axles.chassis;
+    let center = pose.position + pose.rotation * axles.center_of_mass;
+    let arm = point - center;
+    let up_dv = (0.12 * horiz_speed).clamp(0.25, 1.35);
+    let impulse = Vec3::Y * (up_dv * chassis.mass_kg);
+    car.velocity += chassis.inverse_mass() * impulse;
+    car.angular_speed +=
+        pose.rotation.conjugate() * chassis.inverse_inertia(pose.rotation, arm.cross(impulse));
+    let bump_energy_j = (0.5 * chassis.mass_kg * up_dv * up_dv * 0.35).min(1_200.0);
+    car.impacts.ground.record_with_energy(
+        up_dv,
+        bump_energy_j,
+        (pose.rotation.conjugate() * arm).x,
+        point,
+        Vec3::Y,
+    );
 }
 
 fn apply_passage_drag(car: &mut Car, pose: CarPose, axles: Axles, point: Vec3, vegetation: bool) {
     let (rate, limit) = if vegetation { (0.56, 5.2) } else { (0.48, 4.5) };
-    let loss = (car.velocity.length() * rate).min(limit) * STEP;
+    let loss = (car.horizontal_speed() * rate).min(limit) * STEP;
     apply_drag_at(car, pose, axles, point, loss);
 }
 
@@ -471,7 +659,7 @@ fn apply_drag_at(car: &mut Car, pose: CarPose, axles: Axles, point: Vec3, loss: 
     let chassis = axles.chassis;
     let arm = point - (pose.position + pose.rotation * axles.center_of_mass);
     let spin = pose.rotation * car.angular_speed;
-    let local_speed = car.velocity + spin.cross(arm).xz();
+    let local_speed = car.horizontal_velocity() + spin.cross(arm).xz();
     let Some(direction) = local_speed.try_normalize() else {
         return;
     };
@@ -480,7 +668,249 @@ fn apply_drag_at(car: &mut Car, pose: CarPose, axles: Axles, point: Vec3, loss: 
     let stopping_impulse =
         local_speed.length() / chassis.inverse_mass_at(pose.rotation, arm, direction);
     let impulse = -direction * impulse.min(stopping_impulse * 0.35);
-    car.velocity += (chassis.inverse_mass() * impulse).xz();
+    let delta = chassis.inverse_mass() * impulse;
+    car.velocity.x += delta.x;
+    car.velocity.z += delta.z;
     car.angular_speed +=
         pose.rotation.conjugate() * chassis.inverse_inertia(pose.rotation, arm.cross(impulse));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_and_chevron_car_energy_match_physical_bounds() {
+        let car_mass = 1230.0;
+        // Timing board (rsn_*) stays below elastic bumper threshold even at 180 km/h.
+        let board_110 = prop_car_energy_j(
+            car_mass,
+            110.0 / 3.6,
+            SIGN_BOARD_MASS_KG,
+            SIGN_BOARD_BREAKAWAY_J,
+            SIGN_BOARD_CAR_SHARE,
+        );
+        let board_180 = prop_car_energy_j(
+            car_mass,
+            180.0 / 3.6,
+            SIGN_BOARD_MASS_KG,
+            SIGN_BOARD_BREAKAWAY_J,
+            SIGN_BOARD_CAR_SHARE,
+        );
+        assert!((350.0..550.0).contains(&board_110), "board_110={board_110:.1}");
+        assert!(board_180 < 1_200.0, "board_180={board_180:.1}");
+
+        // Steel chevron / road sign post (EN 12767) spans ~1.5–5.7 kJ from 36 to 150 km/h.
+        let post_36 = prop_car_energy_j(
+            car_mass,
+            10.0,
+            FOLDING_SIGN_MASS_KG,
+            FOLDING_SIGN_YIELD_J,
+            FOLDING_SIGN_CAR_SHARE,
+        );
+        let post_110 = prop_car_energy_j(
+            car_mass,
+            110.0 / 3.6,
+            FOLDING_SIGN_MASS_KG,
+            FOLDING_SIGN_YIELD_J,
+            FOLDING_SIGN_CAR_SHARE,
+        );
+        let post_150 = prop_car_energy_j(
+            car_mass,
+            150.0 / 3.6,
+            FOLDING_SIGN_MASS_KG,
+            FOLDING_SIGN_YIELD_J,
+            FOLDING_SIGN_CAR_SHARE,
+        );
+        assert!((1_400.0..1_700.0).contains(&post_36), "post_36={post_36:.1}");
+        assert!((3_200.0..3_900.0).contains(&post_110), "post_110={post_110:.1}");
+        assert!((5_200.0..5_900.0).contains(&post_150), "post_150={post_150:.1}");
+
+        // Very low speed is bounded by available car kinetic energy.
+        let creep = prop_car_energy_j(
+            car_mass,
+            1.0,
+            FOLDING_SIGN_MASS_KG,
+            FOLDING_SIGN_YIELD_J,
+            FOLDING_SIGN_CAR_SHARE,
+        );
+        assert!(creep <= 0.5 * car_mass * 1.0 * FOLDING_SIGN_CAR_SHARE + 1e-3);
+    }
+
+    fn flat_asphalt_terrain() -> Terrain {
+        let vertices = vec![
+            vec3(-50.0, 0.0, -50.0),
+            vec3(50.0, 0.0, -50.0),
+            vec3(50.0, 0.0, 50.0),
+            vec3(-50.0, 0.0, 50.0),
+        ];
+        Terrain::from_geometry(
+            vertices,
+            vec![(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [0, 2, 3]])],
+        )
+    }
+
+    #[test]
+    fn prop_car_energy_handles_edge_cases_and_scales_monotonically() {
+        assert_eq!(prop_car_energy_j(1230.0, 0.0, 10.0, 1000.0, 0.3), 0.0);
+        assert_eq!(prop_car_energy_j(1230.0, -5.0, 10.0, 1000.0, 0.3), 0.0);
+        assert_eq!(prop_car_energy_j(0.0, 20.0, 10.0, 1000.0, 0.3), 0.0);
+
+        let low = prop_car_energy_j(1230.0, 10.0, 14.0, 3_800.0, 0.35);
+        let high = prop_car_energy_j(1230.0, 30.0, 14.0, 3_800.0, 0.35);
+        assert!(high > low && low > 0.0);
+    }
+
+    #[test]
+    fn prop_strike_bends_folding_sign_and_launches_sign_board() {
+        let terrain = flat_asphalt_terrain();
+        let basis = BillboardBasis::new(Vec3::Z);
+
+        let mut shrub = Prop::shrub(vec3(0.0, 0.0, 0.0), 1.2);
+        let mut sign_post = Prop::folding_sign(vec3(0.0, 0.0, 0.0), 1.6);
+        let shrub_loss = shrub.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 20.0, basis, &terrain);
+        let post_loss = sign_post.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 20.0, basis, &terrain);
+        assert!(post_loss > shrub_loss && shrub_loss > 0.0);
+
+        for _ in 0..60 {
+            sign_post.step(&terrain);
+        }
+        assert!(sign_post.transform(basis, 1.0).is_some());
+
+        let board_tris = [
+            [vec3(-0.3, 0.5, 0.0), vec3(0.3, 0.5, 0.0), vec3(0.3, 1.1, 0.0)],
+            [vec3(-0.3, 0.5, 0.0), vec3(0.3, 1.1, 0.0), vec3(-0.3, 1.1, 0.0)],
+        ];
+        let mut board = Prop::sign(board_tris.into_iter());
+        let board_loss = board.strike(vec3(0.0, 0.8, 0.0), Vec3::Z, 18.0, basis, &terrain);
+        assert!(board_loss > 0.0);
+        for _ in 0..600 {
+            board.step(&terrain);
+        }
+        assert!(matches!(board.motion, Some(Motion::Flying { resting: true, .. })));
+    }
+
+    #[test]
+    fn replay_props_reproduces_folding_sign_and_pole_strikes() {
+        let terrain = flat_asphalt_terrain();
+        let basis = BillboardBasis::new(Vec3::Z);
+        let pole = Pole::new_with_profile(
+            vec3(5.0, 0.0, 0.0),
+            6.0,
+            vec![vec3(0.0, 1.0, 0.0), vec3(0.0, 5.5, 0.0)],
+            crate::drive::poles::PoleProfile::TIMBER,
+        );
+        let mut props = [
+            Prop::folding_sign(vec3(0.0, 0.0, 0.0), 1.5),
+            Prop::utility_pole(pole),
+        ];
+        let strikes = [
+            PropStrike::FoldingOrFlying {
+                id: 0,
+                point: vec3(0.0, 0.6, 0.0),
+                direction: Vec3::Z,
+                speed: 15.0,
+                billboard: basis,
+            },
+            PropStrike::Pole {
+                id: 1,
+                direction: Vec3::Z,
+                impulse: 32_000.0,
+            },
+        ];
+        replay_props(&mut props, &strikes, &terrain);
+        assert!(props[0].transform(basis, 1.0).is_some());
+        assert!(props[1].transform(basis, 1.0).is_some());
+        if let Shape::UtilityPole(pole) = &props[1].shape {
+            assert!(!pole.intact(), "pole should have fractured under 32 kN·s");
+        }
+    }
+
+    #[test]
+    fn pole_resistance_profiles_differentiate_timber_metal_and_light_post() {
+        use crate::drive::poles::PoleProfile;
+        let terrain = flat_asphalt_terrain();
+        let support = vec![vec3(0.0, 1.0, 0.0), vec3(0.0, 5.5, 0.0)];
+        let mut timber = Pole::new_with_profile(Vec3::ZERO, 6.0, support.clone(), PoleProfile::TIMBER);
+        let mut light = Pole::new_with_profile(Vec3::ZERO, 6.0, support, PoleProfile::LIGHT_POST);
+        // 16 kN·s breaks a light post (14 kN·s) but only bends a timber pole (28 kN·s).
+        timber.strike(Vec3::Z, 16_000.0, &terrain);
+        light.strike(Vec3::Z, 16_000.0, &terrain);
+        assert!(timber.intact(), "timber pole should remain intact at 16 kN·s");
+        assert!(!light.intact(), "light post should fracture at 16 kN·s");
+    }
+
+    #[test]
+    fn fallen_pole_secondary_collision_bumps_crossing_car_without_launching_parked_car() {
+        use crate::drive::{
+            poles::PoleProfile,
+            terrain::{ASPHALT, Ground},
+        };
+        let terrain = flat_asphalt_terrain();
+        let support = vec![vec3(0.0, 1.0, 0.0), vec3(0.0, 5.5, 0.0)];
+        let mut pole = Pole::new_with_profile(vec3(-2.0, 0.0, 0.0), 6.0, support, PoleProfile::TIMBER);
+        pole.strike(Vec3::X, 35_000.0, &terrain);
+        for _ in 0..600 {
+            pole.step(&terrain);
+        }
+        assert!(pole.fallen_segment().is_some(), "pole should rest on the ground");
+
+        let axles = Axles::new(
+            [
+                vec3(0.75, 0.31, 1.2),
+                vec3(-0.75, 0.31, 1.2),
+                vec3(0.75, 0.31, -1.2),
+                vec3(-0.75, 0.31, -1.2),
+            ],
+            [0.31; 4],
+        );
+        let ground = Ground {
+            height: 0.0,
+            normal: Vec3::Y,
+            surface: ASPHALT,
+        };
+        let obstacles = Obstacles::default();
+        let collider = CarCollider::new([]);
+        let basis = BillboardBasis::new(Vec3::Z);
+
+        // Moving car at 15 m/s crossing the fallen pole gets an upward bump + deceleration.
+        let mut moving = Car::at_start(vec3(0.5, 0.0, 0.0), 0.0, ground, axles);
+        moving.velocity = vec3(0.0, 0.0, 15.0);
+        let prev = moving;
+        let mut props = [Prop::utility_pole(pole)];
+        step_props(
+            &mut props,
+            &obstacles,
+            &collider,
+            &terrain,
+            basis,
+            prev,
+            &mut moving,
+            axles,
+            None,
+        );
+        assert!(moving.velocity.y > 0.2, "crossing car should get upward bump (got {})", moving.velocity.y);
+        assert!(moving.velocity.z < 15.0, "crossing car should experience drag");
+        assert!(moving.impacts.ground.energy_j > 0.0, "crossing car should record ground impact");
+
+        // Parked car at 0 m/s does not get launched.
+        if let Shape::UtilityPole(p) = &mut props[0].shape {
+            p.bump_cooldown = 0.0;
+        }
+        let mut parked = Car::at_start(vec3(0.5, 0.0, 0.0), 0.0, ground, axles);
+        parked.velocity = Vec3::ZERO;
+        let prev_parked = parked;
+        step_props(
+            &mut props,
+            &obstacles,
+            &collider,
+            &terrain,
+            basis,
+            prev_parked,
+            &mut parked,
+            axles,
+            None,
+        );
+        assert_eq!(parked.velocity.y, 0.0, "parked car must not be launched");
+    }
 }

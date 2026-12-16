@@ -1,0 +1,44 @@
+[
+  {
+    "bump_mm": 114.0,
+    "droop_mm": 56.0,
+    "spring_n_per_mm": 45.6,
+    "compression_n_s_per_m": 4508.0,
+    "rebound_n_s_per_m": 6601.0,
+    "bar_diameter_mm": 15.2,
+    "camber_offset_deg": 0.5,
+    "toe_in_offset_deg": 0.15,
+    "damper": {
+      "compression_knee_mps": 0.25,
+      "rebound_knee_mps": 0.65,
+      "hydraulic_window_mm": 32.0,
+      "hydraulic_n_s_per_m": 22000.0,
+      "hydraulic_knee_mps": 2.5,
+      "bump_rubber_window_mm": 18.0,
+      "bump_rubber_n_per_mm2": 4.0,
+      "top_out_window_mm": 14.0,
+      "top_out_n_per_mm2": 4.0
+    }
+  },
+  {
+    "bump_mm": 116.0,
+    "droop_mm": 56.0,
+    "spring_n_per_mm": 44.1,
+    "compression_n_s_per_m": 4300.0,
+    "rebound_n_s_per_m": 7000.0,
+    "bar_diameter_mm": 15.4,
+    "camber_offset_deg": 1.15,
+    "toe_in_offset_deg": 0.0,
+    "damper": {
+      "compression_knee_mps": 0.42,
+      "rebound_knee_mps": 0.85,
+      "hydraulic_window_mm": 28.0,
+      "hydraulic_n_s_per_m": 30000.0,
+      "hydraulic_knee_mps": 2.5,
+      "bump_rubber_window_mm": 16.0,
+      "bump_rubber_n_per_mm2": 3.0,
+      "top_out_window_mm": 16.0,
+      "top_out_n_per_mm2": 3.4
+    }
+  }
+]

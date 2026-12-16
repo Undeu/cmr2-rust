@@ -1,5 +1,6 @@
 use super::{
     CarSetup,
+    damage::DamageEffects,
     engine::{Engine, EngineSpec, RPM_PER_RADIAN},
     physics::{Controls, STEP},
     tarmac_hard,
@@ -34,15 +35,32 @@ const SHIFT_REENGAGE: f32 = 6.0 * STEP;
 const LAUNCH_RPM: f32 = 4_200.0;
 const LAUNCH_RELEASE_TICKS: u8 = 30;
 const LAUNCH_IDLE_CLUTCH: f32 = 0.07;
-// Pedal travel, upshift RPM in the current gear, downshift RPM in the lower gear.
+// Pedal travel, upshift fraction of redline_rpm in the current gear,
+// downshift fraction of redline_rpm in the lower gear.
 const AUTO_SHIFT_POINTS: [(f32, f32, f32); 4] = [
-    (0.0, 3_000.0, 2_300.0),
-    (0.2, 3_500.0, 2_900.0),
-    (0.5, 5_000.0, 3_800.0),
-    (1.0, 7_100.0, 4_700.0),
+    (
+        0.0,
+        3_000.0 / super::engine::REDLINE_RPM,
+        2_300.0 / super::engine::REDLINE_RPM,
+    ),
+    (
+        0.2,
+        3_500.0 / super::engine::REDLINE_RPM,
+        2_900.0 / super::engine::REDLINE_RPM,
+    ),
+    (
+        0.5,
+        5_000.0 / super::engine::REDLINE_RPM,
+        3_800.0 / super::engine::REDLINE_RPM,
+    ),
+    (
+        1.0,
+        7_100.0 / super::engine::REDLINE_RPM,
+        4_700.0 / super::engine::REDLINE_RPM,
+    ),
 ];
 const SERVICE_BRAKE_GAIN: f32 = 6.58; // Equivalent wheel torque per kg and meter of radius.
-const HANDBRAKE_TORQUE: f32 = 1_200.0;
+const HANDBRAKE_TORQUE: f32 = 1_380.0;
 
 const AWD: [f32; 4] = [0.25; 4];
 const FWD: [f32; 4] = [0.5, 0.5, 0.0, 0.0];
@@ -51,7 +69,7 @@ const CENTRE: [f32; 4] = [0.5, 0.5, -0.5, -0.5];
 const FRONT: [f32; 4] = [1.0, -1.0, 0.0, 0.0];
 const REAR: [f32; 4] = [0.0, 0.0, 1.0, -1.0];
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum DriveLayout {
     Awd,
@@ -59,7 +77,48 @@ pub(super) enum DriveLayout {
     Fwd,
 }
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct ShiftProfile {
+    pub shift_time_s: f32,
+    pub reengage_time_s: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_shift_points: Option<[(f32, f32, f32); 4]>,
+}
+
+impl Default for ShiftProfile {
+    fn default() -> Self {
+        Self {
+            shift_time_s: SHIFT_TIME,
+            reengage_time_s: SHIFT_REENGAGE,
+            auto_shift_points: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct CentreDifferentialSpec {
+    pub max_lock_nm: f32,
+    pub base_pressure: f32,
+    pub throttle_gain: f32,
+    pub brake_release: f32,
+    pub handbrake_disconnect: bool,
+}
+
+impl Default for CentreDifferentialSpec {
+    fn default() -> Self {
+        Self {
+            max_lock_nm: 165.0,
+            base_pressure: 0.08,
+            throttle_gain: 0.68,
+            brake_release: 0.82,
+            handbrake_disconnect: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TransmissionSpec {
     pub layout: DriveLayout,
@@ -71,6 +130,16 @@ pub(super) struct TransmissionSpec {
     pub clutch_capacity_nm: f32,
     // Differential preload, power ramp and coast ramp, for each axle.
     pub differential: [[f32; 3]; 2],
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "shaft_rate_nm_per_rad"
+    )]
+    pub shaft_rate: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift_profile: Option<ShiftProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre_differential: Option<CentreDifferentialSpec>,
 }
 
 impl Default for TransmissionSpec {
@@ -85,11 +154,70 @@ impl Default for TransmissionSpec {
             clutch_capacity_nm: CLUTCH_CAPACITY,
             // Gravel power ramps calibrated from the 206's split-load exits.
             differential: [[24.0, 0.22, 0.035], [41.0, 0.28, 0.06]],
+            shaft_rate: None,
+            shift_profile: None,
+            centre_differential: None,
         }
     }
 }
 
 impl TransmissionSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        let nonnegative = |v: f32| v.is_finite() && v >= 0.0;
+        if !(1..=6).contains(&self.gear_count)
+            || !self.gears[..self.gear_count as usize]
+                .iter()
+                .copied()
+                .all(positive)
+            || ![
+                self.primary_ratio,
+                self.final_drive,
+                self.clutch_capacity_nm,
+                -self.reverse_ratio,
+            ]
+            .into_iter()
+            .all(positive)
+            || !self.differential.into_iter().flatten().all(nonnegative)
+            || self.shaft_rate.is_some_and(|r| !positive(r))
+        {
+            return Err("Rapports, embrayage, arbres ou différentiels invalides".into());
+        }
+        if let Some(shift) = self.shift_profile {
+            if !positive(shift.shift_time_s)
+                || !nonnegative(shift.reengage_time_s)
+                || shift.reengage_time_s > shift.shift_time_s
+            {
+                return Err("Temps de passage de boîte invalides".into());
+            }
+            if let Some(points) = shift.auto_shift_points {
+                let pedals_ok = points[0].0 == 0.0
+                    && points[3].0 == 1.0
+                    && points.windows(2).all(|p| p[0].0 < p[1].0);
+                let fractions_ok = points.iter().all(|&(pedal, up, down)| {
+                    pedal.is_finite()
+                        && up.is_finite()
+                        && down.is_finite()
+                        && down > 0.0
+                        && down < up
+                        && up <= 1.0
+                });
+                if !pedals_ok || !fractions_ok {
+                    return Err("Points de passage automatique invalides".into());
+                }
+            }
+        }
+        if let Some(centre) = self.centre_differential
+            && (!nonnegative(centre.max_lock_nm)
+                || !nonnegative(centre.base_pressure)
+                || !nonnegative(centre.throttle_gain)
+                || !(0.0..=1.0).contains(&centre.brake_release))
+        {
+            return Err("Paramètres de différentiel central invalides".into());
+        }
+        Ok(())
+    }
+
     fn reduction(self, gear: i8) -> f32 {
         let ratio = match gear {
             -1 => self.reverse_ratio,
@@ -114,8 +242,10 @@ pub(super) struct Powertrain {
     pub centre_pressure: f32,
     pub rear_connected: bool,
     pub selected_gear: i8,
+    pub damage: DamageEffects,
     spec: TransmissionSpec,
     service_brake_torque_nm: f32,
+    handbrake_torque_nm: f32,
     wheel_inertia: [f32; 2],
     final_drive_scale: f32,
     front_power_share: f32,
@@ -126,8 +256,10 @@ pub(super) struct Powertrain {
     neutral_until: f32,
     blip: bool,
     launch_release_ticks: u8,
+    gear_lash_angle: f32,
 }
 
+#[cfg(test)]
 impl Default for Powertrain {
     fn default() -> Self {
         Self::new(CarSetup::default())
@@ -135,15 +267,24 @@ impl Default for Powertrain {
 }
 
 impl Powertrain {
+    #[cfg(test)]
     pub fn new(setup: CarSetup) -> Self {
+        let default_setup = CarSetup::default();
+        let mut spec = TransmissionSpec::default();
+        spec.final_drive *= default_setup.final_drive_percent() / 100.0;
         Self::with_specs(
             setup,
             EngineSpec::default(),
-            TransmissionSpec::default(),
-            SERVICE_BRAKE_GAIN * super::suspension::MASS * tarmac_hard::RADIUS,
+            spec,
+            Self::reference_brake_torque() * default_setup.brake_power_percent() as f32 / 100.0,
+            default_setup.front_brake_percent() as f32 / 100.0,
             None,
             tarmac_hard::INERTIA,
         )
+    }
+
+    pub(super) fn reference_brake_torque() -> f32 {
+        SERVICE_BRAKE_GAIN * super::suspension::MASS * tarmac_hard::RADIUS
     }
 
     pub fn with_specs(
@@ -151,17 +292,12 @@ impl Powertrain {
         engine: EngineSpec,
         spec: TransmissionSpec,
         service_brake_torque_nm: f32,
-        front_brake_share: Option<f32>,
+        front_brake_share: f32,
+        handbrake_torque_nm: Option<f32>,
         wheel_inertia: [f32; 2],
     ) -> Self {
-        let front_brake_percent = setup.front_brake_percent();
-        let front_brake = front_brake_percent as f32 / 200.0;
-        let rear_brake = (100 - front_brake_percent) as f32 / 200.0;
-        let (front_brake, rear_brake) =
-            front_brake_share.map_or((front_brake, rear_brake), |share| {
-                let share = setup.sdk_brake_share(share);
-                (share * 0.5, (1.0 - share) * 0.5)
-            });
+        let share = setup.brake_share(front_brake_share);
+        let (front_brake, rear_brake) = (share * 0.5, (1.0 - share) * 0.5);
         Self {
             engine: Engine::new(engine),
             input_spin: 0.0,
@@ -175,18 +311,21 @@ impl Powertrain {
             centre_pressure: 0.0,
             rear_connected: true,
             selected_gear: 1,
+            damage: DamageEffects::NONE,
             spec,
             service_brake_torque_nm,
+            handbrake_torque_nm: handbrake_torque_nm.unwrap_or(HANDBRAKE_TORQUE),
             wheel_inertia,
-            final_drive_scale: setup.final_drive_scale(front_brake_share.is_some()),
+            final_drive_scale: setup.final_drive_scale(),
             front_power_share: setup.front_power_percent() as f32 / 100.0,
             brake_shares: [front_brake, front_brake, rear_brake, rear_brake],
-            brake_scale: setup.brake_scale(front_brake_share.is_some()),
+            brake_scale: setup.brake_scale(),
             shift_remaining: 0.0,
             reconnect_remaining: 0.0,
             neutral_until: 0.0,
             blip: false,
             launch_release_ticks: 0,
+            gear_lash_angle: 0.0,
         }
     }
     fn reduction(&self, gear: i8) -> f32 {
@@ -246,8 +385,15 @@ impl Powertrain {
     pub fn set_rolling(&mut self, wheel_spin: [f32; 4]) {
         self.output_spin = wheel_spin;
         let spin = dot(self.carrier_weights(), wheel_spin);
+        let upshift_limit = self
+            .spec
+            .shift_profile
+            .and_then(|p| p.auto_shift_points)
+            .unwrap_or(AUTO_SHIFT_POINTS)[3]
+            .1
+            * self.engine.spec.redline_rpm;
         let gear = (1..=self.spec.gear_count)
-            .find(|&gear| spin * self.reduction(gear) * RPM_PER_RADIAN < 7_100.0)
+            .find(|&gear| spin * self.reduction(gear) * RPM_PER_RADIAN < upshift_limit)
             .unwrap_or(self.spec.gear_count);
         self.selected_gear = gear;
         self.input_spin = spin * self.reduction(gear);
@@ -267,7 +413,8 @@ impl Powertrain {
     ) -> [WheelRotation; 4] {
         self.shift_remaining = (self.shift_remaining - STEP).max(0.0);
         let awd = self.spec.layout == DriveLayout::Awd;
-        if awd && controls.handbrake {
+        let centre_diff = self.spec.centre_differential.unwrap_or_default();
+        if awd && centre_diff.handbrake_disconnect && controls.handbrake {
             self.rear_connected = false;
             self.reconnect_remaining = 0.18;
         } else if !self.rear_connected {
@@ -287,8 +434,10 @@ impl Powertrain {
         let slow = forward_speed.abs() <= 0.30
             && vehicle_speed < 0.8
             && dot(AWD, wheel_spin.map(f32::abs)) < 8.0;
-        let wants_reverse =
-            controls.brake > 0.0 && controls.accelerate <= 0.0 && !controls.handbrake;
+        let wants_reverse = !controls.brake_only
+            && controls.brake > 0.0
+            && controls.accelerate <= 0.0
+            && !controls.handbrake;
         let wants_forward = controls.accelerate > 0.0;
         if slow && wants_reverse && self.selected_gear > 0 {
             self.shift_to(-1, false, 8.0 * STEP, 4.0 * STEP);
@@ -319,13 +468,21 @@ impl Powertrain {
         };
         // Give the first part of the pedal enough travel for braking in a bend.
         let brake_demand = pedal * (0.45 + 0.55 * pedal);
-        let brakes = self
-            .brake_shares
-            .map(|share| share * brake_demand * self.service_brake_torque_nm * self.brake_scale);
+        let brakes = self.brake_shares.map(|share| {
+            share * brake_demand * self.service_brake_torque_nm * self.brake_scale * self.damage.brake_scale
+        });
         let brakes: [f32; 4] = std::array::from_fn(|i| {
-            brakes[i]
+            let side = if i % 2 == 0 {
+                1.0 + self.damage.brake_yaw_imbalance
+            } else {
+                1.0 - self.damage.brake_yaw_imbalance
+            };
+            let bearing_drag =
+                self.damage.wheel_bearing_friction_nm[i] * (1.0 + 0.015 * wheel_spin[i].abs());
+            (brakes[i] * side.max(0.2))
+                + bearing_drag
                 + if i >= 2 && controls.handbrake {
-                    HANDBRAKE_TORQUE
+                    self.handbrake_torque_nm
                 } else {
                     0.0
                 }
@@ -373,28 +530,39 @@ impl Powertrain {
         } else {
             0.0
         };
+        let damaged_throttle = (throttle * self.damage.power_scale).clamp(0.0, 1.0);
+        let cut_ignition = (cut && !self.blip)
+            || (throttle > 0.05 && (self.damage.ignition_cut || self.damage.power_scale <= 0.0));
         self.engine.step(
-            if cut { shift_throttle } else { throttle },
-            cut && !self.blip,
+            if cut { shift_throttle } else { damaged_throttle },
+            cut_ignition,
             None,
         );
 
         // An estimated hydraulic schedule. Brake/handbrake release lock pressure
         // and the handbrake also opens the centre unit's rear drive connection.
         let pressure = if awd && self.rear_connected {
-            (0.08 + 0.68 * throttle + (0.006 * dot(CENTRE, self.output_spin).abs()).min(0.16))
-                * (1.0 - 0.82 * pedal)
+            (centre_diff.base_pressure
+                + centre_diff.throttle_gain * throttle
+                + (0.006 * dot(CENTRE, self.output_spin).abs()).min(0.16))
+                * (1.0 - centre_diff.brake_release * pedal)
+                * self.damage.diff_lock_scale
         } else {
             0.0
         };
         self.centre_pressure += (pressure - self.centre_pressure) * (1.0 - (-STEP / 0.055).exp());
 
-        let mut wheels = wheel_spin;
+        let lock_wheels = controls.lock_wheels;
+        let mut wheels = if lock_wheels { [0.0; 4] } else { wheel_spin };
         let mut sampled_impulse = [0.0; 4];
         let mut sampled_spin = wheel_spin;
         let wheel_inertia = self.wheel_inertia;
         let wheel_inverse = |i: usize| 1.0 / wheel_inertia[i / 2];
-        let mut wheel_response_slope = std::array::from_fn::<_, 4, _>(wheel_inverse);
+        let mut wheel_response_slope = if lock_wheels {
+            [0.0; 4]
+        } else {
+            std::array::from_fn(wheel_inverse)
+        };
         self.input_spin *= 1.0 / (1.0 + 0.010 * STEP / INPUT_INERTIA);
         for (spin, inertia) in self.output_spin.iter_mut().zip(OUTPUT_INERTIA) {
             *spin *= 1.0 / (1.0 + 0.07 * STEP / inertia);
@@ -404,7 +572,8 @@ impl Powertrain {
         let mut centre_impulse = 0.0;
         let mut axle_impulse = [0.0; 2];
         let mut shaft_impulse = [0.0; 4];
-        let shaft_damping = SHAFT_DAMPING + STEP * SHAFT_RATE;
+        let shaft_rate = self.spec.shaft_rate.unwrap_or(SHAFT_RATE);
+        let shaft_damping = SHAFT_DAMPING + STEP * shaft_rate;
         let shaft_softness = 1.0 / (STEP * shaft_damping);
 
         let engine_inverse = self.engine.inertia_inverse();
@@ -420,14 +589,23 @@ impl Powertrain {
 
             if ratio != 0.0 {
                 let slip = self.input_spin - ratio * dot(carrier, self.output_spin);
-                let change = slip / (1.0 / INPUT_INERTIA + ratio * ratio * inverse_mass(carrier));
+                let gear_lash = self.damage.drivetrain_gear_backlash_rad;
+                let in_gear_lash = gear_lash > 0.0
+                    && (self.gear_lash_angle + slip * STEP).abs() < gear_lash;
+                let gear_gain = if in_gear_lash { 0.05 } else { 1.0 };
+                let change =
+                    (slip * gear_gain) / (1.0 / INPUT_INERTIA + ratio * ratio * inverse_mass(carrier));
                 gear_impulse += change;
                 self.input_spin -= change / INPUT_INERTIA;
                 apply_impulse(&mut self.output_spin, carrier, change * ratio);
             }
 
             if awd && self.rear_connected {
-                self.limit_differential(CENTRE, 165.0 * self.centre_pressure, &mut centre_impulse);
+                self.limit_differential(
+                    CENTRE,
+                    centre_diff.max_lock_nm * self.centre_pressure,
+                    &mut centre_impulse,
+                );
             }
             let carrier_torque = gear_impulse * ratio / STEP;
             let front_torque = 2.0 * carrier[0] * carrier_torque + centre_impulse / STEP;
@@ -449,20 +627,37 @@ impl Powertrain {
             }
 
             for (i, wheel) in wheels.iter_mut().enumerate() {
-                if !self.driven(i) {
+                if !self.driven(i) || self.damage.wheel_halfshaft_snapped[i] {
+                    if self.damage.wheel_halfshaft_snapped[i] {
+                        self.shaft_twist[i] = 0.0;
+                    }
                     continue;
                 }
                 let inverse_output = 1.0 / OUTPUT_INERTIA[i];
-                let spring_bias = SHAFT_RATE * self.shaft_twist[i] / shaft_damping;
+                let total_lash = self.damage.wheel_halfshaft_backlash_rad[i]
+                    + 0.5 * self.damage.drivetrain_diff_backlash_rad;
+                let (spring_bias, eff_softness) = if total_lash > 0.0 {
+                    let abs_t = self.shaft_twist[i].abs();
+                    if abs_t < total_lash {
+                        let lash_damping = SHAFT_DAMPING * 0.05;
+                        (0.0, 1.0 / (STEP * lash_damping))
+                    } else {
+                        let eff_twist = (abs_t - total_lash) * self.shaft_twist[i].signum();
+                        (shaft_rate * eff_twist / shaft_damping, shaft_softness)
+                    }
+                } else {
+                    (shaft_rate * self.shaft_twist[i] / shaft_damping, shaft_softness)
+                };
                 let slip = self.output_spin[i] - *wheel;
-                let change = (slip + spring_bias - shaft_softness * shaft_impulse[i])
-                    / (inverse_output + wheel_response_slope[i] + shaft_softness);
+                let change = (slip + spring_bias - eff_softness * shaft_impulse[i])
+                    / (inverse_output + wheel_response_slope[i] + eff_softness);
                 shaft_impulse[i] += change;
                 self.output_spin[i] -= change * inverse_output;
 
                 // Resample the current tyre/brake solution inside the mechanical
                 // solve. Between samples use its local speed/impulse slope.
-                if sweep % 4 == 0
+                if !lock_wheels
+                    && sweep % 4 == 0
                     && (sweep == 0 || (shaft_impulse[i] - sampled_impulse[i]).abs() > 0.001)
                 {
                     let rotation = WheelRotation::with_inertia(
@@ -493,6 +688,9 @@ impl Powertrain {
         self.clutch_temperature += STEP
             * (slip_power / CLUTCH_HEAT_CAPACITY
                 - (self.clutch_temperature - CLUTCH_AMBIENT) / 45.0);
+        if lock_wheels {
+            return std::array::from_fn(|_| WheelRotation::locked());
+        }
         std::array::from_fn(|i| {
             WheelRotation::with_inertia(
                 wheel_spin[i],
@@ -504,6 +702,17 @@ impl Powertrain {
     }
 
     pub fn finish(&mut self, wheel_spin: [f32; 4]) {
+        let ratio = self.reduction(self.gear());
+        let gear_lash = self.damage.drivetrain_gear_backlash_rad;
+        if gear_lash > 0.0 && ratio != 0.0 {
+            let carrier = self.carrier_weights();
+            let carrier_spin = dot(carrier, self.output_spin);
+            self.gear_lash_angle = (self.gear_lash_angle
+                + STEP * (self.input_spin - ratio * carrier_spin))
+                .clamp(-gear_lash, gear_lash);
+        } else {
+            self.gear_lash_angle = 0.0;
+        }
         for (i, spin) in wheel_spin.into_iter().enumerate() {
             if self.driven(i) {
                 self.shaft_twist[i] += STEP * (self.output_spin[i] - spin);
@@ -541,16 +750,20 @@ impl Powertrain {
             && carrier_spin * self.reduction(target) * RPM_PER_RADIAN
                 < self.engine.spec.redline_rpm + 100.0
         {
-            self.shift_to(target, target < gear, SHIFT_TIME, SHIFT_REENGAGE);
+            let shift = self.spec.shift_profile.unwrap_or_default();
+            self.shift_to(target, target < gear, shift.shift_time_s, shift.reengage_time_s);
         }
     }
 
     fn automatic_gear(&self, throttle: f32, carrier_spin: f32) -> i8 {
         let gear = self.selected_gear;
-        let (mut upshift_rpm, mut downshift_rpm) = automatic_shift_rpm(throttle);
-        let rpm_scale = self.engine.spec.redline_rpm / super::engine::REDLINE_RPM;
-        upshift_rpm *= rpm_scale;
-        downshift_rpm *= rpm_scale;
+        let points = self
+            .spec
+            .shift_profile
+            .and_then(|p| p.auto_shift_points)
+            .unwrap_or(AUTO_SHIFT_POINTS);
+        let (upshift_rpm, downshift_rpm) =
+            automatic_shift_rpm(&points, throttle, self.engine.spec.redline_rpm);
         if gear < self.spec.gear_count
             && throttle > 0.0
             && self.engine.rpm() >= upshift_rpm
@@ -575,15 +788,19 @@ impl Powertrain {
     }
 }
 
-fn automatic_shift_rpm(throttle: f32) -> (f32, f32) {
+fn automatic_shift_rpm(
+    points: &[(f32, f32, f32); 4],
+    throttle: f32,
+    redline_rpm: f32,
+) -> (f32, f32) {
     let throttle = throttle.clamp(0.0, 1.0);
-    let upper = AUTO_SHIFT_POINTS[1..].partition_point(|&(pedal, _, _)| pedal < throttle) + 1;
-    let (low_pedal, low_upshift, low_downshift) = AUTO_SHIFT_POINTS[upper - 1];
-    let (high_pedal, high_upshift, high_downshift) = AUTO_SHIFT_POINTS[upper];
+    let upper = points[1..].partition_point(|&(pedal, _, _)| pedal < throttle) + 1;
+    let (low_pedal, low_upshift, low_downshift) = points[upper - 1];
+    let (high_pedal, high_upshift, high_downshift) = points[upper];
     let fraction = (throttle - low_pedal) / (high_pedal - low_pedal);
     (
-        low_upshift + fraction * (high_upshift - low_upshift),
-        low_downshift + fraction * (high_downshift - low_downshift),
+        (low_upshift + fraction * (high_upshift - low_upshift)) * redline_rpm,
+        (low_downshift + fraction * (high_downshift - low_downshift)) * redline_rpm,
     )
 }
 
@@ -632,6 +849,8 @@ mod tests {
     const MANUAL_THROTTLE: Controls = Controls {
         accelerate: 1.0,
         brake: 0.0,
+        brake_only: false,
+        lock_wheels: false,
         handbrake: false,
         steer: 0.0,
         steering_assist: false,
@@ -942,6 +1161,67 @@ mod tests {
     }
 
     #[test]
+    fn asphalt_handbrake_locks_loaded_rear_tires_on_the_drum() {
+        use crate::drive::{
+            Tires,
+            suspension::Wheel,
+            terrain::ASPHALT,
+            tire::{Patch, Surface},
+        };
+        use glam::*;
+
+        let speed = 22.0;
+        let radius = tarmac_hard::RADIUS;
+        let patch = |load| Patch {
+            surface: Surface::from_id(ASPHALT, Tires::DryTarmac),
+            speed: vec2(speed, 0.0),
+            chassis_response: Vec2::ZERO,
+            load,
+            free_radius: radius,
+            loaded_radius: radius - 0.01,
+            camber: 0.0,
+            tread_width_m: crate::drive::tire::REFERENCE_TIRE_WIDTH,
+        };
+        let run = |load| {
+            let patch = patch(load);
+            let mut drive = Powertrain::default();
+            let initial_spin = speed / radius;
+            drive.set_rolling([initial_spin; 4]);
+            let mut wheels = [Wheel {
+                spin_rate: initial_spin,
+                ..Wheel::default()
+            }; 4];
+            for _ in 0..60 {
+                let rotations = drive.step(
+                    Controls {
+                        handbrake: true,
+                        ..Controls::default()
+                    },
+                    speed,
+                    speed,
+                    wheels.map(|wheel| wheel.spin_rate),
+                    |i, rotation| {
+                        let mut wheel = wheels[i];
+                        patch.solve(&mut wheel, rotation);
+                        wheel.spin_rate
+                    },
+                );
+                for (wheel, rotation) in wheels.iter_mut().zip(rotations) {
+                    patch.solve(wheel, &rotation);
+                }
+                drive.finish(wheels.map(|wheel| wheel.spin_rate));
+            }
+            wheels.map(|wheel| wheel.spin_rate)
+        };
+        let asphalt = run(2_750.0);
+        assert!(asphalt[..2].iter().all(|spin| *spin > 50.0), "{asphalt:?}");
+        assert_eq!(asphalt[2..], [0.0; 2]);
+
+        let heavy = run(3_550.0);
+        assert!(heavy[2..].iter().all(|spin| *spin > 1.0), "{heavy:?}");
+    }
+
+    #[test]
     fn handbrake_disconnects_rear_drive_and_reconnects_on_release() {
         let mut drive = Powertrain::default();
         drive.set_rolling([35.0; 4]);
@@ -967,5 +1247,86 @@ mod tests {
         }
         assert!(drive.rear_connected);
         assert!(drive.shaft_torque[2] > 300.0 && drive.shaft_torque[3] > 300.0);
+    }
+
+    #[test]
+    fn auto_shift_points_scale_with_engine_redline_and_custom_profiles() {
+        let (up_7650, down_7650) = automatic_shift_rpm(&AUTO_SHIFT_POINTS, 1.0, 7_650.0);
+        assert!((up_7650 - 7_100.0).abs() < 0.05);
+        assert!((down_7650 - 4_700.0).abs() < 0.05);
+
+        let (up_9000, down_9000) = automatic_shift_rpm(&AUTO_SHIFT_POINTS, 1.0, 9_000.0);
+        assert!((up_9000 / up_7650 - 9_000.0 / 7_650.0).abs() < 1e-4);
+        assert!((down_9000 / down_7650 - 9_000.0 / 7_650.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn custom_handbrake_shaft_rate_shift_and_centre_diff_profiles_apply() {
+        let mut spec = TransmissionSpec::default();
+        spec.shaft_rate = Some(12_000.0);
+        spec.shift_profile = Some(ShiftProfile {
+            shift_time_s: 0.05,
+            reengage_time_s: 0.02,
+            auto_shift_points: None,
+        });
+        spec.centre_differential = Some(CentreDifferentialSpec {
+            handbrake_disconnect: false,
+            ..CentreDifferentialSpec::default()
+        });
+        assert!(spec.validate().is_ok());
+
+        let mut drive = Powertrain::with_specs(
+            CarSetup::default(),
+            EngineSpec::default(),
+            spec,
+            Powertrain::reference_brake_torque(),
+            0.64,
+            Some(2_200.0),
+            tarmac_hard::INERTIA,
+        );
+        drive.set_rolling([35.0; 4]);
+        let controls = Controls {
+            handbrake: true,
+            ..MANUAL_THROTTLE
+        };
+        let _rotations = drive.step(controls, 10.0, 10.0, [35.0; 4], |_, _| 35.0);
+        assert!(drive.rear_connected);
+        assert_eq!(drive.handbrake_torque_nm, 2_200.0);
+    }
+
+    #[test]
+    fn transmission_spec_validation_rejects_invalid_optional_profiles() {
+        assert!(TransmissionSpec::default().validate().is_ok());
+
+        let mut bad_shaft = TransmissionSpec::default();
+        bad_shaft.shaft_rate = Some(0.0);
+        assert!(bad_shaft.validate().is_err());
+
+        let mut bad_shift = TransmissionSpec::default();
+        bad_shift.shift_profile = Some(ShiftProfile {
+            shift_time_s: 0.05,
+            reengage_time_s: 0.08,
+            auto_shift_points: None,
+        });
+        assert!(bad_shift.validate().is_err());
+
+        let mut bad_points = TransmissionSpec::default();
+        bad_points.shift_profile = Some(ShiftProfile {
+            auto_shift_points: Some([
+                (0.0, 0.4, 0.5),
+                (0.2, 0.5, 0.4),
+                (0.5, 0.7, 0.5),
+                (1.0, 0.9, 0.6),
+            ]),
+            ..ShiftProfile::default()
+        });
+        assert!(bad_points.validate().is_err());
+
+        let mut bad_centre = TransmissionSpec::default();
+        bad_centre.centre_differential = Some(CentreDifferentialSpec {
+            brake_release: 1.5,
+            ..CentreDifferentialSpec::default()
+        });
+        assert!(bad_centre.validate().is_err());
     }
 }

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use macroquad::prelude::*;
+use crate::gfx::*;
 
 use super::{
     assets::{Assets, Font, Strings},
@@ -26,57 +26,98 @@ const ENDS: [(usize, usize); 6] = [
     (0xd2, 0xd1),
 ];
 
-struct Layout {
+/// Unified parametric layout shared between PC (landscape/ultrawide) and portrait modes,
+/// guaranteeing exact parity between rendering and click hit-testing.
+struct SetupLayout {
     preview: Rect,
     settings: Rect,
     editor: Rect,
+    slider: Rect,
+    rows_origin: Vec2,
+    row_width: f32,
+    row_height: f32,
+    sdk_tabs: [(usize, Rect); 3],
+    left: f32,
+    right_col: f32,
+    col_w: f32,
+    left_w: f32,
 }
 
-impl Layout {
-    fn current() -> Self {
-        if Canvas::portrait() {
+impl SetupLayout {
+    fn compute(c: &Canvas, portrait: bool) -> Self {
+        if portrait {
+            let preview = Rect::new(24.0, 72.0, 384.0, 190.0);
+            let editor = Rect::new(24.0, 273.0, 384.0, 150.0);
+            let settings = Rect::new(24.0, 434.0, 384.0, 276.0);
+            let slider = Rect::new(editor.x + 18.0, editor.y + 75.0, editor.w - 36.0, 32.0);
+            let available = settings.right() - 24.0;
+            let tab_w = (available / 3.0).min(143.0);
+            let sdk_tabs = std::array::from_fn(|index| {
+                (
+                    SDK_TABS[index],
+                    Rect::new(24.0 + index as f32 * tab_w, 22.0, tab_w - 3.0, 36.0),
+                )
+            });
             Self {
-                preview: Rect::new(24.0, 72.0, 384.0, 190.0),
-                editor: Rect::new(24.0, 273.0, 384.0, 150.0),
-                settings: Rect::new(24.0, 434.0, 384.0, 276.0),
+                preview,
+                settings,
+                editor,
+                slider,
+                rows_origin: vec2(settings.x + 8.0, settings.y + 32.0),
+                row_width: settings.w - 16.0,
+                row_height: ROW_HEIGHT,
+                sdk_tabs,
+                left: 24.0,
+                right_col: settings.x,
+                col_w: settings.w,
+                left_w: preview.w,
             }
         } else {
+            let left = c.left_edge();
+            let col_w = ((c.right_edge() - left) * 0.285).clamp(178.0, 218.0);
+            let right_col = c.right_edge() - col_w;
+            let left_w = (right_col - left - 68.0).clamp(326.0, 440.0);
+            let preview = Rect::new(left, 78.0, left_w, 220.0);
+            let editor = Rect::new(left, 310.0, left_w, 150.0);
+            let settings = Rect::new(right_col, 78.0, col_w, 382.0);
+            let slider = Rect::new(left, 351.0, left_w, 16.0);
+            let sdk_tabs = [
+                (SDK_TABS[0], Rect::new(left, 28.0, 42.0, 24.0)),
+                (SDK_TABS[1], Rect::new(left + 42.0, 28.0, 45.0, 24.0)),
+                (SDK_TABS[2], Rect::new(left + 87.0, 28.0, 35.0, 24.0)),
+            ];
             Self {
-                preview: Rect::new(24.0, 78.0, 346.0, 220.0),
-                editor: Rect::new(24.0, 310.0, 346.0, 150.0),
-                settings: Rect::new(384.0, 78.0, 232.0, 382.0),
+                preview,
+                settings,
+                editor,
+                slider,
+                rows_origin: vec2(right_col, 242.0),
+                row_width: col_w,
+                row_height: 24.0,
+                sdk_tabs,
+                left,
+                right_col,
+                col_w,
+                left_w,
             }
         }
     }
 
     fn row(&self, index: usize) -> Rect {
-        let y = if Canvas::portrait() { 32.0 } else { 112.0 };
         Rect::new(
-            self.settings.x + 8.0,
-            self.settings.y + y + index as f32 * ROW_HEIGHT,
-            self.settings.w - 16.0,
-            ROW_HEIGHT - 2.0,
+            self.rows_origin.x,
+            self.rows_origin.y + index as f32 * self.row_height,
+            self.row_width,
+            self.row_height - 2.0,
         )
     }
 
     fn slider(&self) -> Rect {
-        Rect::new(
-            self.editor.x + 18.0,
-            self.editor.y + 75.0,
-            self.editor.w - 36.0,
-            32.0,
-        )
+        self.slider
     }
 
-    fn sdk_tabs(&self) -> impl Iterator<Item = (usize, Rect)> {
-        let available = self.settings.right() - 24.0;
-        let width = (available / 3.0).min(143.0);
-        SDK_TABS.into_iter().enumerate().map(move |(index, id)| {
-            (
-                id,
-                Rect::new(24.0 + index as f32 * width, 22.0, width - 3.0, 36.0),
-            )
-        })
+    fn sdk_tabs(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        self.sdk_tabs.iter().copied()
     }
 }
 
@@ -92,12 +133,19 @@ pub struct SetupView {
     arrow: Texture2D,
     checkbox: Texture2D,
     tick: Texture2D,
+    cross: Texture2D,
+    danger: [Texture2D; 3],
     car: SetupCar,
     entry: CarSetup,
     angle: Vec2,
     start: Vec2,
     selected: usize,
     transition_at: f32,
+    cam_from: Quat,
+    cam_to: Quat,
+    cam_t: f32,
+    last_view_key: (bool, usize),
+    desc_t: f32,
 }
 
 impl SetupView {
@@ -108,10 +156,7 @@ impl SetupView {
         stage: Stage,
         saved: Option<CarSetup>,
     ) -> Result<Self> {
-        let mut car = SetupCar::load(game, id)?;
-        if id.is_none() {
-            car.default_setup = stage.default_206_setup();
-        }
+        let car = SetupCar::load(game, id, stage)?;
         Ok(Self {
             digits: assets.font(service_pack(), "handel")?,
             illustrations: super::menu::PARTS
@@ -121,12 +166,23 @@ impl SetupView {
             arrow: assets.texture(service_pack(), "ar_640d.tga")?,
             checkbox: assets.texture(service_pack(), "box.tga")?,
             tick: assets.texture(service_pack(), "tick.tga")?,
+            cross: assets.texture(service_pack(), "cross.tga")?,
+            danger: [
+                assets.texture(service_pack(), "danyel.tga")?,
+                assets.texture(service_pack(), "danora.tga")?,
+                assets.texture(service_pack(), "danred.tga")?,
+            ],
             entry: saved.unwrap_or(car.default_setup),
             car,
             angle: vec2(22.0, 14.0),
             start: vec2(22.0, 14.0),
             selected: 0,
             transition_at: 0.0,
+            cam_from: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            cam_to: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            cam_t: 1.0,
+            last_view_key: (false, 0),
+            desc_t: 1.0,
         })
     }
 
@@ -138,34 +194,31 @@ impl SetupView {
         self.car.adjustable_power_split
     }
 
+    pub fn setup_used_minutes(&self, setup: CarSetup) -> u32 {
+        let stock = self.default_setup();
+        Adjustment::ALL
+            .into_iter()
+            .filter(|&item| {
+                (item != Adjustment::PowerSplit || self.adjustable_power_split())
+                    && setup.position_from(item, stock) != self.entry.position_from(item, stock)
+            })
+            .map(|item| MINUTES[item.index()])
+            .sum()
+    }
+
+    fn pc_metrics(c: &Canvas) -> (f32, f32, f32, f32) {
+        let layout = SetupLayout::compute(c, false);
+        (layout.left, layout.right_col, layout.col_w, layout.left_w)
+    }
+
     pub fn hit(&self, point: Vec2, rows: usize, sdk: bool) -> Option<Hit> {
-        let layout = Layout::current();
-        if !Canvas::portrait() {
-            if sdk && point.y >= 28.0 && point.y <= 52.0 {
-                if point.x >= 70.0 && point.x < 115.0 {
-                    return Some(Hit::Tab(Action::Drive));
-                }
-                if point.x >= 115.0 && point.x < 150.0 {
-                    return Some(Hit::Tab(Action::Back));
-                }
-            }
-            for index in 0..rows {
-                if Rect::new(450.0, 242.0 + index as f32 * 24.0, 162.0, 24.0).contains(point) {
-                    return Some(Hit::Row(index));
-                }
-            }
-            let slider = Rect::new(28.0, 351.0, 326.0, 14.0);
-            return slider
-                .contains(point)
-                .then_some(Hit::Slider((point.x - slider.x) / slider.w));
-        }
-        if let Some(row) = (0..rows).find(|&row| layout.row(row).contains(point)) {
-            return Some(Hit::Row(row));
-        }
-        let slider = layout.slider();
-        if slider.contains(point) {
-            return Some(Hit::Slider((point.x - slider.x) / slider.w));
-        }
+        let portrait = Canvas::portrait();
+        let c = if portrait {
+            Canvas::responsive()
+        } else {
+            Canvas::service()
+        };
+        let layout = SetupLayout::compute(&c, portrait);
         if sdk {
             for (id, rect) in layout.sdk_tabs() {
                 if rect.contains(point) {
@@ -177,7 +230,13 @@ impl SetupView {
                 }
             }
         }
-        None
+        if let Some(row) = (0..rows).find(|&row| layout.row(row).contains(point)) {
+            return Some(Hit::Row(row));
+        }
+        let slider = layout.slider();
+        slider
+            .contains(point)
+            .then_some(Hit::Slider((point.x - slider.x) / slider.w))
     }
 
     pub fn draw(
@@ -187,15 +246,17 @@ impl SetupView {
         setup: CarSetup,
         draft: Option<CarSetup>,
         sdk: bool,
+        car_state: &crate::drive::PersistentCarState,
+        repairs_selected: &[bool; crate::drive::damage::PART_COUNT],
     ) {
         if !Canvas::portrait() {
-            self.draw_pc(view, frame, setup, draft, sdk, false);
+            self.draw_pc(view, frame, setup, draft, sdk, false, car_state, repairs_selected);
             return;
         }
         clear_background(service::BACKGROUND);
         let c = Canvas::responsive();
-        let layout = Layout::current();
         let portrait = Canvas::portrait();
+        let layout = SetupLayout::compute(&c, portrait);
         let text = &frame.text.service;
         let selected = frame.selection;
         let stock = self.default_setup();
@@ -470,6 +531,7 @@ impl SetupView {
             rotation,
             setup.tires,
             setup.ride_height_mm() as f32 * 0.001,
+            None,
         );
     }
 }
@@ -508,7 +570,7 @@ fn setup_value(setup: CarSetup, item: Adjustment, text: &Strings) -> String {
             100 - setup.front_brake_percent()
         ),
         Adjustment::BrakePower => format!("{} %", setup.brake_power_percent()),
-        Adjustment::Steering => format!("{} %", setup.steering_rate_percent()),
+        Adjustment::Steering => format!("{:.0} ms", 1000.0 * setup.steering_response_seconds()),
     }
 }
 
@@ -517,9 +579,16 @@ fn service_pack() -> &'static str {
 }
 
 impl SetupView {
-    pub fn draw_repairs(&mut self, view: &View, frame: &Frame<'_>, setup: CarSetup) {
+    pub fn draw_repairs(
+        &mut self,
+        view: &View,
+        frame: &Frame<'_>,
+        setup: CarSetup,
+        car_state: &crate::drive::PersistentCarState,
+        repairs_selected: &[bool; crate::drive::damage::PART_COUNT],
+    ) {
         if !Canvas::portrait() {
-            self.draw_pc(view, frame, setup, None, false, true);
+            self.draw_pc(view, frame, setup, None, false, true, car_state, repairs_selected);
         }
     }
 
@@ -531,13 +600,17 @@ impl SetupView {
         draft: Option<CarSetup>,
         sdk: bool,
         repairs: bool,
+        car_state: &crate::drive::PersistentCarState,
+        repairs_selected: &[bool; crate::drive::damage::PART_COUNT],
     ) {
+        let damage = &car_state.damage;
         clear_background(service::BACKGROUND);
         let c = Canvas::service();
+        let (left, right_col, col_w, left_w) = Self::pc_metrics(&c);
         if !sdk {
             service::draw_tabs(view, &c, frame);
         } else {
-            for (id, x) in [(0x47, 28.0), (0x3c, 70.0), (0x88, 115.0)] {
+            for (id, x) in [(0x47, left), (0x3c, left + 42.0), (0x88, left + 87.0)] {
                 c.text(
                     &view.service_regular,
                     &frame.text.service[id],
@@ -558,64 +631,155 @@ impl SetupView {
             }
         });
         let i = item.map_or(frame.selection, |item| item.index());
-        // Orthographic views preserve the side/top silhouettes of the PC service.
-        let rect = Rect::new(if repairs { 28.0 } else { 39.0 }, 85.0, 326.0, 145.0);
-        let rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        let camera = Camera3D {
-            position: if repairs {
-                vec3(0.0, 8.0, 0.001)
+        let selected_part_idx = (i + 1).min(crate::drive::damage::PART_COUNT - 1);
+        let selected_part = crate::drive::damage::PartId::ALL[selected_part_idx];
+        // Smooth 0.30s 3D car rotation matching the 5 exact PC angles (side, top, underneath, front-3/4, front).
+        let target_rot = if repairs {
+            match selected_part {
+                crate::drive::damage::PartId::Gear | crate::drive::damage::PartId::Body => {
+                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+                        * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                }
+                crate::drive::damage::PartId::Exhaust
+                | crate::drive::damage::PartId::Drive
+                | crate::drive::damage::PartId::Axles
+                | crate::drive::damage::PartId::Differ => {
+                    Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+                        * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                }
+                crate::drive::damage::PartId::Steer => {
+                    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 - 0.55)
+                        * Quat::from_rotation_x(0.14)
+                }
+                crate::drive::damage::PartId::Elec => {
+                    Quat::from_rotation_y(0.0) * Quat::from_rotation_x(0.18)
+                }
+                _ => Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            }
+        } else {
+            match i {
+                1 => {
+                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+                        * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                }
+                3 => {
+                    Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+                        * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                }
+                6 => {
+                    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 - 0.55)
+                        * Quat::from_rotation_x(0.14)
+                }
+                _ => Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            }
+        };
+        let view_key = (repairs, i);
+        if self.last_view_key != view_key {
+            if frame.time == 0.0 && frame.age >= 0.35 {
+                self.cam_from = target_rot;
+                self.cam_to = target_rot;
+                self.cam_t = 1.0;
+                self.desc_t = 1.0;
             } else {
-                vec3(0.0, 0.05, 8.0)
-            },
+                let ease = 1.0 - (1.0 - self.cam_t).powi(3);
+                self.cam_from = self.cam_from.slerp(self.cam_to, ease);
+                self.cam_to = target_rot;
+                self.cam_t = 0.0;
+                self.desc_t = 0.0;
+            }
+            self.last_view_key = view_key;
+        }
+        let dt = get_frame_time().min(0.05);
+        self.cam_t = (self.cam_t + dt / 0.30).min(1.0);
+        self.desc_t = (self.desc_t + dt / 0.35).min(1.0);
+        let ease = 1.0 - (1.0 - self.cam_t).powi(3);
+        let rotation = self.cam_from.slerp(self.cam_to, ease);
+        let rect = Rect::new(left, 85.0, left_w, 145.0);
+        let camera = Camera3D {
+            position: vec3(0.0, 0.05, 8.0),
             target: vec3(0.0, 0.05, 0.0),
-            up: if repairs { -Vec3::Z } else { Vec3::Y },
+            up: Vec3::Y,
             projection: Projection::Orthographics,
-            fovy: if repairs { 2.3 } else { 1.95 },
+            fovy: 2.05,
             aspect: Some(rect.w / rect.h),
             viewport: Some(c.viewport(rect)),
             z_near: 0.1,
             z_far: 30.0,
             ..Default::default()
         };
+        let ride_height = running.ride_height_mm() as f32 * 0.001;
+        let preview_damage = (!repairs_selected[crate::drive::damage::PartId::Body.index()])
+            .then_some(car_state);
         self.car.draw(
             &camera,
             rotation,
             running.tires,
-            running.ride_height_mm() as f32 * 0.001,
+            ride_height,
+            preview_damage,
         );
-        if repairs {
-            let anchor = vec2(226.0, 154.0);
-            c.line(anchor, vec2(anchor.x, 254.0), 0.3, WHITE);
-            c.rect(Rect::new(anchor.x - 1.8, anchor.y - 2.4, 3.6, 4.8), WHITE);
-        } else {
-            for (x, y) in [
-                (104.0, 208.0),
-                (135.0, 195.0),
-                (279.0, 195.0),
-                (299.0, 208.0),
-            ] {
-                c.line(vec2(x, y), vec2(x, 245.0), 0.3, WHITE);
-                c.rect(Rect::new(x - 1.8, y - 2.4, 3.6, 4.8), WHITE);
-            }
-            c.line(vec2(104.0, 245.0), vec2(299.0, 245.0), 0.3, WHITE);
-            c.line(vec2(192.0, 245.0), vec2(192.0, 254.0), 0.3, WHITE);
-        }
-        let mut used = 0;
-        if !repairs {
-            for row in frame.rows {
-                if let Some(Action::ChangeSetup(item)) = row.action {
-                    if setup.position_from(item, self.default_setup())
-                        != self.entry.position_from(item, self.default_setup())
-                    {
-                        used += MINUTES[item.index()];
-                    }
+        // True 3D-projected white pointer lines anchored directly to real car geometry.
+        let illus_w = (left_w * 0.616).round();
+        let cost_w = left_w - illus_w;
+        if self.cam_t > 0.85 {
+            let anchors_3d = if repairs {
+                self.car.repair_anchor_points(selected_part)
+            } else {
+                self.car.setup_anchor_points(i)
+            };
+            let proj = camera.matrix();
+            let mut projected: Vec<(f32, f32)> = anchors_3d
+                .into_iter()
+                .map(|(local_p, on_body)| {
+                    let offset = if on_body { Vec3::Y * ride_height } else { Vec3::ZERO };
+                    let world_p = rotation * (local_p + offset);
+                    let ndc = proj.project_point3(world_p);
+                    let sx = rect.x + (ndc.x * 0.5 + 0.5) * rect.w;
+                    let sy = rect.y + (0.5 - ndc.y * 0.5) * rect.h;
+                    (sx, sy)
+                })
+                .collect();
+            projected.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let stem_min = left + 8.0;
+            let stem_max = left + illus_w - 8.0;
+            if projected.len() == 1 {
+                let (ax, ay) = projected[0];
+                if ax >= stem_min && ax <= stem_max {
+                    c.line(vec2(ax, ay), vec2(ax, 254.0), 0.35, WHITE);
+                } else {
+                    let target_x = ax.clamp(stem_min, stem_max);
+                    c.line(vec2(ax, ay), vec2(ax, 244.0), 0.35, WHITE);
+                    c.line(vec2(ax, 244.0), vec2(target_x, 244.0), 0.35, WHITE);
+                    c.line(vec2(target_x, 244.0), vec2(target_x, 254.0), 0.35, WHITE);
+                }
+                c.rect(Rect::new(ax - 1.6, ay - 1.6, 3.2, 3.2), WHITE);
+            } else if projected.len() > 1 {
+                let min_x = projected.first().unwrap().0;
+                let max_x = projected.last().unwrap().0;
+                for &(ax, ay) in &projected {
+                    c.line(vec2(ax, ay), vec2(ax, 244.0), 0.35, WHITE);
+                    c.rect(Rect::new(ax - 1.6, ay - 1.6, 3.2, 3.2), WHITE);
+                }
+                c.line(vec2(min_x, 244.0), vec2(max_x, 244.0), 0.35, WHITE);
+                let mid = (min_x + max_x) * 0.5;
+                if mid >= stem_min && mid <= stem_max {
+                    c.line(vec2(mid, 244.0), vec2(mid, 254.0), 0.35, WHITE);
+                } else {
+                    // Stepped connector into the right edge of the illustration box (matches PC Steering view).
+                    c.line(vec2(mid, 244.0), vec2(mid, 276.0), 0.35, WHITE);
+                    c.line(vec2(mid, 276.0), vec2(left + illus_w, 276.0), 0.35, WHITE);
                 }
             }
         }
+        let repair_used: u32 = crate::drive::damage::PartId::ALL
+            .into_iter()
+            .filter(|&part| repairs_selected[part.index()])
+            .map(|part| damage.repair_minutes(part))
+            .sum();
+        let used = self.setup_used_minutes(setup) + repair_used;
         c.text(
             &view.service_regular,
             &text[0x90],
-            450.0,
+            right_col,
             83.0,
             0.5,
             service::TEXT,
@@ -623,17 +787,17 @@ impl SetupView {
         c.text(
             &view.service_small,
             &text[0x91].replace("%d", "60"),
-            450.0,
+            right_col,
             102.0,
             0.5,
             service::TEXT,
         );
-        let time = format!("{:02}:00", 60 - used);
-        c.text(&self.digits, &time, 450.0, 132.0, 0.5, WHITE);
+        let time = format!("{:02}:00", 60u32.saturating_sub(used));
+        c.text(&self.digits, &time, right_col, 132.0, 0.5, WHITE);
         c.text(
             &view.service_regular,
             "(mins)",
-            450.0 + c.text_width(&self.digits, &time, 0.5),
+            right_col + c.text_width(&self.digits, &time, 0.5),
             135.0,
             0.5,
             WHITE,
@@ -647,7 +811,7 @@ impl SetupView {
             c.text(
                 &view.service_regular,
                 name,
-                450.0,
+                right_col,
                 170.0,
                 0.5,
                 service::TEXT,
@@ -657,7 +821,7 @@ impl SetupView {
                     c.text(
                         &view.service_small,
                         &text[0x5d + n],
-                        450.0,
+                        right_col,
                         187.0 + n as f32 * 14.0,
                         0.5,
                         service::TEXT,
@@ -665,8 +829,11 @@ impl SetupView {
                 }
             }
         }
+        let row_h = if repairs { 23.5 } else { 24.0 };
+        let box_x = right_col + col_w - 20.0;
+        let warn_x = right_col + col_w - 46.0;
         for (index, row) in frame.rows.iter().enumerate() {
-            let y = if repairs { 170.0 } else { 242.0 } + index as f32 * 24.0;
+            let y = if repairs { 170.0 } else { 242.0 } + index as f32 * row_h;
             let active = index == frame.selection;
             let tint = if active {
                 service::selection_tint(frame.time)
@@ -675,37 +842,59 @@ impl SetupView {
             };
             service::row_edges(
                 &c,
-                Rect::new(450.0, y, 162.0, 24.0),
+                Rect::new(right_col, y, col_w, row_h),
                 index,
                 frame.selection,
                 frame.time,
             );
-            c.sprite(&self.arrow, Rect::new(450.0, y + 5.0, 11.0, 14.0), tint);
+            c.sprite(&self.arrow, Rect::new(right_col, y + 6.0, 11.0, 11.0), tint);
             c.text(
                 &view.service_regular,
                 &row.label,
-                470.0,
-                y + 7.0,
-                text_scale(&view.service_regular, &row.label, 130.0, 0.5),
+                right_col + 22.0,
+                y + 6.5,
+                text_scale(&view.service_regular, &row.label, col_w - 72.0, 0.47),
                 tint,
             );
             if !repairs {
-                c.sprite(
-                    &self.checkbox,
-                    Rect::new(596.0, y + 6.0, 10.67, 14.22),
-                    tint,
-                );
+                c.sprite(&self.checkbox, Rect::new(box_x, y + 5.5, 12.0, 12.0), tint);
                 if let Some(Action::ChangeSetup(item)) = row.action {
                     if setup.position_from(item, self.default_setup())
                         != self.entry.position_from(item, self.default_setup())
                     {
-                        c.sprite(&self.tick, Rect::new(596.0, y + 6.0, 10.67, 14.22), tint);
+                        c.sprite(&self.tick, Rect::new(box_x, y + 5.5, 12.0, 12.0), tint);
                     }
+                }
+            } else {
+                let part_idx = (index + 1).min(crate::drive::damage::PART_COUNT - 1);
+                let part = crate::drive::damage::PartId::ALL[part_idx];
+                let level = damage.level(part);
+                let mins = damage.repair_minutes(part);
+                // Hide warning triangle once checked for repair (matches PC `17-service-es3-repairs-checked-cross.png`).
+                if level >= 0.01 && !repairs_selected[part_idx] {
+                    let severity = if level >= 0.70 {
+                        2
+                    } else if level >= 0.35 {
+                        1
+                    } else {
+                        0
+                    };
+                    c.sprite(
+                        &self.danger[severity],
+                        Rect::new(warn_x, y + 5.5, 13.0, 12.0),
+                        WHITE,
+                    );
+                }
+                c.sprite(&self.checkbox, Rect::new(box_x, y + 5.5, 12.0, 12.0), tint);
+                if repairs_selected[part_idx] {
+                    c.sprite(&self.tick, Rect::new(box_x, y + 5.5, 12.0, 12.0), tint);
+                } else if mins > 0 && used + mins > 60 {
+                    c.sprite(&self.cross, Rect::new(box_x, y + 5.5, 12.0, 12.0), tint);
                 }
             }
         }
-        c.rect(Rect::new(28.0, 254.0, 201.0, 93.0), service::ILLUSTRATION);
-        c.rect(Rect::new(229.0, 297.0, 126.0, 50.0), service::PANEL);
+        c.rect(Rect::new(left, 254.0, illus_w, 93.0), service::ILLUSTRATION);
+        c.rect(Rect::new(left + illus_w, 297.0, cost_w, 50.0), service::PANEL);
         let art = if repairs {
             i + 1
         } else {
@@ -713,38 +902,50 @@ impl SetupView {
         };
         c.sprite(
             &self.illustrations[art],
-            Rect::new(45.0, 254.0, 201.0, 110.0),
+            Rect::new(left + 17.0, 254.0, illus_w, 110.0),
             WHITE,
         );
+        let cost_cx = left + illus_w + cost_w * 0.5;
         c.centered(
             &view.service_small,
             &text[if repairs { 0x134 } else { 0x135 }],
-            292.0,
+            cost_cx,
             284.0,
             0.5,
             service::TEXT,
         );
         let cost = if repairs {
-            "16:00".to_owned()
+            format!("{:02}:00", damage.repair_minutes(selected_part))
         } else {
             format!("{:02}:00", MINUTES[i])
         };
-        c.centered(&self.digits, &cost, 292.0, 318.0, 0.5, WHITE);
-        let slider = Rect::new(28.0, 351.0, 326.0, 13.0);
+        c.centered(&self.digits, &cost, cost_cx, 318.0, 0.5, WHITE);
+        let slider = Rect::new(left, 351.0, left_w, 13.0);
         c.rect(slider, TRACK);
         if let Some(item) = item {
             let last = item.last_position();
             let pos = running.position_from(item, self.default_setup());
-            let x = slider.x + slider.w * (pos as f32 + 0.5) / (last as f32 + 1.0);
-            c.rect(Rect::new(x - 9.0, slider.y, 18.0, slider.h), service::TEXT);
             if i == 0 {
+                // Exact PC 7-slot tire selector with 3 vertical family dividers and exact label alignment.
+                let slot_w = slider.w / 7.0;
+                let slot_cx = |n: usize| slider.x + (n as f32 + 0.5) * slot_w;
+                let cursor_w = (slot_w * 0.45).clamp(18.0, 26.0);
+                c.rect(
+                    Rect::new(
+                        slot_cx(pos.clamp(0, 6) as usize) - cursor_w * 0.5,
+                        slider.y,
+                        cursor_w,
+                        slider.h,
+                    ),
+                    service::TEXT,
+                );
                 for n in 0..7 {
                     c.centered(
                         &view.service_small,
                         &text[if n == 6 { 0x40 } else { 0x41 + n % 2 }],
-                        28.0 + n as f32 * 326.0 / 6.0,
-                        365.0,
-                        0.5,
+                        slot_cx(n),
+                        366.0,
+                        0.48,
                         service::TEXT,
                     );
                 }
@@ -752,42 +953,71 @@ impl SetupView {
                     c.centered(
                         &view.service_small,
                         &text[0x3d + n],
-                        62.0 + n as f32 * 103.0,
-                        378.0,
-                        0.5,
+                        slider.x + (n as f32 * 2.0 + 1.0) * slot_w,
+                        379.0,
+                        0.48,
                         service::TEXT,
                     );
                 }
+                for div in [2usize, 4, 6] {
+                    let dx = slider.x + div as f32 * slot_w;
+                    c.hairline(Rect::new(dx, slider.bottom(), 0.7, 26.0), service::TEXT);
+                }
             } else {
-                let (left, right) = ENDS[i - 1];
+                // Exact PC framed slider: outer border, center stock-detent outline box, solid white cursor.
+                let frame_rect = Rect::new(slider.x, slider.y, slider.w, 32.0);
+                let frame_col = color_u8!(222, 228, 232, 255);
+                c.hairline(Rect::new(frame_rect.x, frame_rect.y, frame_rect.w, 0.8), frame_col);
+                c.hairline(
+                    Rect::new(frame_rect.x, frame_rect.bottom(), frame_rect.w, 0.8),
+                    frame_col,
+                );
+                c.hairline(Rect::new(frame_rect.x, frame_rect.y, 0.8, frame_rect.h), frame_col);
+                c.hairline(
+                    Rect::new(frame_rect.right(), frame_rect.y, 0.8, frame_rect.h),
+                    frame_col,
+                );
+                let cursor_w = 24.0;
+                let default_pos = self.default_setup().position_from(item, self.default_setup());
+                let def_x = slider.x
+                    + (default_pos as f32 / last.max(1) as f32) * (slider.w - cursor_w);
+                c.hairline(Rect::new(def_x, slider.y + 1.0, cursor_w, 0.8), service::TEXT);
+                c.hairline(
+                    Rect::new(def_x, slider.bottom() - 1.0, cursor_w, 0.8),
+                    service::TEXT,
+                );
+                c.hairline(
+                    Rect::new(def_x, slider.y + 1.0, 0.8, slider.h - 2.0),
+                    service::TEXT,
+                );
+                c.hairline(
+                    Rect::new(def_x + cursor_w, slider.y + 1.0, 0.8, slider.h - 2.0),
+                    service::TEXT,
+                );
+                let cur_x =
+                    slider.x + (pos as f32 / last.max(1) as f32) * (slider.w - cursor_w);
+                c.rect(Rect::new(cur_x, slider.y + 0.5, cursor_w, slider.h - 1.0), WHITE);
+                let (left_lbl, right_lbl) = ENDS[i - 1];
                 c.text(
                     &view.service_small,
-                    &text[left],
-                    28.0,
-                    370.0,
-                    0.5,
+                    &text[left_lbl],
+                    slider.x + 2.0,
+                    368.0,
+                    0.48,
                     service::TEXT,
                 );
                 c.right(
                     &view.service_small,
-                    &text[right],
-                    354.0,
-                    370.0,
-                    0.5,
-                    service::TEXT,
-                );
-                c.centered(
-                    &view.service_small,
-                    &setup_value(running, item, frame.text),
-                    191.0,
-                    370.0,
-                    0.5,
+                    &text[right_lbl],
+                    slider.right() - 2.0,
+                    368.0,
+                    0.48,
                     service::TEXT,
                 );
             }
         } else {
             const DAMAGE: [[u8; 3]; 21] = [
-                [255, 255, 255],
+                [174, 200, 101],
                 [165, 195, 110],
                 [156, 190, 119],
                 [147, 185, 129],
@@ -811,16 +1041,23 @@ impl SetupView {
             ];
             for (n, rgb) in DAMAGE.iter().enumerate() {
                 c.rect(
-                    Rect::new(28.0 + n as f32 * 326.0 / 21.0, 351.0, 326.0 / 21.0, 13.0),
+                    Rect::new(
+                        slider.x + n as f32 * slider.w / 21.0,
+                        slider.y,
+                        slider.w / 21.0,
+                        slider.h,
+                    ),
                     Color::from_rgba(rgb[0], rgb[1], rgb[2], 255),
                 );
             }
-            c.rect(Rect::new(28.0, 351.0, 18.0, 13.0), WHITE);
-            c.text(&view.service_regular, "0", 28.0, 370.0, 0.5, service::TEXT);
+            let level = damage.level(selected_part).clamp(0.0, 1.0);
+            let cursor_x = slider.x + level * (slider.w - 18.0);
+            c.rect(Rect::new(cursor_x, slider.y, 18.0, slider.h), WHITE);
+            c.text(&view.service_regular, "0", slider.x, 370.0, 0.5, service::TEXT);
             c.right(
                 &view.service_regular,
                 "100",
-                354.0,
+                slider.right(),
                 370.0,
                 0.5,
                 service::TEXT,
@@ -828,23 +1065,54 @@ impl SetupView {
             c.centered(
                 &view.service_small,
                 &text[0xf9],
-                191.0,
+                slider.center().x,
                 372.0,
                 0.5,
                 service::TEXT,
             );
         }
         let description = if repairs { 0x10 + i * 4 } else { 0xad + i * 4 };
-        service::paragraph(
-            view,
-            &c,
-            &text[description..description + 4],
-            28.0,
-            402.0,
-            326.0,
-        );
+        let desc_lines: Vec<String> = text[description..description + 4]
+            .iter()
+            .map(|line| {
+                if self.desc_t >= 0.99 {
+                    line.clone()
+                } else {
+                    let count = ((line.chars().count() as f32) * self.desc_t).ceil() as usize;
+                    line.chars().take(count).collect()
+                }
+            })
+            .collect();
+        service::paragraph(view, &c, &desc_lines, left, 402.0, left_w);
         if sdk {
-            c.text(&view.service_small, "Esc", 28.0, 464.0, 0.5, service::TEXT);
+            c.text(&view.service_small, "Esc", left, 464.0, 0.5, service::TEXT);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_layout_is_parametric_and_consistent_in_landscape_and_portrait() {
+        for portrait in [false, true] {
+            let c = if portrait {
+                Canvas::responsive()
+            } else {
+                Canvas::service()
+            };
+            let layout = SetupLayout::compute(&c, portrait);
+            assert!(layout.preview.w > 0.0 && layout.preview.h > 0.0);
+            assert!(layout.editor.w > 0.0 && layout.editor.h > 0.0);
+            assert!(layout.settings.w > 0.0 && layout.settings.h > 0.0);
+            assert!(layout.editor.contains(layout.slider().center()));
+            assert!(layout.settings.contains(layout.row(0).center()));
+            let tabs: Vec<_> = layout.sdk_tabs().collect();
+            assert_eq!(tabs.len(), 3);
+            for pair in tabs.windows(2) {
+                assert!(pair[0].1.right() <= pair[1].1.x + 0.01);
+            }
         }
     }
 }

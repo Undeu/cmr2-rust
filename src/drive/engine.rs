@@ -6,6 +6,8 @@ pub(super) const REDLINE_RPM: f32 = 7_650.0;
 pub(super) const INVERSE_INERTIA: f32 = 1.0 / 0.24; // Crank, flywheel and clutch cover
 pub(super) const RPM_PER_RADIAN: f32 = 60.0 / std::f32::consts::TAU;
 const LIMITER_HOLD_S: f32 = 0.09;
+const DEFAULT_TURBO_SPOOL_S: f32 = 0.18;
+const DEFAULT_TURBO_DECAY_S: f32 = 0.25;
 
 // Estimated full-load 206 WRC turbo curve, anchored to roughly 300 bhp.
 // The second column is the net torque after engine friction.
@@ -22,13 +24,17 @@ const TORQUE_CURVE: [[f32; 2]; 10] = [
     [7_650.0, 260.0],
 ];
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EngineSpec {
     pub idle_rpm: f32,
     pub redline_rpm: f32,
     pub inertia_kg_m2: f32,
     pub turbo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbo_spool_s: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbo_decay_s: Option<f32>,
     pub torque_nm: [[f32; 2]; 10],
 }
 
@@ -39,8 +45,29 @@ impl Default for EngineSpec {
             redline_rpm: REDLINE_RPM,
             inertia_kg_m2: 1.0 / INVERSE_INERTIA,
             turbo: true,
+            turbo_spool_s: None,
+            turbo_decay_s: None,
             torque_nm: TORQUE_CURVE,
         }
+    }
+}
+
+impl EngineSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        let nonnegative = |v: f32| v.is_finite() && v >= 0.0;
+        if ![self.idle_rpm, self.redline_rpm, self.inertia_kg_m2]
+            .into_iter()
+            .all(positive)
+            || self.redline_rpm <= self.idle_rpm + 400.0
+            || !self.torque_nm.into_iter().flatten().all(nonnegative)
+            || !self.torque_nm.windows(2).all(|pair| pair[0][0] < pair[1][0])
+            || self.turbo_spool_s.is_some_and(|t| !positive(t))
+            || self.turbo_decay_s.is_some_and(|t| !positive(t))
+        {
+            return Err("Régimes, inertie, temps turbo ou courbe moteur invalides".into());
+        }
+        Ok(())
     }
 }
 
@@ -105,9 +132,9 @@ impl Engine {
             0.0
         };
         let time_constant = if boost_target > self.boost {
-            0.18
+            self.spec.turbo_spool_s.unwrap_or(DEFAULT_TURBO_SPOOL_S)
         } else {
-            0.25
+            self.spec.turbo_decay_s.unwrap_or(DEFAULT_TURBO_DECAY_S)
         };
         self.boost += (boost_target - self.boost) * (1.0 - (-STEP / time_constant).exp());
 
@@ -179,5 +206,49 @@ mod tests {
         engine.step(1.0, true, None);
         assert!(!engine.limiter_cut);
         assert_eq!(engine.limiter_cuts, cuts);
+    }
+
+    #[test]
+    fn engine_spec_validation_checks_torque_monotonicity_and_turbo_times() {
+        assert!(EngineSpec::default().validate().is_ok());
+
+        let mut non_monotonic = EngineSpec::default();
+        non_monotonic.torque_nm[4][0] = non_monotonic.torque_nm[3][0];
+        assert!(non_monotonic.validate().is_err());
+
+        let mut reversed = EngineSpec::default();
+        reversed.torque_nm[5][0] = reversed.torque_nm[4][0] - 100.0;
+        assert!(reversed.validate().is_err());
+
+        let mut negative_torque = EngineSpec::default();
+        negative_torque.torque_nm[2][1] = -5.0;
+        assert!(negative_torque.validate().is_err());
+
+        let mut bad_redline = EngineSpec::default();
+        bad_redline.redline_rpm = bad_redline.idle_rpm + 300.0;
+        assert!(bad_redline.validate().is_err());
+
+        let mut bad_spool = EngineSpec::default();
+        bad_spool.turbo_spool_s = Some(0.0);
+        assert!(bad_spool.validate().is_err());
+
+        let mut bad_decay = EngineSpec::default();
+        bad_decay.turbo_decay_s = Some(-0.1);
+        assert!(bad_decay.validate().is_err());
+
+        let mut fast_turbo = EngineSpec::default();
+        fast_turbo.turbo_spool_s = Some(0.05);
+        fast_turbo.turbo_decay_s = Some(0.40);
+        assert!(fast_turbo.validate().is_ok());
+
+        let mut slow_engine = Engine::default();
+        let mut fast_engine = Engine::new(fast_turbo);
+        slow_engine.spin = 4_000.0 / RPM_PER_RADIAN;
+        fast_engine.spin = 4_000.0 / RPM_PER_RADIAN;
+        for _ in 0..10 {
+            slow_engine.step(1.0, false, None);
+            fast_engine.step(1.0, false, None);
+        }
+        assert!(fast_engine.boost > slow_engine.boost);
     }
 }

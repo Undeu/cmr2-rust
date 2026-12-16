@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Mutex};
 
-use macroquad::prelude::Vec3;
+use glam::Vec3;
 
 use super::super::physics::Impacts;
 #[cfg(feature = "acoustics")]
@@ -9,6 +9,7 @@ use super::{Pcm, ramp};
 use crate::{Result, archive, decode};
 
 const TRACKS: usize = 4;
+const VOICES_PER_TRACK: usize = 2;
 const SAMPLES: [[&str; 3]; TRACKS] = [
     ["collis1.wav", "collis3.wav", "collis5.wav"],
     ["swipe1.wav", "swipe2.wav", "swipe4.wav"],
@@ -26,6 +27,7 @@ struct Command {
     pan: f32,
     variant: usize,
     position: Vec3,
+    pending: bool,
 }
 
 impl ImpactCommands {
@@ -41,7 +43,7 @@ impl ImpactCommands {
                 let strength = ramp(hit.strength, minimum, heavy);
                 // Fade up from silence at the threshold and reach the same peak on hard hits.
                 let gain = (strength * (1.5 - 0.5 * strength) * max_gain * 255.0) as u8;
-                if gain == 0 {
+                if gain == 0 || (command.pending && gain < command.gain) {
                     continue;
                 }
                 *command = Command {
@@ -50,6 +52,7 @@ impl ImpactCommands {
                     pan: hit.pan,
                     variant: (strength * 3.0).min(2.0) as usize,
                     position: hit.position,
+                    pending: true,
                 };
             }
         }
@@ -59,6 +62,7 @@ impl ImpactCommands {
         for command in self.0.lock().unwrap().iter_mut() {
             *command = Command {
                 sequence: command.sequence.wrapping_add(1),
+                pending: true,
                 ..Default::default()
             };
         }
@@ -67,7 +71,6 @@ impl ImpactCommands {
 
 #[derive(Default)]
 struct Voice {
-    command: u32,
     variant: usize,
     cursor: f32,
     age: f32,
@@ -78,7 +81,8 @@ struct Voice {
 
 pub(super) struct ImpactMixer {
     samples: Vec<[Pcm; 3]>,
-    voices: [Voice; TRACKS],
+    track_commands: [u32; TRACKS],
+    voices: [[Voice; VOICES_PER_TRACK]; TRACKS],
 }
 
 impl ImpactMixer {
@@ -97,24 +101,62 @@ impl ImpactMixer {
             .collect::<Result<_>>()?;
         Ok(Self {
             samples,
+            track_commands: [0; TRACKS],
             voices: Default::default(),
         })
     }
 
     pub fn receive(&mut self, commands: &ImpactCommands, flight_time: impl Fn(Vec3) -> f32) {
-        let Ok(commands) = commands.0.try_lock() else {
+        let Ok(mut commands) = commands.0.try_lock() else {
             return;
         };
         let snapshot = *commands;
+        for command in commands.iter_mut() {
+            command.pending = false;
+        }
         drop(commands);
-        for ((voice, samples), command) in self.voices.iter_mut().zip(&self.samples).zip(snapshot) {
-            if command.sequence == voice.command {
+        for (((pool, track_seq), samples), command) in self
+            .voices
+            .iter_mut()
+            .zip(&mut self.track_commands)
+            .zip(&self.samples)
+            .zip(snapshot)
+        {
+            if command.sequence == *track_seq {
                 continue;
             }
-            voice.command = command.sequence;
+            *track_seq = command.sequence;
             let gain = f32::from(command.gain) / 255.0;
-            // A single sustained contact can report impulses on several physics ticks.
-            if gain == 0.0 || voice.gain == 0.0 || voice.age >= 0.12 || gain > 1.6 * voice.gain {
+            if gain == 0.0 {
+                for voice in pool.iter_mut() {
+                    voice.gain = 0.0;
+                }
+                continue;
+            }
+            let newest = pool
+                .iter()
+                .filter(|v| v.gain > 0.0)
+                .min_by(|a, b| a.age.total_cmp(&b.age));
+            let free_slot = pool.iter().position(|v| v.gain == 0.0);
+            let chosen = if let Some(slot) = free_slot {
+                let allow = match newest {
+                    None => true,
+                    Some(v) => v.age >= 0.04 || gain > 1.3 * v.gain,
+                };
+                allow.then_some(slot)
+            } else if let Some(v) = newest
+                && (v.age >= 0.12 || gain > 1.6 * v.gain)
+            {
+                // Steal the oldest voice in the category.
+                pool.iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| a.age.total_cmp(&b.age))
+                    .map(|(idx, _)| idx)
+            } else {
+                None
+            };
+            if let Some(slot) = chosen {
+                let voice = &mut pool[slot];
                 voice.variant = command.variant;
                 voice.cursor = -flight_time(command.position) * samples[voice.variant].rate;
                 voice.age = 0.0;
@@ -127,7 +169,7 @@ impl ImpactMixer {
 
     pub fn sample(&mut self, rate: f32) -> [f32; 2] {
         let mut stereo = [0.0; 2];
-        self.sample_voices(rate, false, |_, value, pan| {
+        self.sample_voices(rate, false, |_, _, value, pan| {
             stereo[0] += value * (0.67 - 0.30 * pan);
             stereo[1] += value * (0.67 + 0.30 * pan);
         });
@@ -135,13 +177,18 @@ impl ImpactMixer {
     }
 
     #[cfg(feature = "acoustics")]
-    pub fn routes(&self, route: impl Fn(Vec3) -> ImpactRoute) -> [ImpactRoute; TRACKS] {
-        self.voices.each_ref().map(|voice| {
-            if voice.gain > 0.0 {
-                route(voice.position)
-            } else {
-                ImpactRoute::default()
-            }
+    pub fn routes(
+        &self,
+        route: impl Fn(Vec3) -> ImpactRoute,
+    ) -> [[ImpactRoute; VOICES_PER_TRACK]; TRACKS] {
+        self.voices.each_ref().map(|pool| {
+            pool.each_ref().map(|voice| {
+                if voice.gain > 0.0 {
+                    route(voice.position)
+                } else {
+                    ImpactRoute::default()
+                }
+            })
         })
     }
 
@@ -149,12 +196,12 @@ impl ImpactMixer {
     pub fn mix_spatial(
         &mut self,
         rate: f32,
-        routes: &[ImpactRoute; TRACKS],
+        routes: &[[ImpactRoute; VOICES_PER_TRACK]; TRACKS],
         out: &mut [f32; 8],
     ) -> ImpactReflections {
         let mut reflections = ImpactReflections::default();
-        self.sample_voices(rate, true, |i, value, _| {
-            let route = routes[i];
+        self.sample_voices(rate, true, |track, slot, value, _| {
+            let route = routes[track][slot];
             for (sample, gain) in out.iter_mut().zip(route.direct) {
                 *sample += value * gain;
             }
@@ -166,29 +213,36 @@ impl ImpactMixer {
         reflections
     }
 
-    fn sample_voices(&mut self, rate: f32, spatial: bool, mut mix: impl FnMut(usize, f32, f32)) {
-        for (index, (voice, samples)) in self.voices.iter_mut().zip(&self.samples).enumerate() {
-            if voice.gain == 0.0 {
-                continue;
-            }
-            let pcm = &samples[voice.variant];
-            voice.age += 1.0 / rate;
-            if voice.cursor < 0.0 {
-                voice.cursor = if spatial {
-                    voice.cursor + pcm.rate / rate
-                } else {
-                    0.0
-                };
-                if spatial {
+    fn sample_voices(
+        &mut self,
+        rate: f32,
+        spatial: bool,
+        mut mix: impl FnMut(usize, usize, f32, f32),
+    ) {
+        for (track, (pool, samples)) in self.voices.iter_mut().zip(&self.samples).enumerate() {
+            for (slot, voice) in pool.iter_mut().enumerate() {
+                if voice.gain == 0.0 {
                     continue;
                 }
-            }
-            let attack = (voice.cursor / (0.001 * pcm.rate)).min(1.0);
-            let value = pcm.at(voice.cursor) * voice.gain * attack;
-            mix(index, value, voice.pan);
-            voice.cursor += pcm.rate / rate;
-            if voice.cursor >= pcm.samples.len() as f32 {
-                voice.gain = 0.0;
+                let pcm = &samples[voice.variant];
+                voice.age += 1.0 / rate;
+                if voice.cursor < 0.0 {
+                    voice.cursor = if spatial {
+                        voice.cursor + pcm.rate / rate
+                    } else {
+                        0.0
+                    };
+                    if spatial {
+                        continue;
+                    }
+                }
+                let attack = (voice.cursor / (0.001 * pcm.rate)).min(1.0);
+                let value = pcm.at(voice.cursor) * voice.gain * attack;
+                mix(track, slot, value, voice.pan);
+                voice.cursor += pcm.rate / rate;
+                if voice.cursor >= pcm.samples.len() as f32 {
+                    voice.gain = 0.0;
+                }
             }
         }
     }
@@ -288,5 +342,69 @@ mod tests {
         }
         assert!(peak > 0.025);
         Ok(())
+    }
+
+    #[test]
+    fn send_preserves_peak_gain_until_received() {
+        let commands = ImpactCommands::default();
+        let mut heavy = Impacts::default();
+        heavy.scenery.record(8.5, 0.0, Vec3::ZERO);
+        commands.send(heavy);
+        let peak = commands.0.lock().unwrap()[0].gain;
+        assert_eq!(peak, 216);
+
+        let mut light = Impacts::default();
+        light.scenery.record(1.0, 0.0, Vec3::ZERO);
+        commands.send(light);
+        assert_eq!(commands.0.lock().unwrap()[0].gain, peak);
+
+        // Once consumed by receive(), a subsequent light hit is accepted.
+        let pcm = Pcm {
+            samples: std::sync::Arc::from(vec![0.5; 4_000]),
+            rate: 22_050.0,
+        };
+        let mut mixer = ImpactMixer {
+            samples: (0..TRACKS).map(|_| [pcm.clone(), pcm.clone(), pcm.clone()]).collect(),
+            track_commands: [0; TRACKS],
+            voices: Default::default(),
+        };
+        mixer.receive(&commands, |_| 0.0);
+        commands.send(light);
+        assert!(commands.0.lock().unwrap()[0].gain < peak);
+    }
+
+    #[test]
+    fn pool_plays_two_overlapping_impacts_per_category_and_resets_all_voices() {
+        let pcm = Pcm {
+            samples: std::sync::Arc::from(vec![0.5; 22_050]),
+            rate: 22_050.0,
+        };
+        let mut mixer = ImpactMixer {
+            samples: (0..TRACKS).map(|_| [pcm.clone(), pcm.clone(), pcm.clone()]).collect(),
+            track_commands: [0; TRACKS],
+            voices: Default::default(),
+        };
+        let commands = ImpactCommands::default();
+        let mut first = Impacts::default();
+        first.scenery.record(6.0, -0.5, Vec3::ZERO);
+        commands.send(first);
+        mixer.receive(&commands, |_| 0.0);
+        // Advance 50 ms so the first voice is still ringing and past the 40 ms debounce.
+        for _ in 0..2_400 {
+            let _ = mixer.sample(48_000.0);
+        }
+        let mut second = Impacts::default();
+        second.scenery.record(6.0, 0.5, Vec3::ZERO);
+        commands.send(second);
+        mixer.receive(&commands, |_| 0.0);
+
+        assert!(mixer.voices[0][0].gain > 0.0 && mixer.voices[0][1].gain > 0.0);
+        let stereo = mixer.sample(48_000.0);
+        assert!(stereo[0].abs() > 0.0 && stereo[1].abs() > 0.0);
+
+        commands.reset();
+        mixer.receive(&commands, |_| 0.0);
+        assert!(mixer.voices.iter().flatten().all(|v| v.gain == 0.0));
+        assert_eq!(mixer.sample(48_000.0), [0.0; 2]);
     }
 }

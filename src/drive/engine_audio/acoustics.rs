@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -8,82 +8,151 @@ use std::{
 };
 
 use audionimbus as steam;
-use macroquad::prelude::{Vec2, Vec3, vec2, vec3};
+use glam::{Vec2, Vec3, vec2, vec3};
 
-use super::super::{obstacles::Obstacles, terrain::Terrain};
+use super::super::{
+    obstacles::{AcousticMaterial, Obstacles},
+    terrain::{self, Terrain},
+};
 use crate::Result;
 
 pub(in crate::drive) const SOURCES: usize = 6;
 const DIFFUSE_SOURCES: usize = 2; // Engine and exhaust, ahead of the four tires.
-const REFLECTION_RAYS: u32 = 768;
+const REFLECTION_RAYS: u32 = 2048;
+const DIFFUSE_SAMPLES: u32 = 128;
 const REFLECTION_BOUNCES: u32 = 12;
 const REFLECTION_GAIN: f32 = 3.591_472; // +6 dB over the previous 1.8 gain.
+const AMBISONICS_ORDER: u32 = 2;
 const BLOCK: usize = 256;
 const SPEED_OF_SOUND: f32 = 343.0;
 const REFERENCE_DISTANCE: f32 = 25.0;
 const MAX_DELAY: f32 = 4.0;
-const IR_DURATION: f32 = 1.1;
-const IR_CHANNELS: usize = 4;
+const IR_DURATION: f32 = 1.6;
+const IR_CHANNELS: usize = ((AMBISONICS_ORDER + 1) * (AMBISONICS_ORDER + 1)) as usize;
 const OUTDOOR_DECAY: f32 = 3.2; // Low-frequency RT60, in seconds.
 const TICK: Duration = Duration::from_millis(33);
 
-pub(in crate::drive) struct Geometry {
-    vertices: Vec<steam::Point>,
-    triangles: Vec<steam::Triangle>,
-    materials: Vec<usize>,
+fn steam_decimation(rate: f32) -> (usize, u32) {
+    let hz = rate.round().max(1.0) as u32;
+    let factor = ((hz + 48_000 - 1) / 48_000).max(1) as usize;
+    (factor, (hz / factor as u32).max(24_000))
 }
 
-const MATERIALS: [steam::Material; 4] = [
+pub(in crate::drive) fn binaural_enabled(setting: bool) -> bool {
+    match std::env::var("CMR2_BINAURAL").ok().as_deref() {
+        Some("1" | "true" | "TRUE" | "on" | "ON") => true,
+        Some("0" | "false" | "FALSE" | "off" | "OFF") => false,
+        _ => setting,
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::drive) struct Geometry {
+    vertices: Arc<[steam::Point]>,
+    triangles: Arc<[steam::Triangle]>,
+    materials: Arc<[usize]>,
+}
+
+const MATERIALS: [steam::Material; 10] = [
+    // 0: Gravel
     steam::Material {
         scattering: 0.45,
         ..steam::Material::GRAVEL
     },
+    // 1: Grass / mud / soft earth
     steam::Material {
         absorption: [0.45, 0.70, 0.86],
         scattering: 0.65,
         transmission: [0.10, 0.04, 0.02],
     },
+    // 2: Asphalt
     steam::Material {
-        scattering: 0.45,
-        ..steam::Material::GENERIC
+        absorption: [0.05, 0.08, 0.12],
+        scattering: 0.15,
+        transmission: [0.015, 0.002, 0.001],
     },
+    // 3: Snow
+    steam::Material {
+        absorption: [0.45, 0.75, 0.90],
+        scattering: 0.70,
+        transmission: [0.08, 0.03, 0.01],
+    },
+    // 4: Ice / water
+    steam::Material {
+        absorption: [0.02, 0.03, 0.04],
+        scattering: 0.05,
+        transmission: [0.02, 0.01, 0.005],
+    },
+    // 5: Rock / cliff
+    steam::Material {
+        absorption: [0.04, 0.06, 0.09],
+        scattering: 0.35,
+        transmission: [0.01, 0.005, 0.002],
+    },
+    // 6: Wall / masonry / concrete obstacles
     steam::Material {
         scattering: 0.15,
         ..steam::Material::BRICK
+    },
+    // 7: Wood / tree trunks
+    steam::Material {
+        absorption: [0.12, 0.15, 0.18],
+        scattering: 0.40,
+        transmission: [0.08, 0.04, 0.02],
+    },
+    // 8: Foliage / hedges
+    steam::Material {
+        absorption: [0.25, 0.55, 0.75],
+        scattering: 0.80,
+        transmission: [0.65, 0.45, 0.25],
+    },
+    // 9: Generic fallback
+    steam::Material {
+        scattering: 0.45,
+        ..steam::Material::GENERIC
     },
 ];
 
 impl Geometry {
     pub fn new(terrain: &Terrain, obstacles: &Obstacles) -> Self {
         let (vertices, faces) = terrain.acoustic_mesh();
-        let mut geometry = Self {
-            vertices: vertices.iter().copied().map(point).collect(),
-            triangles: Vec::new(),
-            materials: Vec::new(),
-        };
+        let mut geom_vertices: Vec<steam::Point> = vertices.iter().copied().map(point).collect();
+        let mut geom_triangles = Vec::new();
+        let mut geom_materials = Vec::new();
         for (indices, surface) in faces {
             let [a, b, c] = indices.map(|i| vertices[i]);
             if (b - a).cross(c - a).length_squared() > 1e-8 {
-                let material = match surface {
-                    13 | 19 => 0,
-                    21 | 22 | 32 => 1,
-                    _ => 2,
+                let material = match terrain::SurfaceKind::from_id(surface).acoustic_surface() {
+                    terrain::AcousticSurface::Gravel => 0,
+                    terrain::AcousticSurface::SoftEarth => 1,
+                    terrain::AcousticSurface::Asphalt => 2,
+                    terrain::AcousticSurface::Snow => 3,
+                    terrain::AcousticSurface::IceWater => 4,
+                    terrain::AcousticSurface::Rock => 5,
+                    terrain::AcousticSurface::Generic => 9,
                 };
-                geometry.triangles.push(steam::Triangle {
+                geom_triangles.push(steam::Triangle {
                     indices: indices.map(|i| i as i32),
                 });
-                geometry.materials.push(material);
+                geom_materials.push(material);
             }
         }
-        for face in obstacles.fixed_faces() {
-            let index = geometry.vertices.len() as i32;
-            geometry.vertices.extend(face.map(point));
-            geometry
-                .triangles
-                .push(steam::Triangle::new(index, index + 1, index + 2));
-            geometry.materials.push(3);
+        for (face, kind) in obstacles.acoustic_faces() {
+            let index = geom_vertices.len() as i32;
+            geom_vertices.extend(face.map(point));
+            geom_triangles.push(steam::Triangle::new(index, index + 1, index + 2));
+            let material = match kind {
+                AcousticMaterial::Wall => 6,
+                AcousticMaterial::Wood => 7,
+                AcousticMaterial::Foliage => 8,
+            };
+            geom_materials.push(material);
         }
-        geometry
+        Self {
+            vertices: Arc::from(geom_vertices),
+            triangles: Arc::from(geom_triangles),
+            materials: Arc::from(geom_materials),
+        }
     }
 }
 
@@ -93,6 +162,7 @@ pub(in crate::drive) struct Pose {
     pub ahead: Vec3,
     pub up: Vec3,
     pub sources: [Vec3; SOURCES],
+    pub exhaust_occlusion: f32,
     pub cut: u32,
     pub enabled: bool,
 }
@@ -148,6 +218,10 @@ fn try_sources<T>(create: impl FnMut(usize) -> Result<T>) -> Result<[T; SOURCES]
     Ok(items.try_into().ok().unwrap())
 }
 
+fn simulation_threads() -> u32 {
+    thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 6)) as u32
+}
+
 impl Simulation {
     fn new(
         context: &steam::Context,
@@ -172,11 +246,11 @@ impl Simulation {
                 .with_direct(steam::DirectSimulationSettings::default())
                 .with_reflections(steam::ConvolutionSettings {
                     max_num_rays: REFLECTION_RAYS,
-                    num_diffuse_samples: 64,
+                    num_diffuse_samples: DIFFUSE_SAMPLES,
                     max_duration: IR_DURATION,
                     max_num_sources: SOURCES as u32,
-                    num_threads: 1,
-                    max_order: 1,
+                    num_threads: simulation_threads(),
+                    max_order: AMBISONICS_ORDER,
                 }),
         )?;
         simulator.set_scene(&scene);
@@ -199,7 +273,7 @@ impl Simulation {
                 num_rays: REFLECTION_RAYS,
                 num_bounces: REFLECTION_BOUNCES,
                 duration: IR_DURATION,
-                order: 1,
+                order: AMBISONICS_ORDER,
                 irradiance_min_distance: 1.0,
             });
         self.simulator.set_shared_inputs(&shared)?;
@@ -232,6 +306,9 @@ impl Simulation {
         for (index, gains) in bands.iter_mut().enumerate() {
             let output = self.sources[index].get_direct_outputs()?;
             *gains = direct_gains(output, pose.listener.distance(pose.sources[index]));
+            if index == 1 && pose.exhaust_occlusion > 0.0 {
+                *gains = apply_exhaust_occlusion(*gains, pose.exhaust_occlusion);
+            }
         }
         let reflections = if reflect {
             self.simulator.run_reflections()?;
@@ -277,6 +354,15 @@ fn direct_gains(output: steam::DirectEffectParams, distance: f32) -> [f32; 3] {
     })
 }
 
+fn apply_exhaust_occlusion(gains: [f32; 3], occlusion: f32) -> [f32; 3] {
+    let occ = occlusion.clamp(0.0, 1.0);
+    [
+        gains[0] * (1.0 - occ * 0.35),
+        gains[1] * (1.0 - occ * 0.72),
+        gains[2] * (1.0 - occ * 0.90),
+    ]
+}
+
 struct Worker {
     stop: Arc<AtomicBool>,
     task: Option<JoinHandle<()>>,
@@ -296,7 +382,7 @@ impl Worker {
                     let pose = *exchange.pose.lock().unwrap();
                     if let Some(pose) = pose.filter(|pose| pose.enabled) {
                         let reflect = last_reflection.is_none_or(|(cut, time): (u32, Instant)| {
-                            cut != pose.cut || start.duration_since(time) >= 4 * TICK
+                            cut != pose.cut || start.duration_since(time) >= 2 * TICK
                         });
                         match simulation.step(pose, reflect) {
                             Ok((bands, reflections)) => {
@@ -448,6 +534,7 @@ impl EarlyReflections {
     }
 
     fn sample(&mut self, arrived: f32) -> [f32; 2] {
+        let arrived = if arrived.is_finite() { arrived } else { 0.0 };
         self.filtered += (arrived - self.filtered) * self.filter;
         self.history[self.cursor] = self.filtered;
         let len = self.history.len();
@@ -497,9 +584,15 @@ impl LateReflections {
     }
 
     fn sample(&mut self, [left, right]: [f32; 2]) -> [f32; 2] {
+        let left = if left.is_finite() { left } else { 0.0 };
+        let right = if right.is_finite() { right } else { 0.0 };
         let [a, b, c, d] = self.lines.each_mut().map(|line| {
             let returned = line.history[line.cursor];
+            let returned = if returned.is_finite() { returned } else { 0.0 };
             line.filtered += (returned - line.filtered) * self.damping;
+            if !line.filtered.is_finite() {
+                line.filtered = 0.0;
+            }
             line.filtered
         });
         // The orthogonal feedback matrix redistributes energy between paths.
@@ -507,78 +600,197 @@ impl LateReflections {
         let feedback = [a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d];
         let drive = [left, right, left, -right];
         for ((line, reflected), input) in self.lines.iter_mut().zip(feedback).zip(drive) {
-            line.history[line.cursor] = input + 0.5 * reflected * line.feedback;
+            let next = input + 0.5 * reflected * line.feedback;
+            line.history[line.cursor] = if next.is_finite() {
+                next
+            } else {
+                line.filtered = 0.0;
+                0.0
+            };
             line.cursor += 1;
             if line.cursor == line.history.len() {
                 line.cursor = 0;
             }
         }
-        [0.5 * (a + c), 0.5 * (b - d)]
+        let out_l = 0.5 * (a + c);
+        let out_r = 0.5 * (b - d);
+        [
+            if out_l.is_finite() { out_l } else { 0.0 },
+            if out_r.is_finite() { out_r } else { 0.0 },
+        ]
     }
 }
 
-struct Wet {
-    reflection: steam::ReflectionEffect<steam::Convolution>,
+struct DirectBinaural {
+    effect: steam::BinauralEffect,
+    hrtf: steam::Hrtf,
+    direction: steam::Direction,
+    input: Vec<f32>,
+    output: Vec<f32>,
+    phase_offset: usize,
+    cursor: usize,
+}
+
+impl DirectBinaural {
+    fn new(
+        context: &steam::Context,
+        settings: &steam::AudioSettings,
+        hrtf: &steam::Hrtf,
+        phase_offset: usize,
+    ) -> Result<Self> {
+        let phase_offset = phase_offset % BLOCK;
+        Ok(Self {
+            effect: steam::BinauralEffect::try_new(
+                context,
+                settings,
+                &steam::BinauralEffectSettings { hrtf: hrtf.clone() },
+            )?,
+            hrtf: hrtf.clone(),
+            direction: point(Vec3::NEG_Z),
+            input: vec![0.0; BLOCK],
+            output: vec![0.0; 2 * BLOCK],
+            phase_offset,
+            cursor: phase_offset,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.effect.reset();
+        self.input.fill(0.0);
+        self.output.fill(0.0);
+        self.cursor = self.phase_offset;
+    }
+
+    fn sample(&mut self, sample: f32, out: &mut [f32; 8]) {
+        out[0] += self.output[self.cursor];
+        out[1] += self.output[BLOCK + self.cursor];
+        self.input[self.cursor] = sample;
+        self.cursor += 1;
+        if self.cursor == BLOCK {
+            self.cursor = 0;
+            if self.render_block().is_err() {
+                self.output.fill(0.0);
+            }
+        }
+    }
+
+    fn render_block(&mut self) -> Result<()> {
+        let input = steam::AudioBufferRef::try_new(&self.input, 1)?;
+        self.effect.apply(
+            &steam::BinauralEffectParams {
+                direction: self.direction,
+                interpolation: steam::HrtfInterpolation::Bilinear,
+                spatial_blend: 1.0,
+                hrtf: self.hrtf.clone(),
+                peak_delays: None,
+            },
+            &input,
+            &mut steam::AudioBufferMut::try_new(&mut self.output, 2)?,
+        )?;
+        Ok(())
+    }
+}
+
+enum WetDecoder {
+    Panning(steam::AmbisonicsPanningEffect),
+    Binaural {
+        effect: steam::AmbisonicsBinauralEffect,
+        hrtf: steam::Hrtf,
+    },
+}
+
+struct WetBus {
+    reflections: [steam::ReflectionEffect<steam::Convolution>; SOURCES],
+    mixer: steam::ReflectionMixer<steam::Convolution>,
     rotation: steam::AmbisonicsRotationEffect,
-    panning: steam::AmbisonicsPanningEffect,
-    params: Option<Reflections>,
-    input: [f32; BLOCK],
-    field: [f32; IR_CHANNELS * BLOCK],
-    rotated: [f32; IR_CHANNELS * BLOCK],
-    speakers: [f32; 8 * BLOCK],
+    decoder: WetDecoder,
+    params: [Option<Reflections>; SOURCES],
+    inputs: [Vec<f32>; SOURCES],
+    scratch: Vec<f32>,
+    field: Vec<f32>,
+    rotated: Vec<f32>,
+    speakers: Vec<f32>,
     channel_map: [Option<usize>; 8],
     count: usize,
     cursor: usize,
 }
 
-impl Wet {
+impl WetBus {
     fn new(
         context: &steam::Context,
         settings: &steam::AudioSettings,
         layout: &Layout,
+        hrtf: Option<&steam::Hrtf>,
     ) -> Result<Self> {
-        let mut channel_map = [None; 8];
-        let mut speaker_directions = Vec::new();
-        for (slot, direction) in channel_map.iter_mut().zip(layout.directions) {
-            if let Some(direction) = direction {
-                *slot = Some(speaker_directions.len());
-                speaker_directions.push(point(vec3(direction.x, 0.0, -direction.y)));
-            }
-        }
-        let count = speaker_directions.len();
-        let speaker_layout = match count {
-            1 => steam::SpeakerLayout::Mono,
-            2 if layout.stereo => steam::SpeakerLayout::Stereo,
-            _ => steam::SpeakerLayout::Custom { speaker_directions },
-        };
-        Ok(Self {
-            reflection: steam::ReflectionEffect::try_new(
+        let (channel_map, count, decoder) = if let Some(hrtf) = hrtf {
+            let mut channel_map = [None; 8];
+            channel_map[0] = Some(0);
+            channel_map[1] = Some(1);
+            let effect = steam::AmbisonicsBinauralEffect::try_new(
                 context,
                 settings,
-                &steam::ReflectionEffectSettings {
-                    impulse_response_size: (settings.sampling_rate as f32 * IR_DURATION).ceil()
-                        as u32,
-                    num_channels: IR_CHANNELS as u32,
+                &steam::AmbisonicsBinauralEffectSettings {
+                    hrtf: hrtf.clone(),
+                    max_order: AMBISONICS_ORDER,
                 },
-            )?,
-            rotation: steam::AmbisonicsRotationEffect::try_new(
-                context,
-                settings,
-                &steam::AmbisonicsRotationEffectSettings { max_order: 1 },
-            )?,
-            panning: steam::AmbisonicsPanningEffect::try_new(
+            )?;
+            (
+                channel_map,
+                2,
+                WetDecoder::Binaural {
+                    effect,
+                    hrtf: hrtf.clone(),
+                },
+            )
+        } else {
+            let mut channel_map = [None; 8];
+            let mut speaker_directions = Vec::new();
+            for (slot, direction) in channel_map.iter_mut().zip(layout.directions) {
+                if let Some(direction) = direction {
+                    *slot = Some(speaker_directions.len());
+                    speaker_directions.push(point(vec3(direction.x, 0.0, -direction.y)));
+                }
+            }
+            let count = speaker_directions.len();
+            let speaker_layout = match count {
+                1 => steam::SpeakerLayout::Mono,
+                2 if layout.stereo => steam::SpeakerLayout::Stereo,
+                _ => steam::SpeakerLayout::Custom { speaker_directions },
+            };
+            let panning = steam::AmbisonicsPanningEffect::try_new(
                 context,
                 settings,
                 &steam::AmbisonicsPanningEffectSettings {
                     speaker_layout,
-                    max_order: 1,
+                    max_order: AMBISONICS_ORDER,
+                },
+            )?;
+            (channel_map, count, WetDecoder::Panning(panning))
+        };
+        let reflection_settings = steam::ReflectionEffectSettings {
+            impulse_response_size: (settings.sampling_rate as f32 * IR_DURATION).ceil() as u32,
+            num_channels: IR_CHANNELS as u32,
+        };
+        let reflections =
+            try_sources(|_| Ok(steam::ReflectionEffect::try_new(context, settings, &reflection_settings)?))?;
+        let mixer = steam::ReflectionMixer::try_new(context, settings, &reflection_settings)?;
+        Ok(Self {
+            reflections,
+            mixer,
+            rotation: steam::AmbisonicsRotationEffect::try_new(
+                context,
+                settings,
+                &steam::AmbisonicsRotationEffectSettings {
+                    max_order: AMBISONICS_ORDER,
                 },
             )?,
-            params: None,
-            input: [0.0; BLOCK],
-            field: [0.0; IR_CHANNELS * BLOCK],
-            rotated: [0.0; IR_CHANNELS * BLOCK],
-            speakers: [0.0; 8 * BLOCK],
+            decoder,
+            params: std::array::from_fn(|_| None),
+            inputs: std::array::from_fn(|_| vec![0.0; BLOCK]),
+            scratch: vec![0.0; IR_CHANNELS * BLOCK],
+            field: vec![0.0; IR_CHANNELS * BLOCK],
+            rotated: vec![0.0; IR_CHANNELS * BLOCK],
+            speakers: vec![0.0; 8 * BLOCK],
             channel_map,
             count,
             cursor: 0,
@@ -586,22 +798,43 @@ impl Wet {
     }
 
     fn reset(&mut self) {
-        self.params = None;
-        self.reflection.reset();
+        self.params = std::array::from_fn(|_| None);
+        for reflection in &mut self.reflections {
+            reflection.reset();
+        }
+        self.mixer.reset();
         self.rotation.reset();
-        self.panning.reset();
-        self.input.fill(0.0);
+        match &mut self.decoder {
+            WetDecoder::Panning(panning) => panning.reset(),
+            WetDecoder::Binaural { effect, .. } => effect.reset(),
+        }
+        for input in &mut self.inputs {
+            input.fill(0.0);
+        }
         self.speakers.fill(0.0);
         self.cursor = 0;
     }
 
-    fn sample(&mut self, input: f32, listener: steam::CoordinateSystem, output: &mut [f32; 8]) {
+    fn set_params(&mut self, paths: ReflectionPaths) {
+        for (slot, params) in self.params.iter_mut().zip(paths) {
+            *slot = Some(params);
+        }
+    }
+
+    fn sample(
+        &mut self,
+        inputs: [f32; SOURCES],
+        listener: steam::CoordinateSystem,
+        output: &mut [f32; 8],
+    ) {
         for (value, channel) in output.iter_mut().zip(self.channel_map) {
             if let Some(channel) = channel {
                 *value += REFLECTION_GAIN * self.speakers[channel * BLOCK + self.cursor];
             }
         }
-        self.input[self.cursor] = input;
+        for (buffer, value) in self.inputs.iter_mut().zip(inputs) {
+            buffer[self.cursor] = value;
+        }
         self.cursor += 1;
         if self.cursor == BLOCK {
             self.cursor = 0;
@@ -612,34 +845,288 @@ impl Wet {
     }
 
     fn render_block(&mut self, orientation: steam::CoordinateSystem) -> Result<()> {
-        let Some(params) = &self.params else {
+        let mut active_params = None;
+        for i in 0..SOURCES {
+            if let Some(params) = &self.params[i] {
+                let input = steam::AudioBufferRef::try_new(&self.inputs[i], 1)?;
+                let mut scratch =
+                    steam::AudioBufferMut::try_new(&mut self.scratch, IR_CHANNELS)?;
+                self.reflections[i].apply_into_mixer(params, &input, &mut scratch, &self.mixer)?;
+                active_params.get_or_insert(params);
+            }
+        }
+        let Some(params) = active_params else {
+            self.speakers.fill(0.0);
             return Ok(());
         };
-        let input = steam::AudioBufferRef::try_new(&self.input, 1)?;
-        self.reflection.apply(
+        self.mixer.apply(
             params,
-            &input,
             &mut steam::AudioBufferMut::try_new(&mut self.field, IR_CHANNELS)?,
         )?;
         let field = steam::AudioBufferRef::try_new(&self.field, IR_CHANNELS)?;
         self.rotation.apply(
             &steam::AmbisonicsRotationEffectParams {
                 orientation,
-                order: 1,
+                order: AMBISONICS_ORDER,
             },
             &field,
             &mut steam::AudioBufferMut::try_new(&mut self.rotated, IR_CHANNELS)?,
         )?;
         let rotated = steam::AudioBufferRef::try_new(&self.rotated, IR_CHANNELS)?;
-        self.panning.apply(
-            &steam::AmbisonicsPanningEffectParams { order: 1 },
-            &rotated,
-            &mut steam::AudioBufferMut::try_new(
-                &mut self.speakers[..self.count * BLOCK],
-                self.count,
-            )?,
+        let mut speakers = steam::AudioBufferMut::try_new(
+            &mut self.speakers[..self.count * BLOCK],
+            self.count,
         )?;
+        match &mut self.decoder {
+            WetDecoder::Panning(panning) => {
+                panning.apply(
+                    &steam::AmbisonicsPanningEffectParams {
+                        order: AMBISONICS_ORDER,
+                    },
+                    &rotated,
+                    &mut speakers,
+                )?;
+            }
+            WetDecoder::Binaural { effect, hrtf } => {
+                effect.apply(
+                    &steam::AmbisonicsBinauralEffectParams {
+                        hrtf: hrtf.clone(),
+                        order: AMBISONICS_ORDER,
+                    },
+                    &rotated,
+                    &mut speakers,
+                )?;
+            }
+        }
         Ok(())
+    }
+}
+
+fn async_convolution_enabled(speaker_count: usize) -> bool {
+    if speaker_count > 8 {
+        return true;
+    }
+    matches!(
+        std::env::var("CMR2_ASYNC_CONVOLUTION").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "on" | "ON")
+    )
+}
+
+struct AsyncWetJob {
+    inputs: [[f32; BLOCK]; SOURCES],
+    listener: steam::CoordinateSystem,
+    epoch: u64,
+}
+
+struct AsyncWetState {
+    pending_job: Option<AsyncWetJob>,
+    pending_params: Option<(u64, ReflectionPaths)>,
+    reset_epoch: u64,
+    completed: Option<(u64, Vec<f32>)>,
+    stop: bool,
+}
+
+struct AsyncWetBus {
+    channel_map: [Option<usize>; 8],
+    count: usize,
+    inputs: [[f32; BLOCK]; SOURCES],
+    output: Vec<f32>,
+    cursor: usize,
+    epoch: u64,
+    shared: Arc<(Mutex<AsyncWetState>, Condvar)>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl AsyncWetBus {
+    fn start(mut wet: WetBus) -> Result<Self> {
+        let channel_map = wet.channel_map;
+        let count = wet.count;
+        let shared = Arc::new((
+            Mutex::new(AsyncWetState {
+                pending_job: None,
+                pending_params: None,
+                reset_epoch: 0,
+                completed: None,
+                stop: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_shared = shared.clone();
+        let task = thread::Builder::new()
+            .name("cmr2-wet-dsp".into())
+            .spawn(move || {
+                let (lock, cvar) = &*worker_shared;
+                let mut applied_reset = 0_u64;
+                loop {
+                    let (job, params, reset_to) = {
+                        let mut state = lock.lock().unwrap();
+                        while !state.stop
+                            && state.pending_job.is_none()
+                            && state.reset_epoch == applied_reset
+                        {
+                            state = cvar.wait(state).unwrap();
+                        }
+                        if state.stop {
+                            break;
+                        }
+                        let reset_to = if state.reset_epoch != applied_reset {
+                            Some(state.reset_epoch)
+                        } else {
+                            None
+                        };
+                        let params = state.pending_params.take();
+                        let job = state.pending_job.take();
+                        (job, params, reset_to)
+                    };
+                    if let Some(epoch) = reset_to {
+                        wet.reset();
+                        applied_reset = epoch;
+                    }
+                    if let Some((epoch, paths)) = params
+                        && epoch == applied_reset
+                    {
+                        wet.set_params(paths);
+                    }
+                    if let Some(job) = job
+                        && job.epoch == applied_reset
+                    {
+                        for (dst, src) in wet.inputs.iter_mut().zip(job.inputs) {
+                            dst.copy_from_slice(&src);
+                        }
+                        if wet.render_block(job.listener).is_err() {
+                            wet.speakers.fill(0.0);
+                        }
+                        let mut state = lock.lock().unwrap();
+                        if state.reset_epoch == job.epoch {
+                            state.completed = Some((job.epoch, wet.speakers.clone()));
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            channel_map,
+            count,
+            inputs: [[0.0; BLOCK]; SOURCES],
+            output: vec![0.0; 8 * BLOCK],
+            cursor: 0,
+            epoch: 0,
+            shared,
+            task: Some(task),
+        })
+    }
+
+    fn reset(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        for input in &mut self.inputs {
+            input.fill(0.0);
+        }
+        self.output.fill(0.0);
+        self.cursor = 0;
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.reset_epoch = self.epoch;
+            state.pending_job = None;
+            state.pending_params = None;
+            state.completed = None;
+            cvar.notify_one();
+        }
+    }
+
+    fn set_params(&mut self, paths: ReflectionPaths) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut state) = lock.try_lock() {
+            state.pending_params = Some((self.epoch, paths));
+            cvar.notify_one();
+        }
+    }
+
+    fn sample(
+        &mut self,
+        inputs: [f32; SOURCES],
+        listener: steam::CoordinateSystem,
+        output: &mut [f32; 8],
+    ) {
+        for (value, channel) in output.iter_mut().zip(self.channel_map) {
+            if let Some(channel) = channel {
+                *value += REFLECTION_GAIN * self.output[channel * BLOCK + self.cursor];
+            }
+        }
+        for (buffer, value) in self.inputs.iter_mut().zip(inputs) {
+            buffer[self.cursor] = value;
+        }
+        self.cursor += 1;
+        if self.cursor == BLOCK {
+            self.cursor = 0;
+            let (lock, cvar) = &*self.shared;
+            if let Ok(mut state) = lock.try_lock() {
+                if let Some((epoch, block)) = state.completed.take() {
+                    if epoch == self.epoch {
+                        self.output.copy_from_slice(&block);
+                    } else {
+                        self.output.fill(0.0);
+                    }
+                }
+                state.pending_job = Some(AsyncWetJob {
+                    inputs: self.inputs,
+                    listener,
+                    epoch: self.epoch,
+                });
+                cvar.notify_one();
+            }
+        }
+    }
+}
+
+impl Drop for AsyncWetBus {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.stop = true;
+            cvar.notify_one();
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.join();
+        }
+    }
+}
+
+enum WetProcessor {
+    Sync(Box<WetBus>),
+    Async(AsyncWetBus),
+}
+
+impl WetProcessor {
+    fn count(&self) -> usize {
+        match self {
+            Self::Sync(wet) => wet.count,
+            Self::Async(wet) => wet.count,
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Sync(wet) => wet.reset(),
+            Self::Async(wet) => wet.reset(),
+        }
+    }
+
+    fn set_params(&mut self, paths: ReflectionPaths) {
+        match self {
+            Self::Sync(wet) => wet.set_params(paths),
+            Self::Async(wet) => wet.set_params(paths),
+        }
+    }
+
+    fn sample(
+        &mut self,
+        inputs: [f32; SOURCES],
+        listener: steam::CoordinateSystem,
+        output: &mut [f32; 8],
+    ) {
+        match self {
+            Self::Sync(wet) => wet.sample(inputs, listener, output),
+            Self::Async(wet) => wet.sample(inputs, listener, output),
+        }
     }
 }
 
@@ -717,7 +1204,14 @@ impl Layout {
 
 pub(super) struct Renderer {
     voices: [Voice; SOURCES],
-    wet: [Wet; SOURCES],
+    direct_binaural: Option<[DirectBinaural; SOURCES]>,
+    wet: WetProcessor,
+    decimation: usize,
+    sub_step: usize,
+    direct_acc: [f32; SOURCES],
+    wet_acc: [f32; SOURCES],
+    prev_steam_out: [f32; 8],
+    curr_steam_out: [f32; 8],
     diffuse: [Diffuse; DIFFUSE_SOURCES],
     impact_early: [EarlyReflections; 2],
     late_reflections: LateReflections,
@@ -741,23 +1235,73 @@ impl Renderer {
         exchange: Arc<Exchange>,
         speakers: &[u32],
         rate: f32,
+        binaural: bool,
     ) -> Result<Self> {
         let context = steam::Context::try_new(&steam::ContextSettings::new())?;
+        let (decimation, steam_rate) = steam_decimation(rate);
         let settings = steam::AudioSettings {
-            sampling_rate: rate as u32,
+            sampling_rate: steam_rate,
             frame_size: BLOCK as u32,
         };
-        let layout = Layout::new(speakers);
-        let wet = try_sources(|_| Wet::new(&context, &settings, &layout))?;
+        let hrtf = if binaural {
+            match steam::Hrtf::try_new(&context, &settings, &steam::HrtfSettings::default()) {
+                Ok(hrtf) => Some(hrtf),
+                Err(error) => {
+                    eprintln!(
+                        "HRTF Steam Audio indisponible à {steam_rate} Hz ({error}), repli enceintes"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let binaural_active = hrtf.is_some();
+        let layout = if binaural_active {
+            Layout::new(&[1, 2])
+        } else {
+            Layout::new(speakers)
+        };
+        let direct_binaural = match &hrtf {
+            Some(hrtf) => Some(try_sources(|i| {
+                DirectBinaural::new(&context, &settings, hrtf, i * BLOCK / SOURCES)
+            })?),
+            None => None,
+        };
+        let wet_bus = WetBus::new(&context, &settings, &layout, hrtf.as_ref())?;
+        let wet = if async_convolution_enabled(speakers.len()) {
+            WetProcessor::Async(AsyncWetBus::start(wet_bus)?)
+        } else {
+            WetProcessor::Sync(Box::new(wet_bus))
+        };
         let simulation = Simulation::new(&context, geometry, &settings)?;
         let worker = Worker::start(simulation, exchange)?;
         eprintln!(
-            "Steam Audio actif à {} Hz ({} canaux principaux)",
-            rate, wet[0].count
+            "Steam Audio actif : sortie {} Hz -> DSP {} Hz (x{}), {} canaux, ordre {}, {} rayons ({} threads), Convolution+Mixer {:.1} s, {}",
+            rate,
+            steam_rate,
+            decimation,
+            wet.count(),
+            AMBISONICS_ORDER,
+            REFLECTION_RAYS,
+            simulation_threads(),
+            IR_DURATION,
+            if binaural_active {
+                "HRTF binaural"
+            } else {
+                "enceintes"
+            }
         );
         Ok(Self {
             voices: std::array::from_fn(|_| Voice::new(rate)),
+            direct_binaural,
             wet,
+            decimation,
+            sub_step: 0,
+            direct_acc: [0.0; SOURCES],
+            wet_acc: [0.0; SOURCES],
+            prev_steam_out: [0.0; 8],
+            curr_steam_out: [0.0; 8],
             diffuse: std::array::from_fn(|_| Diffuse::new(rate)),
             impact_early: std::array::from_fn(|_| EarlyReflections::new(rate, 2_600.0)),
             late_reflections: LateReflections::new(rate),
@@ -779,9 +1323,17 @@ impl Renderer {
         let cut = self.cut != Some(pose.cut);
         if cut {
             self.cut = Some(pose.cut);
-            for wet in &mut self.wet {
-                wet.reset();
+            if let Some(direct_binaural) = &mut self.direct_binaural {
+                for effect in direct_binaural {
+                    effect.reset();
+                }
             }
+            self.wet.reset();
+            self.sub_step = 0;
+            self.direct_acc = [0.0; SOURCES];
+            self.wet_acc = [0.0; SOURCES];
+            self.prev_steam_out = [0.0; 8];
+            self.curr_steam_out = [0.0; 8];
             for diffuse in &mut self.diffuse {
                 diffuse.reset();
             }
@@ -805,11 +1357,9 @@ impl Renderer {
                 .is_some_and(|(epoch, _)| *epoch == pose.cut)
             && let Some((_, paths)) = reflected.take()
         {
-            for (wet, params) in self.wet.iter_mut().zip(paths) {
-                wet.params = Some(params);
-            }
+            self.wet.set_params(paths);
         }
-        let (right, _, ahead) = pose.axes();
+        let (right, up, ahead) = pose.axes();
         self.pose = Some(pose);
         self.listener = pose.listener_space();
         for (index, (voice, source)) in self.voices.iter_mut().zip(pose.sources).enumerate() {
@@ -823,6 +1373,14 @@ impl Renderer {
             // Reading the delay line at that moving point produces the Doppler shift.
             voice.target_delay = (distance / SPEED_OF_SOUND).min(MAX_DELAY) * self.rate;
             let direction = delta.normalize_or_zero();
+            if let Some(direct_binaural) = &mut self.direct_binaural {
+                let local = if direction.length_squared() > 0.0 {
+                    vec3(direction.dot(right), direction.dot(up), -direction.dot(ahead))
+                } else {
+                    Vec3::NEG_Z
+                };
+                direct_binaural[index].direction = point(local);
+            }
             voice.target_pan = self
                 .layout
                 .pan(vec2(direction.dot(right), direction.dot(ahead)));
@@ -844,17 +1402,90 @@ impl Renderer {
     ) {
         let arrived: [f32; SOURCES] =
             std::array::from_fn(|i| self.voices[i].propagate(signals[i], self.smooth));
-        for ((voice, sample), bands) in self.voices.iter_mut().zip(arrived).zip(self.bands) {
-            let sample = voice.filter(sample, bands, self.gain_smooth, self.filters);
-            for ((value, gain), target) in out.iter_mut().zip(&mut voice.pan).zip(voice.target_pan)
-            {
-                *gain += (target - *gain) * self.smooth;
-                *value += sample * *gain;
+        let wet_inputs: [f32; SOURCES] =
+            std::array::from_fn(|i| arrived[i] + impacts.scene[i]);
+        if self.decimation == 1 {
+            if let Some(direct_binaural) = &mut self.direct_binaural {
+                for (((voice, binaural), sample), bands) in self
+                    .voices
+                    .iter_mut()
+                    .zip(direct_binaural.iter_mut())
+                    .zip(arrived)
+                    .zip(self.bands)
+                {
+                    let sample = voice.filter(sample, bands, self.gain_smooth, self.filters);
+                    binaural.sample(sample, out);
+                }
+            } else {
+                for ((voice, sample), bands) in
+                    self.voices.iter_mut().zip(arrived).zip(self.bands)
+                {
+                    let sample = voice.filter(sample, bands, self.gain_smooth, self.filters);
+                    for ((value, gain), target) in
+                        out.iter_mut().zip(&mut voice.pan).zip(voice.target_pan)
+                    {
+                        *gain += (target - *gain) * self.smooth;
+                        *value += sample * *gain;
+                    }
+                }
             }
-        }
-        // Steam Audio measures reflections relative to the direct arrival.
-        for ((wet, signal), impact) in self.wet.iter_mut().zip(arrived).zip(impacts.scene) {
-            wet.sample(signal + impact, self.listener, out);
+            // Steam Audio measures reflections relative to the direct arrival.
+            self.wet.sample(wet_inputs, self.listener, out);
+        } else {
+            if self.direct_binaural.is_some() {
+                for (((voice, acc), sample), bands) in self
+                    .voices
+                    .iter_mut()
+                    .zip(&mut self.direct_acc)
+                    .zip(arrived)
+                    .zip(self.bands)
+                {
+                    *acc += voice.filter(sample, bands, self.gain_smooth, self.filters);
+                }
+            } else {
+                for ((voice, sample), bands) in
+                    self.voices.iter_mut().zip(arrived).zip(self.bands)
+                {
+                    let sample = voice.filter(sample, bands, self.gain_smooth, self.filters);
+                    for ((value, gain), target) in
+                        out.iter_mut().zip(&mut voice.pan).zip(voice.target_pan)
+                    {
+                        *gain += (target - *gain) * self.smooth;
+                        *value += sample * *gain;
+                    }
+                }
+            }
+            for (acc, input) in self.wet_acc.iter_mut().zip(wet_inputs) {
+                *acc += input;
+            }
+            self.sub_step += 1;
+            if self.sub_step == self.decimation {
+                self.sub_step = 0;
+                let inv = 1.0 / self.decimation as f32;
+                self.prev_steam_out = self.curr_steam_out;
+                let mut next = [0.0; 8];
+                if let Some(direct_binaural) = &mut self.direct_binaural {
+                    for (binaural, acc) in direct_binaural.iter_mut().zip(&mut self.direct_acc) {
+                        binaural.sample(*acc * inv, &mut next);
+                        *acc = 0.0;
+                    }
+                }
+                let averaged_wet = std::array::from_fn(|i| {
+                    let v = self.wet_acc[i] * inv;
+                    self.wet_acc[i] = 0.0;
+                    v
+                });
+                self.wet.sample(averaged_wet, self.listener, &mut next);
+                self.curr_steam_out = next;
+            }
+            let t = self.sub_step as f32 / self.decimation as f32;
+            for ((dst, prev), curr) in out
+                .iter_mut()
+                .zip(self.prev_steam_out)
+                .zip(self.curr_steam_out)
+            {
+                *dst += prev + (curr - prev) * t;
+            }
         }
         // Feed the diffuse field from the same arrival, upstream of direct occlusion.
         let [left, right] = self.impact_early.each_mut();
@@ -940,16 +1571,17 @@ mod tests {
 
     fn wall() -> Geometry {
         Geometry {
-            vertices: [
-                vec3(0.0, -20.0, -20.0),
-                vec3(0.0, -20.0, 20.0),
-                vec3(0.0, 20.0, 20.0),
-                vec3(0.0, 20.0, -20.0),
-            ]
-            .map(point)
-            .to_vec(),
-            triangles: vec![steam::Triangle::new(0, 1, 2), steam::Triangle::new(0, 2, 3)],
-            materials: vec![3; 2],
+            vertices: Arc::from(
+                [
+                    vec3(0.0, -20.0, -20.0),
+                    vec3(0.0, -20.0, 20.0),
+                    vec3(0.0, 20.0, 20.0),
+                    vec3(0.0, 20.0, -20.0),
+                ]
+                .map(point),
+            ),
+            triangles: Arc::from([steam::Triangle::new(0, 1, 2), steam::Triangle::new(0, 2, 3)]),
+            materials: Arc::from([6; 2]),
         }
     }
 
@@ -959,9 +1591,89 @@ mod tests {
             ahead: Vec3::Z,
             up: Vec3::Y,
             sources: [source; SOURCES],
+            exhaust_occlusion: 0.0,
             cut: 1,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn exhaust_occlusion_muffles_highs_more_than_lows() {
+        let base = [1.0, 1.0, 1.0];
+        assert_eq!(apply_exhaust_occlusion(base, 0.0), base);
+        let muffled = apply_exhaust_occlusion(base, 1.0);
+        assert!(muffled[0] > muffled[1] && muffled[1] > muffled[2]);
+        assert!(muffled[2] < 0.15);
+    }
+
+    #[test]
+    fn binaural_localizes_source_to_the_right_ear() -> Result<()> {
+        const RATE: f32 = 48_000.0;
+        let exchange = Arc::new(Exchange::default());
+        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2], RATE, true)?;
+        // Listener at origin facing +Z, up +Y => right is -X in this left-handed axis (ahead x up).
+        let mut view = pose(vec3(-10.0, 0.0, 0.0), vec3(-12.0, 0.0, 0.0));
+        view.cut = 1;
+        renderer.update(&exchange, view);
+        let mut left_energy = 0.0_f32;
+        let mut right_energy = 0.0_f32;
+        for frame in 0..(BLOCK * 6) {
+            let phase = (frame as f32) * std::f32::consts::TAU * 880.0 / RATE;
+            let mut out = [0.0; 8];
+            renderer.frame(
+                [phase.sin(), 0.0, 0.0, 0.0, 0.0, 0.0],
+                ImpactReflections::default(),
+                &mut out,
+            );
+            assert!(out.into_iter().all(f32::is_finite));
+            if frame >= BLOCK * 2 {
+                left_energy += out[0] * out[0];
+                right_energy += out[1] * out[1];
+            }
+        }
+        assert!(
+            right_energy > left_energy * 1.5,
+            "expected right ear louder: left={left_energy:.4}, right={right_energy:.4}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn binaural_with_reflections_works_at_88200_hz() -> Result<()> {
+        const RATE: f32 = 88_200.0;
+        let exchange = Arc::new(Exchange::default());
+        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2, 4, 8, 16, 32], RATE, true)?;
+        assert_eq!(renderer.decimation, 2);
+        assert!(renderer.direct_binaural.is_some());
+        let listener = vec3(-3.0, 0.0, -4.0);
+        let mut view = pose(listener, vec3(-3.0, 0.0, 4.485281));
+        view.cut = 1;
+        *exchange.pose.lock().unwrap() = Some(view);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while exchange.reflections.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "timed out waiting for reflections");
+            thread::sleep(Duration::from_millis(10));
+        }
+        renderer.update(&exchange, view);
+        let mut wet_peak = 0.0_f32;
+        for frame in 0..(RATE as usize / 2) {
+            let mut out = [0.0; 8];
+            let impulse = if frame < 16 { 1.0 } else { 0.0 };
+            renderer.frame(
+                [impulse, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ImpactReflections::default(),
+                &mut out,
+            );
+            assert!(out.into_iter().all(f32::is_finite));
+            if frame > (RATE * 0.04) as usize {
+                wet_peak = wet_peak.max(out[0].abs().max(out[1].abs()));
+            }
+        }
+        assert!(
+            wet_peak > 1e-4,
+            "expected audible binaural reflections at 88200 Hz, got peak={wet_peak}"
+        );
+        Ok(())
     }
 
     #[test]
@@ -983,8 +1695,10 @@ mod tests {
             assert!((clear[0] - distance_gain(8.485281)).abs() < 0.03);
         }
 
-        let mut wet = Wet::new(&context, &settings, &Layout::new(&[1, 2, 4, 8, 16, 32]))?;
-        wet.params = ir.map(|[engine, ..]| engine);
+        let mut wet = WetBus::new(&context, &settings, &Layout::new(&[1, 2, 4, 8, 16, 32]), None)?;
+        if let Some(paths) = ir {
+            wet.set_params(paths);
+        }
         let mut voice = Voice::new(settings.sampling_rate as f32);
         voice.target_delay =
             listener.distance(clear.sources[0]) * settings.sampling_rate as f32 / SPEED_OF_SOUND;
@@ -994,7 +1708,7 @@ mod tests {
         for frame in 0..(settings.sampling_rate as usize / 2) {
             let mut out = [0.0; 8];
             let arrived = voice.propagate(f32::from(frame == 0), 1.0);
-            wet.sample(arrived, clear.listener_space(), &mut out);
+            wet.sample([arrived, 0.0, 0.0, 0.0, 0.0, 0.0], clear.listener_space(), &mut out);
             assert!(out.into_iter().all(f32::is_finite));
             assert_eq!(out[3], 0.0);
             let level = out.into_iter().map(f32::abs).fold(0.0, f32::max);
@@ -1028,7 +1742,7 @@ mod tests {
         };
         let simulation = Simulation::new(&context, wall(), &settings)?;
         let exchange = Arc::new(Exchange::default());
-        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2, 4, 8, 16, 32], RATE)?;
+        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2, 4, 8, 16, 32], RATE, false)?;
         let listener = vec3(-3.0, 0.0, 0.0);
         let mut view = pose(listener, listener);
         let mut measure = |distance, blocked, diffuse: bool| -> Result<f32> {
@@ -1108,7 +1822,7 @@ mod tests {
         };
         let simulation = Simulation::new(&context, wall(), &settings)?;
         let exchange = Arc::new(Exchange::default());
-        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2, 4, 8, 16, 32], RATE)?;
+        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2, 4, 8, 16, 32], RATE, false)?;
         let mut view = pose(vec3(-3.0, 0.0, -4.0), vec3(-3.0, 0.0, 4.5));
         for (wheel, position) in view.sources[DIFFUSE_SOURCES..].iter_mut().enumerate() {
             position.z += wheel as f32;
@@ -1154,7 +1868,7 @@ mod tests {
         const RATE: f32 = 48_000.0;
         let game = crate::frontend::default_game().ok_or("installation PC introuvable")?;
         let exchange = Arc::new(Exchange::default());
-        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2], RATE)?;
+        let mut renderer = Renderer::new(wall(), exchange.clone(), &[1, 2], RATE, false)?;
         let mut mixer = ImpactMixer::load(&game)?;
         let commands = ImpactCommands::default();
         let contact = Vec3::NEG_X * 120.0;
@@ -1326,8 +2040,8 @@ mod tests {
         engine.under_load = true;
         let mut energies = [0.0; DIFFUSE_SOURCES];
         for (i, path) in paths.unwrap().into_iter().take(DIFFUSE_SOURCES).enumerate() {
-            let mut wet = Wet::new(&context, &settings, &Layout::new(&[1, 2]))?;
-            wet.params = Some(path);
+            let mut wet = WetBus::new(&context, &settings, &Layout::new(&[1, 2]), None)?;
+            wet.params[0] = Some(path);
             let mut signal_power = 0.0_f32;
             let mut wet_power = 0.0_f32;
             let mut tail_power = 0.0_f32;
@@ -1339,7 +2053,7 @@ mod tests {
                 } else {
                     0.0
                 };
-                wet.sample(signal, view.listener_space(), &mut frame);
+                wet.sample([signal, 0.0, 0.0, 0.0, 0.0, 0.0], view.listener_space(), &mut frame);
                 signal_power += signal * signal;
                 let power = frame[0] * frame[0] + frame[1] * frame[1];
                 wet_power += power;
@@ -1386,7 +2100,7 @@ mod tests {
         let geometry = || Geometry::new(&stage.terrain, &stage.obstacles);
         let simulation = Simulation::new(&context, geometry(), &settings)?;
         let exchange = Arc::new(Exchange::default());
-        let mut renderer = Renderer::new(geometry(), exchange.clone(), &[1, 2], RATE)?;
+        let mut renderer = Renderer::new(geometry(), exchange.clone(), &[1, 2], RATE, false)?;
         let measure = |renderer: &mut Renderer, view: Pose, late: bool| -> Result<[f32; 5]> {
             let (bands, paths) = simulation.step(view, true)?;
             *exchange.reflections.lock().unwrap() = Some((view.cut, paths.unwrap()));
@@ -1436,6 +2150,119 @@ mod tests {
         assert!(after[3] > -47.0);
         assert!(after[1..].windows(2).all(|pair| pair[0] > pair[1]));
         assert!(after[4] < after[3] - 10.0);
+        Ok(())
+    }
+
+    #[test]
+    fn late_reflections_sanitizes_nan_and_recovers() {
+        let mut late = LateReflections::new(48_000.0);
+        let out_nan = late.sample([f32::NAN, f32::INFINITY]);
+        assert!(out_nan[0].is_finite() && out_nan[1].is_finite());
+        let mut energy = 0.0_f32;
+        for frame in 0..12_000 {
+            let input = if frame == 0 { [1.0, -1.0] } else { [0.0, 0.0] };
+            let out = late.sample(input);
+            assert!(out[0].is_finite() && out[1].is_finite());
+            energy += out[0] * out[0] + out[1] * out[1];
+        }
+        assert!(energy > 0.01, "FDN should recover and ring normally: {energy}");
+    }
+
+    #[test]
+    fn direct_binaural_staggers_initial_cursors() -> Result<()> {
+        let exchange = Arc::new(Exchange::default());
+        let renderer = Renderer::new(wall(), exchange, &[1, 2], 48_000.0, true)?;
+        let direct = renderer.direct_binaural.as_ref().expect("binaural active");
+        for (i, effect) in direct.iter().enumerate() {
+            assert_eq!(effect.cursor, i * BLOCK / SOURCES);
+            assert_eq!(effect.phase_offset, i * BLOCK / SOURCES);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn steam_decimation_handles_high_sample_rates() {
+        assert_eq!(steam_decimation(44_100.0), (1, 44_100));
+        assert_eq!(steam_decimation(48_000.0), (1, 48_000));
+        assert_eq!(steam_decimation(88_200.0), (2, 44_100));
+        assert_eq!(steam_decimation(96_000.0), (2, 48_000));
+        assert_eq!(steam_decimation(192_000.0), (4, 48_000));
+    }
+
+    #[test]
+    fn async_wet_bus_renders_reflections_and_clears_on_reset() -> Result<()> {
+        let context = steam::Context::try_new(&steam::ContextSettings::new())?;
+        let settings = steam::AudioSettings {
+            frame_size: BLOCK as u32,
+            sampling_rate: 48_000,
+        };
+        let simulation = Simulation::new(&context, wall(), &settings)?;
+        let clear = pose(vec3(-3.0, 0.0, -4.0), vec3(-3.0, 0.0, 4.485281));
+        let (_, paths) = simulation.step(clear, true)?;
+        let wet_bus = WetBus::new(&context, &settings, &Layout::new(&[1, 2]), None)?;
+        let mut async_wet = AsyncWetBus::start(wet_bus)?;
+        async_wet.set_params(paths.unwrap());
+        let mut peak = 0.0_f32;
+        for block in 0..48 {
+            for sample in 0..BLOCK {
+                let impulse = if block == 0 && sample < 16 { 1.0 } else { 0.0 };
+                let mut out = [0.0; 8];
+                async_wet.sample([impulse, 0.0, 0.0, 0.0, 0.0, 0.0], clear.listener_space(), &mut out);
+                assert!(out.into_iter().all(f32::is_finite));
+                peak = peak.max(out[0].abs().max(out[1].abs()));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(peak > 1e-4, "expected async wet reflections, got peak={peak}");
+        async_wet.reset();
+        let mut out = [0.0; 8];
+        async_wet.sample([0.0; SOURCES], clear.listener_space(), &mut out);
+        assert_eq!(out, [0.0; 8]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "profilage budget CPU 96 kHz"]
+    fn profile_96khz_cpu_budget() -> Result<()> {
+        const RATE: f32 = 96_000.0;
+        let total_frames = RATE as usize;
+        for (label, speakers, binaural) in [
+            ("5.1 enceintes", &[1_u32, 2, 4, 8, 16, 32][..], false),
+            ("HRTF binaural", &[1_u32, 2][..], true),
+        ] {
+            let exchange = Arc::new(Exchange::default());
+            let mut renderer = Renderer::new(wall(), exchange.clone(), speakers, RATE, binaural)?;
+            assert_eq!(renderer.decimation, 2);
+            let mut view = pose(vec3(-3.0, 0.0, -4.0), vec3(-3.0, 0.0, 4.5));
+            view.cut = 1;
+            renderer.update(&exchange, view);
+
+            let start = Instant::now();
+            let mut max_block = Duration::ZERO;
+            let blocks = total_frames / BLOCK;
+            for b in 0..blocks {
+                let block_start = Instant::now();
+                for i in 0..BLOCK {
+                    let phase = ((b * BLOCK + i) as f32) * std::f32::consts::TAU * 440.0 / RATE;
+                    let sig = 0.25 * phase.sin();
+                    let mut out = [0.0; 8];
+                    renderer.frame(
+                        [sig, sig * 0.8, sig * 0.2, sig * 0.2, sig * 0.2, sig * 0.2],
+                        ImpactReflections::default(),
+                        &mut out,
+                    );
+                }
+                max_block = max_block.max(block_start.elapsed());
+            }
+            let elapsed = start.elapsed();
+            let cpu_pct = elapsed.as_secs_f64() * 100.0;
+            eprintln!(
+                "Profilage 96 kHz ({label}) : 1.0 s rendu en {:.2} ms ({cpu_pct:.2}% temps réel, pic bloc 256 frames = {:.3} ms)",
+                elapsed.as_secs_f64() * 1000.0,
+                max_block.as_secs_f64() * 1000.0,
+            );
+            assert!(cpu_pct < 50.0, "Budget CPU 96 kHz dépassé ({label}) : {cpu_pct:.2}%");
+        }
         Ok(())
     }
 }

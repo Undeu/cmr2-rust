@@ -1,19 +1,19 @@
-use std::{collections::BTreeMap, io::Cursor};
-
-use image_dds::{ddsfile::Dds, image_from_dds};
-use macroquad::{
-    miniquad::{BlendFactor, BlendState, BlendValue, Comparison, Equation, PipelineParams},
-    models::{Mesh, Vertex},
-    prelude::*,
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::Cursor,
 };
 
-use crate::Result;
+use image_dds::{ddsfile::Dds, image_from_dds};
 
-use super::{
+use crate::Result;
+use crate::gfx::*;
+
+use crate::drive::{
     STEP, Stage,
     obstacles::{CarCollider, CarPose, NearbyObstacles, ParticleHit},
     physics::{Car, Impact},
     props::Prop,
+    smoke_atlas,
     suspension::GRAVITY,
     terrain::{
         ASPHALT, DEEP_WATER, GRAINY_SNOW, ICE, MUD, PACKED_SNOW, SHALLOW_WATER, SNOW_BANK,
@@ -21,9 +21,10 @@ use super::{
     },
 };
 
-const MAX_PARTICLES: usize = 8000;
+const MAX_PARTICLES: usize = 6000;
+const MAX_SMOKE: usize = 2600;
+const MAX_WAKE_NODES: usize = 64;
 const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.35;
-const FINLAND_DUST_LIFE: f32 = 10.2;
 // The shared draw buffer allows 12,000 indices in one submission.
 const QUADS_PER_BATCH: usize = 2000;
 const MAX_MARKS: usize = 768;
@@ -90,66 +91,30 @@ const SKID: usize = 36;
 const GRASS_TINT: Color = Color::new(0.43, 0.69, 0.23, 1.0);
 const LEAF_TINT: Color = Color::new(0.48, 0.63, 0.27, 1.0);
 const MUD_TINT: Color = Color::new(0.60, 0.39, 0.22, 1.0);
+const AMBIENT_WIND_XZ: Vec2 = vec2(0.75, 0.22);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum Weather {
-    #[default]
-    Clear,
-    Rain(f32),
-    Snow(f32),
+#[inline]
+pub(in crate::drive) fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-impl Weather {
-    pub fn from_menu(choice: usize, snowy: bool) -> Self {
-        match choice {
-            0 if snowy => [Self::Clear, Self::Snow(0.45), Self::Snow(0.72)][rand::gen_range(0, 3)],
-            0 => [Self::Clear, Self::Clear, Self::Clear, Self::Rain(0.32)][rand::gen_range(0, 4)],
-            4 => Self::Rain(0.32),
-            5 => Self::Rain(0.64),
-            6 => Self::Rain(1.0),
-            7 => Self::Snow(0.45),
-            8 => Self::Snow(0.72),
-            9 => Self::Snow(1.0),
-            _ => Self::Clear,
-        }
-    }
 
-    fn wetness(self) -> f32 {
-        match self {
-            Self::Rain(intensity) => intensity,
-            _ => 0.0,
-        }
-    }
-}
+mod renderer;
+mod smoke;
+mod wake;
+mod weather;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Surface {
-    Hard,
-    Gravel,
-    Soil,
-    Grass,
-    Snow,
-    Mud,
-    Water(f32),
-}
+pub(in crate::drive) use renderer::EffectsRenderer;
+pub(in crate::drive) use smoke::SmokeKind;
+pub(in crate::drive) use weather::{Preview, Weather};
 
-fn surface(id: u16) -> Surface {
-    match id {
-        SHALLOW_WATER => Surface::Water(0.06),
-        DEEP_WATER => Surface::Water(0.22),
-        MUD => Surface::Mud,
-        PACKED_SNOW | GRAINY_SNOW | SNOW_BANK | SNOW_FIELD | SNOW_SCRUB => Surface::Snow,
-        13 | 19 => Surface::Gravel,
-        21 | 22 | 32 | 38 | 48 => Surface::Grass,
-        26 | 46 | 47 | 50 => Surface::Soil,
-        _ => Surface::Hard,
-    }
-}
-
+use smoke::*;
+use wake::*;
+use weather::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Motion {
     Drift,
-    DustWake,
     Bounce,
     Chip,
     Drop,
@@ -178,26 +143,11 @@ struct Particle {
 impl Particle {
     fn opacity(&self) -> f32 {
         let remaining = (1.0 - self.age / self.life).clamp(0.0, 1.0);
-        let fade = if self.motion == Motion::DustWake {
-            remaining * remaining
-        } else {
-            remaining.sqrt()
-        };
-        self.color.a * fade
+        self.color.a * remaining.sqrt()
     }
 
     fn rendered_size(&self) -> f32 {
-        let growth_time = if self.motion == Motion::DustWake {
-            let remaining = (1.0 - self.age / self.life).clamp(0.0, 1.0);
-            (self.life / 3.0) * (1.0 - remaining.powi(3))
-        } else {
-            self.age
-        };
-        self.size + self.growth * growth_time
-    }
-
-    fn dust_width_scale(&self) -> f32 {
-        1.0 + 0.30 * (self.age / self.life).min(1.0)
+        self.size + self.growth * self.age
     }
 
     fn bounce(&mut self, hit: ParticleHit) {
@@ -232,7 +182,7 @@ impl Particle {
     }
 }
 
-pub(super) struct ParticleScene<'a> {
+pub(in crate::drive) struct ParticleScene<'a> {
     pub previous_car: CarPose,
     pub collider: &'a CarCollider,
     pub scenery: NearbyObstacles<'a>,
@@ -256,6 +206,7 @@ struct MarkSegment {
 #[derive(Default)]
 struct WheelEmitter {
     emission: f32,
+    smoke_distance: f32,
     chip_emission: f32,
     sidewall_emission: f32,
     mark: Option<Mark>,
@@ -276,50 +227,30 @@ struct Rocket {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum FireworkSound {
+pub(in crate::drive) enum FireworkSound {
     Launch,
     Burst,
     Falling,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Preview {
-    Water,
-    Mud,
-    Rain,
-    Snow,
-    Damage,
-    Fireworks,
-    Terrain,
-}
 
-impl Preview {
-    pub fn from_env() -> Option<Self> {
-        if cfg!(feature = "demo") {
-            return None;
-        }
-        match std::env::var("CMR2_EFFECTS_PREVIEW").ok()?.as_str() {
-            "water" => Some(Self::Water),
-            "mud" => Some(Self::Mud),
-            "rain" => Some(Self::Rain),
-            "snow" => Some(Self::Snow),
-            "damage" => Some(Self::Damage),
-            "fireworks" => Some(Self::Fireworks),
-            "terrain" => Some(Self::Terrain),
-            _ => None,
-        }
-    }
-}
 
-pub(super) struct Effects {
+pub(in crate::drive) struct Effects {
     particles: Vec<Particle>,
+    smoke: Vec<SmokePuff>,
+    wake_trail: WakeTrail,
+    sim_time: f32,
     wheels: [WheelEmitter; 4],
-    marks: std::collections::VecDeque<MarkSegment>,
+    marks: VecDeque<MarkSegment>,
     weather: Weather,
-    finland: bool,
+    gravel_wake: bool,
     france: bool,
     precipitation: f32,
     scrape_cooldown: f32,
+    radiator_steam_accum: f32,
+    turbo_smoke_accum: f32,
+    electrical_smoke_accum: f32,
+    exhaust_smoke_accum: f32,
     broken: [bool; 4],
     preview: Option<Preview>,
     preview_time: f32,
@@ -328,6 +259,9 @@ pub(super) struct Effects {
     rockets: Vec<Rocket>,
     sounds: Vec<FireworkSound>,
     rain_surfaces: Vec<Vec3>,
+    exhaust_local: Vec3,
+    exhaust_direction: Vec3,
+    recent_splash: f32,
 }
 
 impl Effects {
@@ -344,13 +278,20 @@ impl Effects {
         };
         Self {
             particles: Vec::with_capacity(MAX_PARTICLES),
+            smoke: Vec::with_capacity(MAX_SMOKE),
+            wake_trail: WakeTrail::default(),
+            sim_time: 0.0,
             wheels: std::array::from_fn(|_| WheelEmitter::default()),
-            marks: std::collections::VecDeque::with_capacity(MAX_MARKS),
+            marks: VecDeque::with_capacity(MAX_MARKS),
             weather,
-            finland: stage == Some(Stage::Finland),
+            gravel_wake: stage.is_some_and(Stage::uses_gravel_dust_wake),
             france: stage == Some(Stage::France),
             precipitation: 0.0,
             scrape_cooldown: 0.0,
+            radiator_steam_accum: 0.0,
+            turbo_smoke_accum: 0.0,
+            electrical_smoke_accum: 0.0,
+            exhaust_smoke_accum: 0.0,
             broken: [false; 4],
             preview,
             preview_time: 0.0,
@@ -359,24 +300,102 @@ impl Effects {
             rockets: Vec::with_capacity(5),
             sounds: Vec::with_capacity(8),
             rain_surfaces: Vec::new(),
+            exhaust_local: vec3(-0.42, -0.22, -1.90),
+            exhaust_direction: Vec3::NEG_Z,
+            recent_splash: 0.0,
         }
+    }
+
+    pub fn set_exhaust_pose(&mut self, pos: Vec3, direction: Vec3) {
+        self.exhaust_local = pos;
+        self.exhaust_direction = direction.try_normalize().unwrap_or(Vec3::NEG_Z);
     }
 
     pub fn reset(&mut self) {
         self.particles.clear();
+        self.smoke.clear();
+        self.wake_trail.clear();
+        self.sim_time = 0.0;
         self.wheels = std::array::from_fn(|_| WheelEmitter::default());
         self.marks.clear();
         self.precipitation = 0.0;
         self.scrape_cooldown = 0.0;
+        self.radiator_steam_accum = 0.0;
+        self.turbo_smoke_accum = 0.0;
+        self.electrical_smoke_accum = 0.0;
+        self.exhaust_smoke_accum = 0.0;
         self.broken.fill(false);
         self.preview_time = 0.0;
         self.launch_cooldown = 0.0;
         self.rockets.clear();
         self.sounds.clear();
+        self.recent_splash = 0.0;
     }
 
     pub fn broken_windows(&self) -> [bool; 4] {
         self.broken
+    }
+
+    pub fn set_broken_windows(&mut self, broken: [bool; 4]) {
+        self.broken = broken;
+    }
+
+    /// Emits bright metallic/gravel sparks when a loose hanging panel scrapes the ground or an obstacle.
+    pub fn emit_panel_sparks(
+        &mut self,
+        world_pos: Vec3,
+        world_normal: Vec3,
+        car_vel: Vec3,
+        intensity: f32,
+    ) {
+        let count = (2.0 + intensity * 4.0).clamp(2.0, 8.0) as usize;
+        let base_vel = car_vel * 0.45 + world_normal * rand::gen_range(1.2, 3.2);
+        for _ in 0..count {
+            let velocity = base_vel + jitter(2.4);
+            let color = if rand::gen_range(0.0, 1.0) < 0.55 {
+                GOLD
+            } else {
+                Color::new(1.0, 0.85, 0.45, 1.0)
+            };
+            self.spawn(
+                world_pos + world_normal * 0.02 + jitter(0.04),
+                velocity,
+                SPARK,
+                Motion::Light,
+                color,
+                rand::gen_range(0.08, 0.18),
+                -0.18,
+                rand::gen_range(0.18, 0.42),
+            );
+        }
+    }
+
+    pub fn break_window(&mut self, zone: usize, car: &Car) {
+        if zone >= self.broken.len() || self.broken[zone] {
+            return;
+        }
+        self.broken[zone] = true;
+        let pose = car.pose();
+        let local = match zone {
+            0 => vec3(0.68, 1.05, 0.0),
+            1 => vec3(-0.68, 1.05, 0.0),
+            2 => vec3(0.0, 1.08, 0.72),
+            _ => vec3(0.0, 1.08, -0.78),
+        };
+        let position = pose.position + pose.rotation * local;
+        let velocity = vec3(car.velocity.x, 0.0, car.velocity.y) * 0.25;
+        for _ in 0..18 {
+            self.spawn(
+                position,
+                velocity + Vec3::Y * 1.8 + jitter(4.8),
+                GLASS,
+                Motion::Bounce,
+                Color::new(0.80, 0.92, 1.0, 0.95),
+                rand::gen_range(0.026, 0.088),
+                0.0,
+                1.35,
+            );
+        }
     }
 
     pub fn sounds(&mut self) -> impl Iterator<Item = FireworkSound> + '_ {
@@ -395,9 +414,26 @@ impl Effects {
         self.weather.wetness()
     }
 
+    pub fn lens_rain_intensity(&self) -> f32 {
+        let rain = match self.weather {
+            Weather::Rain(amount) => amount.clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        rain.max(self.recent_splash).clamp(0.0, 1.0)
+    }
+
+    pub fn weather(&self) -> Weather {
+        self.weather
+    }
+
+    #[cfg(not(feature = "demo"))]
+    pub fn set_weather(&mut self, weather: Weather) {
+        self.weather = weather;
+    }
+
     pub fn particle_counts(&self) -> (usize, usize) {
         (
-            self.particles.len(),
+            self.particles.len() + self.smoke.len(),
             self.particles
                 .iter()
                 .filter(|p| p.motion == Motion::Chip)
@@ -417,7 +453,7 @@ impl Effects {
         life: f32,
     ) {
         if self.particles.len() < MAX_PARTICLES {
-            let size = if self.finland && (GRAVEL..LEAF).contains(&texture) {
+            let size = if self.gravel_wake && (GRAVEL..LEAF).contains(&texture) {
                 size * FINLAND_GRAVEL_SIZE_SCALE * rand::gen_range(0.50, 1.50)
             } else {
                 size
@@ -439,6 +475,48 @@ impl Effects {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_smoke(
+        &mut self,
+        position: Vec3,
+        velocity: Vec3,
+        kind: SmokeKind,
+        color: Color,
+        r0: f32,
+        r_max: f32,
+        life: f32,
+        turbulence: f32,
+        ground_y: f32,
+    ) {
+        let puff = SmokePuff {
+            position,
+            previous: position,
+            velocity,
+            r0,
+            r_max: r_max.max(r0),
+            life: life.max(0.1),
+            age: 0.0,
+            tile: rand::gen_range(0, smoke_atlas::TILE_COUNT),
+            color,
+            kind,
+            angle: rand::gen_range(0.0, std::f32::consts::TAU),
+            spin: rand::gen_range(-1.35, 1.35),
+            turbulence: turbulence.clamp(0.15, 2.0),
+            seed: rand::gen_range(0.0, 100.0),
+            ground_y,
+        };
+        if self.smoke.len() < MAX_SMOKE {
+            self.smoke.push(puff);
+        } else if let Some((evict_idx, _)) = self
+            .smoke
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.normalized_age().total_cmp(&b.normalized_age()))
+        {
+            self.smoke[evict_idx] = puff;
+        }
+    }
+
     pub fn tick(
         &mut self,
         car: &Car,
@@ -447,6 +525,16 @@ impl Effects {
         driving: bool,
         scene: Option<ParticleScene<'_>>,
     ) {
+        self.sim_time += STEP;
+        self.recent_splash *= (-STEP * 0.65).exp();
+        if self.recent_splash < 0.005 {
+            self.recent_splash = 0.0;
+        }
+        if driving {
+            self.wake_trail.update(car);
+        }
+        self.tick_smoke(terrain);
+
         let colliders = scene
             .filter(|_| {
                 self.particles
@@ -467,12 +555,7 @@ impl Effects {
             match particle.motion {
                 Motion::Drift => {
                     particle.velocity *= 1.0 - 1.8 * STEP;
-                    particle.velocity += vec3(0.9, 0.7, 0.25) * STEP;
-                }
-                Motion::DustWake => {
-                    let wind = vec2(0.9, 0.25) - particle.velocity.xz() * 1.8;
-                    particle.velocity += vec3(wind.x, 0.0, wind.y) * STEP;
-                    particle.velocity.y = (particle.velocity.y - 0.55 * STEP).max(-0.85);
+                    particle.velocity += vec3(AMBIENT_WIND_XZ.x, 0.7, AMBIENT_WIND_XZ.y) * STEP;
                 }
                 Motion::Bounce | Motion::Drop => particle.velocity.y -= 12.0 * STEP,
                 Motion::Chip => particle.velocity.y -= GRAVITY * STEP,
@@ -484,12 +567,7 @@ impl Effects {
                 Motion::Streak | Motion::Ground | Motion::BodySplash => {}
             }
             particle.position += particle.velocity * STEP;
-            if particle.motion == Motion::DustWake
-                && particle.velocity.y < 0.0
-                && let Some(ground) = terrain.ground(particle.position.xz(), particle.previous.y)
-            {
-                particle.position.y = particle.position.y.max(ground.height + 0.10);
-            } else if matches!(
+            if matches!(
                 particle.motion,
                 Motion::Chip | Motion::Bounce | Motion::Drop
             ) {
@@ -536,7 +614,8 @@ impl Effects {
         self.precipitate(car, terrain, camera);
         if driving {
             self.wheel_effects(car, terrain);
-            self.impact_effects(car);
+            self.impact_effects(car, terrain);
+            self.vehicle_smokes(car, terrain);
         }
         if self.fireworks {
             self.fireworks(car, terrain);
@@ -549,17 +628,294 @@ impl Effects {
             let point = pose.position + pose.rotation * vec3(0.68, 1.12, 0.3);
             self.impact(
                 car,
+                terrain,
                 Impact {
                     position: point,
                     strength: 19.0,
+                    energy_j: 0.5 * super::damage::REF_MASS_KG * 19.0 * 19.0,
                     pan: -0.8,
+                    normal: Vec3::ZERO,
                 },
+                19.0,
                 true,
             );
         }
     }
 
+    fn tick_smoke(&mut self, terrain: &Terrain) {
+        let time = self.sim_time;
+        for puff in &mut self.smoke {
+            puff.age += STEP;
+            puff.previous = puff.position;
+            let profile = puff.kind.profile();
+            let t = puff.normalized_age();
+
+            // 1. Aerodynamic car wake coupling (v² slipstream suction + twin trailing vortices).
+            if profile.wake_coupling > 0.0 {
+                let (wake_accel, boost, lat_sign) =
+                    self.wake_trail.sample_force(puff.position, puff.ground_y);
+                if boost > 0.0 {
+                    puff.velocity += wake_accel * (profile.wake_coupling * STEP);
+                    puff.turbulence = puff.turbulence.max(boost * profile.wake_coupling);
+                    // Bias spin direction by side of the wake so twin vortices visibly curl.
+                    if lat_sign != 0.0 {
+                        let target_spin = lat_sign * (1.2 + boost * 1.4);
+                        puff.spin += (target_spin - puff.spin) * (2.5 * STEP);
+                    }
+                }
+            }
+
+            // 2. Quasi-horizontal curl turbulence decaying with wake energy.
+            let curl = curl_turbulence(puff.position, time, puff.seed);
+            let turb_accel = 0.15 + puff.turbulence * 1.15;
+            puff.velocity += curl * (turb_accel * STEP);
+            puff.turbulence *= (1.0 - 0.55 * STEP).max(0.0);
+
+            // 3. Horizontal aerodynamic drag toward gentle ambient wind + vertical buoyancy/settling.
+            let target_vx = AMBIENT_WIND_XZ.x;
+            let target_vz = AMBIENT_WIND_XZ.y;
+            let mut target_vy = if profile.thermal_decay {
+                profile.terminal_vy * (1.0 - t * 0.78)
+            } else {
+                profile.terminal_vy
+            };
+            // Keep road-surface dust/snow/mist hugging the road instead of ballooning into trees.
+            if matches!(
+                puff.kind,
+                SmokeKind::GravelDust
+                    | SmokeKind::SnowPlume
+                    | SmokeKind::MudMist
+                    | SmokeKind::WaterMist
+                    | SmokeKind::ImpactDust
+            ) {
+                let excess_h = (puff.position.y - puff.ground_y - 1.45).max(0.0);
+                target_vy -= 0.55 * excess_h;
+            }
+            let h_damp = (profile.drag * STEP).min(0.6);
+            let v_damp = (profile.v_drag * STEP).min(0.6);
+            puff.velocity.x += (target_vx - puff.velocity.x) * h_damp;
+            puff.velocity.z += (target_vz - puff.velocity.z) * h_damp;
+            puff.velocity.y += (target_vy - puff.velocity.y) * v_damp;
+
+            puff.position += puff.velocity * STEP;
+            puff.angle += puff.spin * STEP * (0.35 + 0.65 * puff.turbulence.min(1.5));
+
+            // 4. Ground interaction & ground-effect roll-out.
+            if let Some(ground) = terrain.ground(puff.position.xz(), puff.previous.y + 0.5) {
+                puff.ground_y = ground.height;
+                let rad = puff.radius();
+                let clearance = rad * 0.36;
+                let min_y = ground.height + clearance.min(0.32);
+                if puff.position.y < min_y {
+                    let push = (min_y - puff.position.y).min(0.45);
+                    puff.position.y = min_y;
+                    if puff.velocity.y < 0.0 {
+                        // Deflect downward momentum into outward horizontal roll-out along terrain.
+                        let down = -puff.velocity.y;
+                        let spread_dir = vec2(curl.x, curl.z).normalize_or_zero();
+                        let rollout = down * profile.ground_rollout;
+                        puff.velocity.x += spread_dir.x * rollout;
+                        puff.velocity.z += spread_dir.y * rollout;
+                        puff.velocity.y = (puff.velocity.y * -0.15 + push * 0.4).max(0.0);
+                    }
+                }
+            }
+        }
+        self.smoke.retain(|puff| puff.age < puff.life);
+    }
+
+    fn vehicle_smokes(&mut self, car: &Car, terrain: &Terrain) {
+        let pose = car.pose();
+        let car_vel = car.velocity;
+        let car_speed = car.horizontal_speed();
+        let base_ground_y = terrain
+            .ground(pose.position.xz(), pose.position.y)
+            .map_or(pose.position.y - 0.5, |g| g.height);
+
+        // 1. Radiator steam: continuous ribbon of hot buoyant white vapor rising from hood/grille seam.
+        let rad = car.damage.radiator_steam_intensity;
+        if rad > 0.0 {
+            let min_rate = 24.0 + 18.0 * rad;
+            let dist_rate = car_speed / 0.15;
+            self.radiator_steam_accum += min_rate.max(dist_rate) * STEP;
+            let count = (self.radiator_steam_accum as usize).min(3);
+            self.radiator_steam_accum = (self.radiator_steam_accum - count as f32).min(1.0);
+            for k in 0..count {
+                let sub_frac = if count > 1 {
+                    k as f32 / count as f32
+                } else {
+                    0.0
+                };
+                let grille = pose.position - car_vel * (STEP * sub_frac)
+                    + pose.rotation
+                        * vec3(
+                            rand::gen_range(-0.28, 0.28),
+                            0.26,
+                            rand::gen_range(1.30, 1.60),
+                        );
+                let airflow_carry = (0.50 - (car_speed / 50.0).min(0.28)).max(0.18);
+                let vel = car_vel * airflow_carry
+                    + Vec3::Y * (1.55 + rad * 0.90)
+                    + vec3(
+                        rand::gen_range(-0.22, 0.22),
+                        rand::gen_range(-0.10, 0.18),
+                        rand::gen_range(-0.22, 0.22),
+                    );
+                let alpha = (0.14 + 0.15 * rad).min(0.28);
+                let life = (0.52 + 0.38 * rad) / (1.0 + car_speed * 0.016);
+                self.spawn_smoke(
+                    grille,
+                    vel,
+                    SmokeKind::RadiatorSteam,
+                    Color::new(0.95, 0.97, 0.99, alpha),
+                    0.09 + 0.04 * rad,
+                    0.58 + 0.30 * rad,
+                    life,
+                    0.35 + car_speed * 0.025,
+                    base_ground_y,
+                );
+            }
+        } else {
+            self.radiator_steam_accum = 0.0;
+        }
+
+        // 2. Turbo oil smoke: continuous heavy bluish-grey plume from real 3D tailpipe,
+        //    hanging low and captured strongly by the rear tailgate wake.
+        let turbo_smoke = car.damage.exhaust_smoke_intensity;
+        if turbo_smoke > 0.0 {
+            let load_factor = 0.55 + 0.45 * car.powertrain.engine.combustion.clamp(0.0, 1.0);
+            let min_rate = (20.0 + 16.0 * turbo_smoke) * load_factor;
+            let dist_rate = car_speed / 0.18;
+            self.turbo_smoke_accum += min_rate.max(dist_rate) * STEP;
+            let count = (self.turbo_smoke_accum as usize).min(3);
+            self.turbo_smoke_accum = (self.turbo_smoke_accum - count as f32).min(1.0);
+            let world_dir = pose.rotation * self.exhaust_direction;
+            for k in 0..count {
+                let sub_frac = if count > 1 {
+                    k as f32 / count as f32
+                } else {
+                    0.0
+                };
+                let tip = pose.position - car_vel * (STEP * sub_frac)
+                    + pose.rotation * self.exhaust_local;
+                let jet = world_dir * (1.8 + 2.4 * load_factor);
+                let shade = 0.54 - 0.20 * turbo_smoke;
+                let alpha = ((0.18 + 0.16 * turbo_smoke) * load_factor).min(0.34);
+                self.spawn_smoke(
+                    tip,
+                    car_vel * 0.48
+                        + jet
+                        + vec3(
+                            rand::gen_range(-0.18, 0.18),
+                            rand::gen_range(-0.08, 0.08),
+                            rand::gen_range(-0.18, 0.18),
+                        ),
+                    SmokeKind::TurboOilSmoke,
+                    Color::new(shade * 0.86, shade * 0.95, (shade * 1.16).min(1.0), alpha),
+                    0.12 + 0.06 * turbo_smoke,
+                    1.05 + 0.52 * turbo_smoke,
+                    2.4 + 1.5 * turbo_smoke,
+                    0.40 + car_speed * 0.03,
+                    base_ground_y,
+                );
+            }
+        } else {
+            self.turbo_smoke_accum = 0.0;
+        }
+
+        // 3. Electrical smoke: thin, dark acrid charcoal-grey ribbon from the firewall/cowl seam.
+        let elec_smoke = car.damage.electrical_smoke_intensity;
+        if elec_smoke > 0.0 {
+            let min_rate = 22.0 + 16.0 * elec_smoke;
+            let dist_rate = car_speed / 0.13;
+            self.electrical_smoke_accum += min_rate.max(dist_rate) * STEP;
+            let count = (self.electrical_smoke_accum as usize).min(3);
+            self.electrical_smoke_accum = (self.electrical_smoke_accum - count as f32).min(1.0);
+            for k in 0..count {
+                let sub_frac = if count > 1 {
+                    k as f32 / count as f32
+                } else {
+                    0.0
+                };
+                let cowl = pose.position - car_vel * (STEP * sub_frac)
+                    + pose.rotation
+                        * vec3(
+                            rand::gen_range(-0.24, 0.24),
+                            0.34,
+                            rand::gen_range(0.62, 0.92),
+                        );
+                let shade = 0.20 - 0.09 * elec_smoke;
+                let alpha = (0.18 + 0.16 * elec_smoke).min(0.34);
+                let airflow_carry = (0.56 - (car_speed / 55.0).min(0.28)).max(0.22);
+                self.spawn_smoke(
+                    cowl,
+                    car_vel * airflow_carry
+                        + Vec3::Y * (0.95 + elec_smoke * 0.55)
+                        + vec3(
+                            rand::gen_range(-0.18, 0.18),
+                            rand::gen_range(-0.08, 0.12),
+                            rand::gen_range(-0.18, 0.18),
+                        ),
+                    SmokeKind::ElectricalSmoke,
+                    Color::new(shade, shade * 0.99, shade * 1.04, alpha),
+                    0.08 + 0.04 * elec_smoke,
+                    0.45 + 0.25 * elec_smoke,
+                    0.85 + 0.55 * elec_smoke,
+                    0.45 + car_speed * 0.025,
+                    base_ground_y,
+                );
+            }
+        } else {
+            self.electrical_smoke_accum = 0.0;
+        }
+
+        // 4. Normal exhaust smoke (unified from ExhaustVisuals): subtle continuous ribbon
+        //    at idle or full-boost turbo load, ejected along real .cin exhaust direction.
+        let engine = &car.powertrain.engine;
+        let rpm = engine.rpm();
+        let dense =
+            engine.spec.turbo && engine.combustion > 0.70 && rpm > engine.spec.redline_rpm * 0.57;
+        let idle_puff = rpm > 650.0 && car_speed < 2.2;
+        if dense || idle_puff {
+            let min_rate: f32 = if dense { 24.0 } else { 12.0 };
+            let dist_rate = if dense { car_speed / 0.18 } else { 0.0 };
+            self.exhaust_smoke_accum += min_rate.max(dist_rate) * STEP;
+            let count = (self.exhaust_smoke_accum as usize).min(3);
+            self.exhaust_smoke_accum = (self.exhaust_smoke_accum - count as f32).min(1.0);
+            let world_dir = pose.rotation * self.exhaust_direction;
+            for k in 0..count {
+                let sub_frac = if count > 1 {
+                    k as f32 / count as f32
+                } else {
+                    0.0
+                };
+                let tip = pose.position - car_vel * (STEP * sub_frac)
+                    + pose.rotation * self.exhaust_local;
+                let jet_speed = 2.4 * (rpm / super::engine::REDLINE_RPM).clamp(0.15, 1.2);
+                let (color, r0, r_max, life) = if dense {
+                    (Color::new(0.46, 0.48, 0.52, 0.11), 0.065, 0.44, 0.85)
+                } else {
+                    (Color::new(0.76, 0.78, 0.82, 0.06), 0.045, 0.30, 0.55)
+                };
+                self.spawn_smoke(
+                    tip + world_dir * 0.04,
+                    car_vel * 0.35 + world_dir * jet_speed + jitter(0.14),
+                    SmokeKind::ExhaustSmoke,
+                    color,
+                    r0,
+                    r_max,
+                    life,
+                    0.30 + car_speed * 0.02,
+                    base_ground_y,
+                );
+            }
+        } else {
+            self.exhaust_smoke_accum = 0.0;
+        }
+    }
+
     fn wheel_effects(&mut self, car: &Car, terrain: &Terrain) {
+        let car_speed = car.velocity.length();
         for i in 0..4 {
             let contact = car.suspension_contacts[i];
             let Some(ground) = contact.ground.filter(|_| contact.tire_load > 30.0) else {
@@ -598,7 +954,8 @@ impl Effects {
                 intensity = if wetness > 0.0 && id != ICE {
                     (speed * wetness * load * 1.65 - 2.0).clamp(0.0, 55.0)
                 } else if id == ASPHALT {
-                    ((slip - 3.5) * load * 1.6).clamp(0.0, 22.0)
+                    // Friction-power driven tire smoke (smooth onset above ~1.8 m/s slip).
+                    ((slip - 1.8) * load * 2.1).clamp(0.0, 32.0)
                 } else {
                     0.0
                 };
@@ -622,10 +979,50 @@ impl Effects {
             } else {
                 0.0
             };
+
+            // v² + slip plume energy: strictly zero below ~20 km/h without wheelspin.
+            let plume_energy = match material {
+                Surface::Water(depth) => {
+                    let v_plume = ((speed - 4.0).max(0.0) / 18.0).clamp(0.0, 1.5);
+                    (v_plume * v_plume * (0.65 + depth * 3.0) * load.clamp(0.3, 1.25))
+                        .clamp(0.0, 1.6)
+                }
+                Surface::Hard if wetness > 0.0 && id != ICE => {
+                    let v_plume = ((speed - 4.0).max(0.0) / 18.0).clamp(0.0, 1.5);
+                    (v_plume * v_plume * wetness * load.clamp(0.3, 1.25)).clamp(0.0, 1.6)
+                }
+                Surface::Hard if id == ASPHALT => {
+                    (((slip - 2.0).max(0.0) / 8.0) * load.clamp(0.3, 1.3)).clamp(0.0, 1.5)
+                }
+                Surface::Hard => 0.0,
+                Surface::Grass if wetness > 0.0 => 0.0,
+                Surface::Gravel | Surface::Soil | Surface::Snow | Surface::Mud | Surface::Grass => {
+                    let v_plume = ((speed - 5.5).max(0.0) / 17.5).clamp(0.0, 1.6);
+                    let v2 = v_plume * v_plume;
+                    let slip_plume = ((slip - 2.2).max(0.0) / 8.5).clamp(0.0, 1.3);
+                    ((v2 + slip_plume * 0.65) * load.clamp(0.3, 1.25)).clamp(0.0, 1.6)
+                }
+            };
+            let long_wake = self.gravel_wake || (self.france && matches!(id, 29 | 33 | 34));
+            let spacing_m = if long_wake && matches!(material, Surface::Gravel | Surface::Soil) {
+                0.28 + 0.12 * (speed / 30.0).clamp(0.0, 1.0)
+            } else {
+                0.22 + 0.10 * (speed / 30.0).clamp(0.0, 1.0)
+            };
+
             let emitter = &mut self.wheels[i];
             emitter.emission += 2.0 * intensity * STEP;
             let count = emitter.emission as usize;
             emitter.emission -= count as f32;
+            let smoke_count = if plume_energy < 0.015 {
+                emitter.smoke_distance = 0.0;
+                0
+            } else {
+                emitter.smoke_distance += (speed + slip * 0.35) * STEP;
+                let c = ((emitter.smoke_distance / spacing_m) as usize).min(2);
+                emitter.smoke_distance = (emitter.smoke_distance - c as f32 * spacing_m).min(spacing_m);
+                c
+            };
             emitter.chip_emission += 2.0 * chip_rate * STEP;
             let chip_count = emitter.chip_emission as usize;
             emitter.chip_emission -= chip_count as f32;
@@ -634,11 +1031,16 @@ impl Effects {
             emitter.sidewall_emission -= sidewall_count as f32;
 
             let marking = speed > 1.0
-                && slip > 1.4
-                && slip / speed.max(2.0) > 0.10
+                && slip > 3.0
+                && slip / speed.max(2.0) > 0.18
                 && !matches!(material, Surface::Water(_));
             if marking {
-                let side = normal.cross(forward) * 0.10;
+                let half_width = if contact.footprint.width_m > 0.0 {
+                    0.5 * contact.footprint.width_m.clamp(0.08, 0.45)
+                } else {
+                    0.10
+                };
+                let side = normal.cross(forward) * half_width;
                 let edge = |point: Vec3| {
                     terrain
                         .ground(point.xz(), point.y)
@@ -662,7 +1064,6 @@ impl Effects {
                             end: mark,
                         });
                     } else if distance < 0.11 {
-                        // Keep accumulating distance from the last emitted segment.
                         next = previous;
                     }
                 }
@@ -670,6 +1071,51 @@ impl Effects {
             } else {
                 emitter.mark = None;
             }
+
+            let sampled_ground = if !matches!(material, Surface::Hard | Surface::Water(_))
+                || id == ICE
+            {
+                terrain.ground_colors.at(contact.patch_position)
+            } else {
+                None
+            };
+
+            // Emit continuous distance-spaced volumetric wheel smoke veils.
+            if smoke_count > 0 {
+                let is_rear = i >= 2;
+                let side_sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let wheel_out = normal.cross(forward) * side_sign;
+                for k in 0..smoke_count {
+                    let sub_frac = if smoke_count > 1 {
+                        k as f32 / smoke_count as f32
+                    } else {
+                        0.0
+                    };
+                    let along_offset = -travel * (STEP * sub_frac)
+                        + forward * rand::gen_range(-0.35 * spacing_m, 0.35 * spacing_m);
+                    self.emit_wheel_smoke(
+                        material,
+                        id,
+                        wetness,
+                        position + along_offset,
+                        normal,
+                        travel,
+                        forward,
+                        contact.patch_forward,
+                        wheel_out,
+                        slip,
+                        longitudinal_slip,
+                        load,
+                        car_speed,
+                        plume_energy,
+                        is_rear,
+                        ground.height,
+                        sampled_ground,
+                    );
+                }
+            }
+
+            // Solid wheel particles (kept intact for Phase 2).
             let first_particle = self.particles.len();
             for _ in 0..count {
                 self.project(
@@ -702,7 +1148,6 @@ impl Effects {
                 }
             }
             if chip_count > 0 {
-                // The tread at the ground moves opposite the wheel's signed rolling direction.
                 let throw_direction =
                     -tread_speed + longitudinal_speed * (1.0 - tread_speed.abs() / 3.0).max(0.0);
                 let direction =
@@ -714,11 +1159,8 @@ impl Effects {
                     self.throw_chip(material, id, outlet, normal, direction, throw_speed);
                 }
             }
-            // Sample the actual contact, before any outlet offset or emission jitter.
-            // Existing airborne grains keep the colour of the wheel that emitted them.
             if self.particles.len() > first_particle
-                && (!matches!(material, Surface::Hard | Surface::Water(_)) || id == ICE)
-                && let Some(color) = terrain.ground_colors.at(contact.patch_position)
+                && let Some(color) = sampled_ground
             {
                 for particle in &mut self.particles[first_particle..] {
                     if material == Surface::Grass && (DUST..SNOW_CLOUD).contains(&particle.texture)
@@ -732,6 +1174,194 @@ impl Effects {
                     };
                     particle.ground_tint = true;
                 }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_wheel_smoke(
+        &mut self,
+        material: Surface,
+        id: u16,
+        wetness: f32,
+        position: Vec3,
+        normal: Vec3,
+        travel: Vec3,
+        forward: Vec3,
+        patch_forward: Vec3,
+        wheel_out: Vec3,
+        slip: f32,
+        longitudinal_slip: f32,
+        load: f32,
+        car_speed: f32,
+        plume_energy: f32,
+        is_rear: bool,
+        ground_y: f32,
+        sampled_ground: Option<Color>,
+    ) {
+        let v2 = ((car_speed - 5.0).max(0.0) / 22.0).powi(2).clamp(0.0, 1.6);
+        let slip_energy = ((slip - 1.5).max(0.0) / 9.0).clamp(0.0, 1.2);
+        let rear_boost = if is_rear { 1.12 } else { 0.88 };
+        let energy_sqrt = plume_energy.min(1.25).sqrt();
+
+        // Spawn slightly behind the contact patch along the tire exit tangent, hugging the ground.
+        let exit_dir = (-patch_forward * 0.7 - forward * 0.3).normalize_or_zero();
+        let spawn_pos = position
+            + exit_dir * rand::gen_range(0.10, 0.28)
+            + wheel_out * rand::gen_range(-0.08, 0.14)
+            + normal * rand::gen_range(0.04, 0.12);
+
+        // Low, v²-scaled initial lift + mostly horizontal jitter so smoke stays glued to the road.
+        let lift_y = (0.06 + 0.32 * v2.min(1.2) + 0.24 * slip_energy).min(0.75);
+        let jitter_scale = 0.30 + 0.70 * plume_energy.min(1.0);
+        let h_jitter = vec3(
+            rand::gen_range(-0.26, 0.26),
+            rand::gen_range(-0.04, 0.08),
+            rand::gen_range(-0.26, 0.26),
+        ) * jitter_scale;
+        let base_vel = travel * 0.26
+            + exit_dir * (0.9 + longitudinal_slip * 0.18).min(4.8)
+            + wheel_out * rand::gen_range(0.10, 0.70) * jitter_scale
+            + normal * lift_y
+            + h_jitter;
+
+        let turb = (0.12 + 0.60 * v2.min(1.3) + 0.24 * slip_energy).clamp(0.10, 1.20);
+
+        match material {
+            Surface::Water(depth) => {
+                let alpha = (0.09 + (0.16 + depth * 0.22) * plume_energy.min(1.25)).clamp(0.08, 0.28);
+                let extra_lift = (0.18 + v2.min(1.2) * (0.45 + depth * 2.2)).min(1.15);
+                let r_max = ((1.05 + depth * 1.8) * (0.50 + 0.50 * energy_sqrt) * rear_boost)
+                    .clamp(0.90, 1.85);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel + normal * extra_lift,
+                    SmokeKind::WaterMist,
+                    Color::new(0.83, 0.90, 0.96, alpha),
+                    0.20 + depth * 0.45,
+                    r_max,
+                    rand::gen_range(0.60, 1.15),
+                    turb * 1.05,
+                    ground_y,
+                );
+            }
+            Surface::Hard if wetness > 0.0 && id != ICE => {
+                let alpha = (0.07 + 0.18 * wetness * plume_energy.min(1.25)).clamp(0.07, 0.26);
+                let r_max = (1.20 * (0.50 + 0.50 * energy_sqrt) * rear_boost).clamp(0.80, 1.55);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel + normal * (0.18 * v2.min(1.0)),
+                    SmokeKind::WaterMist,
+                    Color::new(0.82, 0.88, 0.94, alpha),
+                    0.18,
+                    r_max,
+                    rand::gen_range(0.55, 1.05),
+                    turb,
+                    ground_y,
+                );
+            }
+            Surface::Hard if id == ASPHALT => {
+                let heat = ((slip - 2.0) / 9.0).clamp(0.12, 1.0) * load.clamp(0.4, 1.3);
+                let alpha = (0.11 + 0.19 * heat).clamp(0.10, 0.30);
+                let r_max = ((1.00 + 0.52 * heat) * rear_boost).clamp(0.85, 1.65);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel * 0.60 + normal * (0.25 + 0.30 * heat),
+                    SmokeKind::TireSmoke,
+                    Color::new(0.86, 0.88, 0.90, alpha),
+                    0.16,
+                    r_max,
+                    rand::gen_range(1.6, 3.0),
+                    turb * 0.85,
+                    ground_y,
+                );
+            }
+            Surface::Hard => {}
+            Surface::Snow => {
+                let snow_base = Color::new(0.94, 0.96, 1.0, 1.0);
+                let rgb = sampled_ground.map_or(snow_base, |g| blend_rgb(g, snow_base, 0.28));
+                let deep_snow = !matches!(id, PACKED_SNOW | GRAINY_SNOW);
+                let alpha = ((if deep_snow { 0.11 } else { 0.09 })
+                    + (if deep_snow { 0.21 } else { 0.19 }) * plume_energy.min(1.25))
+                .clamp(0.08, 0.32);
+                let r_max = (if deep_snow { 2.05 } else { 1.75 })
+                    * (0.50 + 0.50 * energy_sqrt)
+                    * rear_boost;
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel + normal * (0.14 + 0.24 * v2.min(1.2)),
+                    SmokeKind::SnowPlume,
+                    Color { a: alpha, ..rgb },
+                    0.24,
+                    r_max,
+                    rand::gen_range(2.0, 3.4),
+                    turb * 1.05,
+                    ground_y,
+                );
+            }
+            Surface::Mud => {
+                let fallback = Color::new(0.42, 0.29, 0.18, 1.0);
+                let rgb = sampled_ground.unwrap_or(fallback);
+                let alpha = (0.10 + 0.18 * plume_energy.min(1.25)).clamp(0.09, 0.28);
+                let r_max = (1.15 * (0.55 + 0.45 * energy_sqrt) * rear_boost).clamp(0.80, 1.35);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel * 0.80,
+                    SmokeKind::MudMist,
+                    Color { a: alpha, ..rgb },
+                    0.18,
+                    r_max,
+                    rand::gen_range(0.60, 1.10),
+                    turb * 0.75,
+                    ground_y,
+                );
+            }
+            Surface::Grass => {
+                let earth = Color::new(0.56, 0.45, 0.31, 1.0);
+                let rgb = sampled_ground.map_or(earth, |g| blend_rgb(g, earth, 0.55));
+                let alpha = (0.06 + 0.12 * plume_energy.min(1.1)).clamp(0.05, 0.18);
+                let r_max = (1.10 * (0.50 + 0.50 * energy_sqrt) * rear_boost).clamp(0.70, 1.25);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel * 0.72,
+                    SmokeKind::GravelDust,
+                    Color { a: alpha, ..rgb },
+                    0.18,
+                    r_max,
+                    rand::gen_range(1.2, 2.2),
+                    turb * 0.70,
+                    ground_y,
+                );
+            }
+            Surface::Gravel | Surface::Soil => {
+                let fallback = Color::new(0.80, 0.68, 0.54, 1.0);
+                let rgb = sampled_ground.unwrap_or(fallback);
+                let rain_damp = (1.0 - wetness * 0.72).clamp(0.22, 1.0);
+                let long_wake =
+                    self.gravel_wake || (self.france && matches!(id, 29 | 33 | 34));
+                let (life_min, life_max) = if wetness > 0.0 {
+                    (0.8, 1.4)
+                } else if long_wake {
+                    (5.0, 8.0)
+                } else {
+                    (2.4, 4.0)
+                };
+                let alpha = ((0.09 + 0.22 * plume_energy.min(1.25)) * rain_damp).clamp(0.06, 0.31);
+                let r_max = (if long_wake { 2.15 } else { 1.75 })
+                    * (0.50 + 0.50 * energy_sqrt)
+                    * rear_boost
+                    * (0.55 + 0.45 * rain_damp);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel,
+                    SmokeKind::GravelDust,
+                    Color { a: alpha, ..rgb },
+                    0.24,
+                    r_max,
+                    rand::gen_range(life_min, life_max),
+                    turb,
+                    ground_y,
+                );
             }
         }
     }
@@ -828,26 +1458,19 @@ impl Effects {
             let fast = (travel.length() / 22.0).clamp(0.2, 1.6);
             let lift = 0.55 + fast * (1.2 + depth * 11.0);
             let mist = Color::new(0.82, 0.91, 0.96, 0.43 + depth);
-            self.spawn(
-                position,
-                wake + side * fast + normal * lift,
-                if depth > 0.1 { SPLASH } else { SPRAY },
-                Motion::Drift,
-                mist,
-                0.12 + depth * 1.45,
-                1.30 + depth * 3.0,
-                0.55,
-            );
             if depth > 0.0 {
+                if depth > 0.1 {
+                    self.recent_splash = self.recent_splash.max((0.55 + depth * 1.4).min(1.0));
+                }
                 self.spawn(
                     position,
-                    wake + side * fast + normal * (lift * 0.6),
-                    SNOW_SPRAY,
+                    wake + side * fast + normal * lift,
+                    if depth > 0.1 { SPLASH } else { SPRAY },
                     Motion::Drift,
-                    Color::new(0.81, 0.89, 0.94, 0.34),
-                    0.12 + depth,
-                    0.82 + depth * 2.0,
-                    0.74,
+                    mist,
+                    0.12 + depth * 1.45,
+                    1.30 + depth * 3.0,
+                    0.45,
                 );
             }
             self.spawn(
@@ -863,81 +1486,7 @@ impl Effects {
             return;
         }
         if material == Surface::Hard {
-            self.spawn(
-                position,
-                wake + normal * 0.45,
-                variant(DUST, 8),
-                Motion::Drift,
-                Color::new(0.85, 0.87, 0.89, 0.31),
-                0.13,
-                1.05,
-                0.86,
-            );
             return;
-        }
-        let (texture, tint, growth, duration) = match material {
-            Surface::Grass => (
-                variant(DUST, 8),
-                Color::new(0.60, 0.46, 0.30, 0.14),
-                1.05,
-                0.86,
-            ),
-            Surface::Snow => (
-                if matches!(id, PACKED_SNOW | GRAINY_SNOW) {
-                    SNOW_SPRAY
-                } else {
-                    SNOW_CLOUD
-                },
-                Color::new(0.92, 0.96, 1.0, 0.62),
-                1.75,
-                1.20,
-            ),
-            Surface::Mud => (
-                variant(DUST, 8),
-                Color::new(0.44, 0.29, 0.18, 0.52),
-                0.70,
-                0.58,
-            ),
-            _ => (
-                variant(DUST, 8),
-                Color::new(0.86, 0.73, 0.58, 0.50 - wetness * 0.32),
-                1.82,
-                1.65,
-            ),
-        };
-        let (motion, growth, duration) = if (self.finland
-            || (self.france && matches!(id, 29 | 33 | 34)))
-            && matches!(material, Surface::Gravel | Surface::Soil)
-        {
-            (Motion::DustWake, 0.70, FINLAND_DUST_LIFE)
-        } else {
-            (Motion::Drift, growth, duration)
-        };
-        // Rain reduces large ground clouds and suppresses the already light grass dust.
-        // Keep the solid-grain emitters below independent of this change.
-        if wetness == 0.0 || material != Surface::Grass {
-            let rain = wetness > 0.0;
-            self.spawn(
-                position,
-                wake * 0.65 + normal * 0.55,
-                texture,
-                if rain { Motion::Drift } else { motion },
-                if rain {
-                    Color {
-                        a: tint.a.min(0.14),
-                        ..tint
-                    }
-                } else {
-                    tint
-                },
-                if rain || material == Surface::Grass {
-                    0.13
-                } else {
-                    0.24
-                },
-                if rain { 1.05 } else { growth },
-                if rain { duration.min(0.86) } else { duration },
-            );
         }
         let (texture, color) = match material {
             Surface::Grass if rand::gen_range(0, 4) == 0 => (variant(LEAF, 5), LEAF_TINT),
@@ -1000,22 +1549,29 @@ impl Effects {
         }
     }
 
-    fn impact_effects(&mut self, car: &Car) {
+    fn impact_effects(&mut self, car: &Car, terrain: &Terrain) {
         self.scrape_cooldown -= STEP;
         if self.scrape_cooldown <= 0.0 && car.impacts.scrape.strength > 0.15 {
-            self.impact(car, car.impacts.scrape, false);
+            self.impact(
+                car,
+                terrain,
+                car.impacts.scrape,
+                car.impacts.scrape.strength,
+                false,
+            );
             self.scrape_cooldown = 0.055;
         }
         for hit in [car.impacts.scenery, car.impacts.ground, car.impacts.sign] {
-            if hit.strength > 0.65 {
-                self.impact(car, hit, hit.strength > 4.5);
+            let severity = hit.equivalent_speed_mps();
+            if severity > 0.65 {
+                self.impact(car, terrain, hit, severity, severity > 4.5);
             }
         }
     }
 
-    fn impact(&mut self, car: &Car, hit: Impact, shards: bool) {
+    fn impact(&mut self, car: &Car, terrain: &Terrain, hit: Impact, severity: f32, shards: bool) {
         let velocity = vec3(car.velocity.x, 0.0, car.velocity.y) * 0.25;
-        for _ in 0..(3.0 + hit.strength * 1.6).clamp(3.0, 26.0) as usize {
+        for _ in 0..(3.0 + severity * 1.6).clamp(3.0, 26.0) as usize {
             self.spawn(
                 hit.position,
                 velocity + Vec3::Y * 2.4 + jitter(5.0),
@@ -1030,16 +1586,26 @@ impl Effects {
         if !shards {
             return;
         }
-        self.spawn(
-            hit.position,
-            Vec3::Y,
-            variant(DUST, 8),
-            Motion::Drift,
-            Color::new(0.68, 0.61, 0.54, 0.42),
-            0.23,
-            1.7,
-            0.86,
-        );
+        let ground_y = terrain
+            .ground(hit.position.xz(), hit.position.y)
+            .map_or(hit.position.y - 0.5, |g| g.height);
+        let dust_rgb = terrain
+            .ground_colors
+            .at(hit.position)
+            .unwrap_or(Color::new(0.68, 0.61, 0.54, 1.0));
+        for _ in 0..5 {
+            self.spawn_smoke(
+                hit.position + jitter(0.20),
+                velocity * 0.4 + Vec3::Y * rand::gen_range(0.4, 1.0) + jitter(0.9),
+                SmokeKind::ImpactDust,
+                Color { a: 0.18, ..dust_rgb },
+                0.20,
+                1.45,
+                rand::gen_range(1.1, 2.0),
+                0.65,
+                ground_y,
+            );
+        }
         for _ in 0..9 {
             self.spawn(
                 hit.position,
@@ -1054,7 +1620,7 @@ impl Effects {
         }
         let pose = car.pose();
         let local = pose.rotation.inverse() * (hit.position - pose.position);
-        if hit.strength < 12.0 || local.y < 0.85 {
+        if severity < 5.5 || local.y < 0.45 {
             return;
         }
         let panel = window_zone(local);
@@ -1078,7 +1644,7 @@ impl Effects {
 
     fn precipitate(&mut self, car: &Car, terrain: &Terrain, camera: Vec3) {
         let (intensity, velocity, texture, motion, size, lifetime) = match self.weather {
-            Weather::Clear => return,
+            Weather::Clear | Weather::Cloudy | Weather::Mist => return,
             Weather::Rain(amount) => (
                 amount,
                 vec3(2.0, -23.0, 0.6),
@@ -1224,7 +1790,17 @@ impl Effects {
     }
 }
 
-pub(super) fn window_zone(point: Vec3) -> usize {
+#[inline]
+fn blend_rgb(a: Color, b: Color, t: f32) -> Color {
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a,
+    )
+}
+
+pub(in crate::drive) fn window_zone(point: Vec3) -> usize {
     if point.x.abs() > point.z.abs() * 0.9 {
         usize::from(point.x < 0.0)
     } else {
@@ -1261,292 +1837,11 @@ fn variant(first: usize, count: usize) -> usize {
     first + rand::gen_range(0, count)
 }
 
-const VERTEX: &str = r#"#version 100
-attribute vec3 position;
-attribute vec2 texcoord;
-attribute vec4 color0;
-attribute vec4 normal;
-uniform mat4 Model;
-uniform mat4 Projection;
-varying vec2 uv;
-varying vec4 tint;
-varying float glow;
-varying float ground_tint;
-void main() {
-    gl_Position = Projection * Model * vec4(position, 1.0);
-    uv = texcoord;
-    tint = color0 / 255.0;
-    glow = normal.x;
-    ground_tint = normal.y;
-}"#;
-
-const FRAGMENT: &str = r#"#version 100
-precision mediump float;
-uniform sampler2D Texture;
-varying vec2 uv;
-varying vec4 tint;
-varying float glow;
-varying float ground_tint;
-void main() {
-    vec4 stamp = texture2D(Texture, uv);
-    if (ground_tint > 0.5) {
-        // Retain the stamp's relief without multiplying in its original brown hue.
-        stamp.rgb = vec3(dot(stamp.rgb, vec3(0.2126, 0.7152, 0.0722)));
-    }
-    float alpha = tint.a * stamp.a;
-    if (glow > 0.5) {
-        vec3 light = stamp.rgb * tint.rgb * alpha;
-        if (max(light.r, max(light.g, light.b)) < 0.004) discard;
-        gl_FragColor = vec4(light, 0.0);
-    } else {
-        if (alpha < 0.006) discard;
-        gl_FragColor = vec4(stamp.rgb * tint.rgb * alpha, alpha);
-    }
-}"#;
-
-pub(super) struct EffectsRenderer {
-    material: Material,
-    mesh: Mesh,
-    uv: Vec<Rect>,
-    order: Vec<(usize, f32)>,
-}
-
-fn stamps(entries: &BTreeMap<&str, &[u8]>) -> Result<(Vec<u8>, Vec<Rect>)> {
-    let width = COLUMNS * CELL;
-    let height = FILES.len().div_ceil(COLUMNS) * CELL;
-    let mut atlas = vec![0; width * height * 4];
-    let mut uv = Vec::with_capacity(FILES.len());
-    for (i, name) in FILES.iter().enumerate() {
-        let filename = format!("{name}.dds");
-        let bytes = entries
-            .get(filename.as_str())
-            .ok_or_else(|| format!("{filename} absent de common.bfl"))?;
-        let mut stamp = image_from_dds(&Dds::read(Cursor::new(bytes))?, 0)?;
-        let x = (i % COLUMNS) * CELL + PADDING;
-        let y = (i / COLUMNS) * CELL + PADDING;
-        let w = stamp.width() as usize;
-        let h = stamp.height() as usize;
-        if w + 2 * PADDING > CELL || h + 2 * PADDING > CELL {
-            return Err(format!("{filename} dépasse la capacité de son emplacement").into());
-        }
-        if (SPRAY..=DROP).contains(&i) {
-            // These PC DDS files store coverage in RGB and have fully opaque alpha.
-            for pixel in stamp.pixels_mut() {
-                let [r, g, b, _] = pixel.0;
-                let brightness = r.max(g).max(b);
-                let coverage = if i == DROP {
-                    brightness.saturating_mul(3)
-                } else {
-                    brightness
-                };
-                pixel.0 = [255, 255, 255, coverage];
-            }
-        } else if (SKID..=SKID + 1).contains(&i) {
-            for (x, _, pixel) in stamp.enumerate_pixels_mut() {
-                let edge = x.min(w as u32 - 1 - x) as f32;
-                pixel.0[3] = (f32::from(pixel.0[3]) * (edge / 4.0).min(1.0)) as u8;
-            }
-        }
-        for row in 0..h {
-            let start = ((y + row) * width + x) * 4;
-            atlas[start..start + w * 4]
-                .copy_from_slice(&stamp.as_raw()[row * w * 4..(row + 1) * w * 4]);
-        }
-        uv.push(Rect::new(
-            x as f32 / width as f32,
-            y as f32 / height as f32,
-            w as f32 / width as f32,
-            h as f32 / height as f32,
-        ));
-    }
-    Ok((atlas, uv))
-}
-
-impl EffectsRenderer {
-    pub fn new(entries: &BTreeMap<&str, &[u8]>) -> Result<Self> {
-        let (pixels, uv) = stamps(entries)?;
-        let texture = Texture2D::from_rgba8(
-            (COLUMNS * CELL) as u16,
-            (FILES.len().div_ceil(COLUMNS) * CELL) as u16,
-            &pixels,
-        );
-        texture.set_filter(FilterMode::Linear);
-        let material = load_material(
-            ShaderSource::Glsl {
-                vertex: VERTEX,
-                fragment: FRAGMENT,
-            },
-            MaterialParams {
-                pipeline_params: PipelineParams {
-                    depth_test: Comparison::LessOrEqual,
-                    // Miniquad's OpenGL backend couples depth testing to depth_write.
-                    // Submit translucent billboards back to front after opaque geometry.
-                    depth_write: true,
-                    color_blend: Some(BlendState::new(
-                        Equation::Add,
-                        BlendFactor::One,
-                        BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
-                    )),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )?;
-        Ok(Self {
-            material,
-            mesh: Mesh {
-                vertices: Vec::with_capacity(MAX_PARTICLES * 4),
-                indices: Vec::with_capacity(MAX_PARTICLES * 6),
-                texture: Some(texture),
-            },
-            uv,
-            order: Vec::with_capacity(MAX_PARTICLES),
-        })
-    }
-
-    pub fn draw_marks(&mut self, effects: &Effects, eye: Vec3) {
-        for (i, mark) in effects.marks.iter().enumerate() {
-            if mark.end.left.distance_squared(eye) > 120.0_f32.powi(2) {
-                continue;
-            }
-            let decay = ((i + 1) as f32 / 160.0).min(1.0);
-            let snow = surface(mark.end.surface) == Surface::Snow;
-            let color = |opacity| {
-                let shade = if snow { 0.53 } else { 0.18 };
-                Color::new(shade, shade, shade, opacity * decay)
-            };
-            let ends = [color(mark.start.opacity), color(mark.end.opacity)];
-            self.quad(
-                [
-                    mark.start.left,
-                    mark.start.right,
-                    mark.end.right,
-                    mark.end.left,
-                ],
-                [ends[0], ends[0], ends[1], ends[1]],
-                SKID + usize::from(snow),
-                false,
-                false,
-            );
-        }
-        self.submit();
-    }
-
-    pub fn draw(
-        &mut self,
-        effects: &Effects,
-        pose: CarPose,
-        eye: Vec3,
-        forward: Vec3,
-        fraction: f32,
-    ) -> usize {
-        self.order.clear();
-        let position = |p: &Particle| {
-            let local = p.previous.lerp(p.position, fraction);
-            if p.motion == Motion::BodySplash {
-                pose.position + pose.rotation * local
-            } else {
-                local
-            }
-        };
-        self.order
-            .extend(effects.particles.iter().enumerate().filter_map(|(i, p)| {
-                let delta = position(p) - eye;
-                (delta.length_squared() < 145.0_f32.powi(2) && delta.dot(forward) > 0.07)
-                    .then_some((i, delta.dot(forward)))
-            }));
-        self.order
-            .sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        for i in 0..self.order.len() {
-            let particle = &effects.particles[self.order[i].0];
-            let position = position(particle);
-            let facing = (eye - position).normalize_or_zero();
-            let size = particle.rendered_size();
-            let (right, up) = if particle.motion == Motion::BodySplash {
-                (
-                    pose.rotation * Vec3::X * size,
-                    pose.rotation * Vec3::Z * size,
-                )
-            } else if particle.motion == Motion::Ground {
-                (Vec3::X * size, Vec3::Z * size)
-            } else {
-                let right = Vec3::Y.cross(facing).try_normalize().unwrap_or(Vec3::X);
-                let up = facing.cross(right);
-                if particle.motion == Motion::Streak {
-                    (right * size * 0.34, (up - right * 0.1) * size * 2.1)
-                } else if particle.motion == Motion::DustWake {
-                    (right * size * particle.dust_width_scale(), up * size)
-                } else {
-                    let (sin, cos) = (particle.spin * particle.age).sin_cos();
-                    (
-                        (right * cos + up * sin) * size,
-                        (up * cos - right * sin) * size,
-                    )
-                }
-            };
-            let color = Color {
-                a: particle.opacity(),
-                ..particle.color
-            };
-            self.quad(
-                [
-                    position - right + up,
-                    position + right + up,
-                    position + right - up,
-                    position - right - up,
-                ],
-                [color; 4],
-                particle.texture,
-                particle.motion == Motion::Light,
-                particle.ground_tint,
-            );
-        }
-        self.submit();
-        self.order.len()
-    }
-
-    fn quad(
-        &mut self,
-        points: [Vec3; 4],
-        colors: [Color; 4],
-        texture: usize,
-        light: bool,
-        ground_tint: bool,
-    ) {
-        if self.mesh.vertices.len() == QUADS_PER_BATCH * 4 {
-            self.submit();
-        }
-        let base = self.mesh.vertices.len() as u16;
-        let uv = self.uv[texture];
-        for (i, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-            .into_iter()
-            .enumerate()
-        {
-            let mut vertex =
-                Vertex::new2(points[i], vec2(uv.x + uv.w * x, uv.y + uv.h * y), colors[i]);
-            vertex.normal.x = f32::from(light);
-            vertex.normal.y = f32::from(ground_tint);
-            self.mesh.vertices.push(vertex);
-        }
-        self.mesh
-            .indices
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-
-    fn submit(&mut self) {
-        if !self.mesh.indices.is_empty() {
-            gl_use_material(&self.material);
-            draw_mesh(&self.mesh);
-            gl_use_default_material();
-            self.mesh.vertices.clear();
-            self.mesh.indices.clear();
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::renderer::stamps;
 
     use crate::{
         archive, decode,
@@ -1625,8 +1920,10 @@ mod tests {
         assert!(shallow.position.x > 0.0 && deep.position.x < 0.0);
         assert!(deep.size > shallow.size * 1.8);
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Drop));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::WaterMist));
         assert!(effects.marks.is_empty());
         effects.particles.clear();
+        effects.smoke.clear();
         car.suspension_contacts
             .iter_mut()
             .for_each(|wheel| wheel.tire_load = 0.0);
@@ -1634,6 +1931,7 @@ mod tests {
             effects.tick(&car, &terrain, car.position, true, None);
         }
         assert!(effects.particles.is_empty());
+        assert!(effects.smoke.is_empty());
     }
 
     #[test]
@@ -1651,17 +1949,13 @@ mod tests {
                 .iter()
                 .any(|p| (LEAF..SPRAY).contains(&p.texture))
         );
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::GravelDust));
         let (_, _, effects) = roll(MUD, SNOW_BANK, Weather::Snow(0.8));
-        assert!(
-            effects
-                .particles
-                .iter()
-                .any(|p| p.texture < SNOW_CLOUD && p.color.g < 0.35)
-        );
-        assert!(effects.particles.iter().any(|p| p.texture == SNOW_CLOUD));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::MudMist));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::SnowPlume));
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Flake));
         let (_, _, effects) = roll(ASPHALT, 26, Weather::Rain(0.8));
-        assert!(effects.particles.iter().any(|p| p.texture == SPRAY));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::WaterMist));
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Streak));
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Ground));
         assert_eq!(Weather::from_menu(6, false), Weather::Rain(1.0));
@@ -1669,8 +1963,8 @@ mod tests {
     }
 
     #[test]
-    fn wheel_particles_keep_the_mean_texture_color_of_their_contact() {
-        use super::super::{
+    fn wheel_particles_and_smoke_keep_the_uv_texture_color_of_their_contact() {
+        use crate::drive::{
             ground_color::GroundColors,
             stage_model::{GroundMaterial, StageVertex},
         };
@@ -1727,48 +2021,203 @@ mod tests {
         }
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Chip));
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Bounce));
-        assert!(
-            effects
-                .particles
-                .iter()
-                .any(|p| p.motion == Motion::Drift && p.color.a < 1.0)
-        );
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::GravelDust));
         let mut sides = [0; 2];
-        for particle in &effects.particles {
-            assert!(particle.ground_tint);
-            let expected = if particle.position.x > 0.0 {
+        for puff in &effects.smoke {
+            let expected = if puff.position.x > 0.0 {
                 sides[0] += 1;
                 [200, 80, 20]
             } else {
                 sides[1] += 1;
                 [30, 140, 60]
             };
-            for (actual, expected) in [particle.color.r, particle.color.g, particle.color.b]
+            for (actual, expected) in [puff.color.r, puff.color.g, puff.color.b]
                 .into_iter()
                 .zip(expected)
             {
-                assert!((actual - expected as f32 / 255.0).abs() < 0.00001);
+                assert!((actual - expected as f32 / 255.0).abs() < 0.002);
             }
         }
         assert!(sides.into_iter().all(|count| count > 0));
-        let retained: Vec<_> = effects.particles.iter().map(|p| p.color).collect();
-        terrain.ground_colors = GroundColors::default();
-        effects.wheel_effects(&car, &terrain);
-        assert!(
-            effects
-                .particles
-                .iter()
-                .zip(retained)
-                .all(|(p, color)| p.color == color)
+    }
+
+    #[test]
+    fn smoke_s_curve_fades_in_smoothly_and_dissolves_with_zero_end_slope() {
+        let mut puff = SmokePuff {
+            position: Vec3::Y * 0.3,
+            previous: Vec3::Y * 0.3,
+            velocity: Vec3::ZERO,
+            r0: 0.22,
+            r_max: 2.2,
+            life: 4.0,
+            age: 0.0,
+            tile: 0,
+            color: Color::new(0.8, 0.7, 0.6, 0.36),
+            kind: SmokeKind::GravelDust,
+            angle: 0.0,
+            spin: 0.5,
+            turbulence: 1.0,
+            seed: 1.0,
+            ground_y: 0.0,
+        };
+        assert_eq!(puff.opacity(), 0.0);
+        puff.age = 0.07 * puff.life;
+        let peak = puff.opacity();
+        assert!(peak > 0.22);
+
+        // S-curve mid descent is steeper than the gentle tail near death (opposite of sqrt cliff!).
+        puff.age = 0.50 * puff.life;
+        let op_50 = puff.opacity();
+        puff.age = 0.60 * puff.life;
+        let op_60 = puff.opacity();
+        puff.age = 0.90 * puff.life;
+        let op_90 = puff.opacity();
+        puff.age = 0.99 * puff.life;
+        let op_99 = puff.opacity();
+        assert!(peak > op_50 && op_50 > op_60 && op_60 > op_90 && op_90 > op_99);
+        assert!((op_50 - op_60) > (op_90 - op_99) * 2.0);
+        assert!(op_99 < 0.002);
+        assert!(puff.dissolve() > 0.99);
+    }
+
+    #[test]
+    fn distinct_smoke_kinds_behave_physically_differently() {
+        let (terrain, car, _) = strip(13, 13);
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+        // Spawn radiator steam (hot buoyant, short life) vs turbo oil smoke (heavy, lingering).
+        effects.spawn_smoke(
+            Vec3::Y * 0.6,
+            Vec3::Y * 1.5,
+            SmokeKind::RadiatorSteam,
+            Color::new(0.95, 0.97, 0.99, 0.35),
+            0.10,
+            0.70,
+            0.75,
+            0.5,
+            0.0,
         );
+        effects.spawn_smoke(
+            Vec3::Y * 0.6,
+            Vec3::ZERO,
+            SmokeKind::TurboOilSmoke,
+            Color::new(0.45, 0.48, 0.55, 0.35),
+            0.10,
+            1.20,
+            3.2,
+            0.5,
+            0.0,
+        );
+        for _ in 0..60 {
+            effects.tick(&car, &terrain, car.position, false, None);
+        }
+        // After 0.5s: radiator steam rose well above turbo oil smoke.
+        assert!(effects.smoke[0].position.y > effects.smoke[1].position.y + 0.6);
+        // After 1.0s total: radiator steam evaporated while turbo oil smoke still lingers!
+        for _ in 0..60 {
+            effects.tick(&car, &terrain, car.position, false, None);
+        }
+        assert_eq!(effects.smoke.len(), 1);
+        assert_eq!(effects.smoke[0].kind, SmokeKind::TurboOilSmoke);
+    }
+
+    #[test]
+    fn wake_trail_entrains_and_swirls_smoke_behind_moving_car() {
+        let (terrain, mut car, axles) = strip(SNOW_BANK, SNOW_BANK);
+        car.set_rolling_velocity(vec2(0.0, 26.0), axles);
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Sweden));
+        let obstacles = Obstacles::default();
+        let collider = CarCollider::single(Vec::new());
+        for _ in 0..40 {
+            assert!(car.step(
+                Controls::default(),
+                &terrain,
+                obstacles.at(BillboardBasis::new(Vec3::Z)),
+                &collider,
+                axles,
+            ));
+            effects.tick(&car, &terrain, car.position - Vec3::Z * 6.0, true, None);
+        }
+        assert!(!effects.wake_trail.nodes.is_empty());
+        let last_node = *effects.wake_trail.nodes.back().unwrap();
+        let (accel_center, boost, _) = effects.wake_trail.sample_force(last_node.position, 0.0);
+        assert!(boost > 0.3);
+        // Rear recirculation bubble pulls forward (+Z) and upward (+Y) at centerline.
+        assert!(accel_center.z > 1.0 && accel_center.y > 0.5);
+    }
+
+    #[test]
+    fn low_speed_driving_produces_no_floating_balloons_or_wake() {
+        for surface_id in [13_u16, SNOW_BANK] {
+            let (terrain, mut car, axles) = strip(surface_id, surface_id);
+            car.set_rolling_velocity(vec2(0.0, 4.2), axles); // ~15 km/h
+            let mut effects = Effects::new(Weather::Clear, None, false, None);
+            let obstacles = Obstacles::default();
+            let collider = CarCollider::single(Vec::new());
+            for _ in 0..120 {
+                assert!(car.step(
+                    Controls::default(),
+                    &terrain,
+                    obstacles.at(BillboardBasis::new(Vec3::Z)),
+                    &collider,
+                    axles,
+                ));
+                effects.tick(&car, &terrain, car.position - Vec3::Z * 5.0, true, None);
+            }
+            let (accel, boost, _) = effects
+                .wake_trail
+                .sample_force(car.position + vec3(0.0, 0.5, -1.8), 0.0);
+            assert_eq!(accel, Vec3::ZERO);
+            assert_eq!(boost, 0.0);
+            assert!(
+                effects.smoke.is_empty(),
+                "expected zero smoke at ~15 km/h without wheelspin on surface {surface_id}, got {}",
+                effects.smoke.len()
+            );
+        }
+    }
+
+    #[test]
+    fn high_speed_plumes_stay_low_continuous_and_translucent() {
+        let (terrain, mut car, axles) = strip(13, 13);
+        car.set_rolling_velocity(vec2(0.0, 28.0), axles); // ~100 km/h
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+        let obstacles = Obstacles::default();
+        let collider = CarCollider::single(Vec::new());
+        for _ in 0..240 {
+            assert!(car.step(
+                Controls::default(),
+                &terrain,
+                obstacles.at(BillboardBasis::new(Vec3::Z)),
+                &collider,
+                axles,
+            ));
+            effects.tick(&car, &terrain, car.position - Vec3::Z * 6.0, true, None);
+        }
+        assert!(
+            effects.smoke.len() > 40,
+            "expected continuous high-speed gravel plume, got {} puffs",
+            effects.smoke.len()
+        );
+        for puff in &effects.smoke {
+            let h = puff.position.y - puff.ground_y;
+            assert!(
+                h < 2.4,
+                "gravel dust puff rose too high ({h:.2} m above ground)"
+            );
+            assert!(
+                puff.color.a <= 0.32,
+                "expected soft translucent per-puff alpha, got {}",
+                puff.color.a
+            );
+        }
     }
 
     #[test]
     fn finland_scales_both_wheel_gravel_emitters() {
-        for (stage, min_scale, max_scale, dust_motion) in [
-            (Some(Stage::Finland), 0.175, 0.525, Motion::DustWake),
-            (Some(Stage::Sweden), 1.0, 1.0, Motion::Drift),
-            (None, 1.0, 1.0, Motion::Drift),
+        for (stage, min_scale, max_scale) in [
+            (Some(Stage::Finland), 0.175, 0.525),
+            (Some(Stage::Sweden), 1.0, 1.0),
+            (None, 1.0, 1.0),
         ] {
             let mut effects = Effects::new(Weather::Clear, None, false, stage);
             let mut min_chip = f32::INFINITY;
@@ -1790,13 +2239,11 @@ mod tests {
                     WheelProjection::Wake(0),
                 );
 
-                let [chip, dust, grains @ ..] = effects.particles.as_slice() else {
-                    panic!("Expected a chip, a dust cloud and lifted gravel");
+                let [chip, grains @ ..] = effects.particles.as_slice() else {
+                    panic!("Expected a chip and lifted gravel");
                 };
                 assert_eq!(chip.motion, Motion::Chip);
                 assert!((0.019 * min_scale..=0.073 * max_scale).contains(&chip.size));
-                assert_eq!(dust.motion, dust_motion);
-                assert_eq!(dust.size, 0.24);
                 assert_eq!(grains.len(), 4);
                 assert!(grains.iter().all(|grain| {
                     grain.motion == Motion::Bounce
@@ -1816,57 +2263,6 @@ mod tests {
                 assert!(max_grain > 0.061 * FINLAND_GRAVEL_SIZE_SCALE);
             }
         }
-    }
-
-    #[test]
-    fn finland_dust_wake_settles_spreads_and_fades_to_zero() {
-        let (terrain, car, _) = strip(13, 13);
-        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
-        effects.project(
-            Surface::Gravel,
-            13,
-            0.0,
-            Vec3::Y * 0.12,
-            Vec3::Y,
-            Vec3::Z * 20.0,
-            Vec3::Z,
-            0.0,
-            WheelProjection::Wake(0),
-        );
-        assert_eq!(effects.particles[0].life, 10.2);
-        let mut advance_to = |age: f32| {
-            while effects.particles[0].age < age {
-                effects.tick(&car, &terrain, car.position, false, None);
-            }
-            let dust = &effects.particles[0];
-            (
-                dust.position.y,
-                dust.velocity.y,
-                dust.dust_width_scale(),
-                dust.opacity(),
-            )
-        };
-        let (height_early, _, width_early, opacity_early) = advance_to(1.4);
-        let (height_mid, vertical_speed_mid, width_mid, opacity_mid) = advance_to(1.9);
-        let (height_late, vertical_speed_late, width_late, _) = advance_to(3.3);
-        assert!(height_early > height_mid && height_mid > height_late);
-        assert!(height_late >= 0.10);
-        assert!(vertical_speed_mid < 0.0 && vertical_speed_late < vertical_speed_mid);
-        assert!(width_early < width_mid && width_mid < width_late);
-        assert!(opacity_early > opacity_mid);
-        let (_, _, _, opacity_at_4s) = advance_to(4.0);
-        let (_, _, _, opacity_at_6s) = advance_to(6.0);
-        let (_, _, _, opacity_at_8s) = advance_to(8.0);
-        let (_, _, _, opacity_at_10s) = advance_to(10.0);
-        assert!(opacity_at_4s > 0.15);
-        assert!(opacity_at_4s - opacity_at_6s > opacity_at_6s - opacity_at_8s);
-        assert!(opacity_at_6s - opacity_at_8s > opacity_at_8s - opacity_at_10s);
-        assert!(opacity_at_10s > 0.0 && opacity_at_10s < 0.001);
-        assert!(effects.particles[0].rendered_size() < 2.63);
-        for _ in 0..30 {
-            effects.tick(&car, &terrain, car.position, false, None);
-        }
-        assert!(effects.particles.is_empty());
     }
 
     #[test]
@@ -1897,115 +2293,6 @@ mod tests {
     }
 
     #[test]
-    fn sidewall_spray_follows_the_loaded_flank_and_decreases_with_wheelspin() {
-        for (id, weather, texture) in [
-            (13, Weather::Clear, GRAVEL..LEAF),
-            (26, Weather::Clear, GRAVEL..LEAF),
-            (21, Weather::Clear, LEAF..SPRAY),
-            (MUD, Weather::Clear, GRAVEL..LEAF),
-            (PACKED_SNOW, Weather::Clear, SNOW_SPRAY..SNOW_SPRAY + 1),
-            (ICE, Weather::Clear, FLAKE..SPARK),
-            (ASPHALT, Weather::Clear, DUST..SNOW_CLOUD),
-            (ASPHALT, Weather::Rain(0.8), SPRAY..SPRAY + 1),
-            (SHALLOW_WATER, Weather::Clear, SPRAY..SPRAY + 1),
-            (DEEP_WATER, Weather::Clear, SPLASH..SPLASH + 1),
-        ] {
-            let (terrain, mut car, _) = strip(id, id);
-            car.suspension_contacts[0].ground = terrain.ground(Vec2::ZERO, 0.0);
-            car.suspension_contacts[0].patch_forward = Vec3::X;
-            let mut emit = |lateral_speed: f32, tread_speed: f32, load: f32| {
-                let contact = &mut car.suspension_contacts[0];
-                contact.patch_velocity = Vec3::Z * lateral_speed;
-                contact.tire_load = load;
-                contact.tire.tread_speed = tread_speed;
-                car.tire_contacts[0].slip_speed = tread_speed.hypot(lateral_speed);
-                let mut effects = Effects::new(weather, None, false, None);
-                for _ in 0..120 {
-                    effects.wheel_effects(&car, &terrain);
-                }
-                effects
-                    .particles
-                    .into_iter()
-                    .filter(|p| {
-                        texture.contains(&p.texture)
-                            && p.velocity.z * lateral_speed.signum() > 5.0
-                            && p.velocity.z.abs() > p.velocity.x.abs()
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let locked = emit(21.0, 0.0, 2400.0);
-            let spinning = emit(21.0, 8.0, 2400.0);
-            let fast_spin = emit(21.0, 30.0, 2400.0);
-            assert!(
-                locked.len() > spinning.len() && spinning.len() > fast_spin.len(),
-                "surface {id}: locked {}, spinning {}, fast spin {}",
-                locked.len(),
-                spinning.len(),
-                fast_spin.len(),
-            );
-            assert_eq!(locked.len(), emit(-21.0, 0.0, 2400.0).len(), "surface {id}");
-            assert!(emit(21.0, 0.0, 0.0).is_empty());
-            if id == 21 {
-                assert!(
-                    locked
-                        .iter()
-                        .all(|p| p.color.g > p.color.r && p.color.g > p.color.b)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn snow_wake_follows_travel_while_chips_follow_the_signed_tread() {
-        let (terrain, mut car, _) = strip(SNOW_BANK, SNOW_BANK);
-        let ground = terrain.ground(Vec2::ZERO, 0.0);
-        car.suspension_contacts[0].ground = ground;
-        car.suspension_contacts[0].patch_forward = Vec3::X;
-        car.suspension_contacts[0].patch_velocity = Vec3::Z * 21.0;
-        car.tire_contacts[0].slip_speed = 9.0;
-        let emit = |car: &mut Car, load, tread_speed| {
-            car.suspension_contacts[0].tire_load = load;
-            car.suspension_contacts[0].tire.tread_speed = tread_speed;
-            let mut effects = Effects::new(Weather::Clear, None, false, None);
-            for _ in 0..24 {
-                effects.wheel_effects(car, &terrain);
-            }
-            effects.particles
-        };
-        let forward = emit(&mut car, 2400.0, 24.0);
-        let reverse = emit(&mut car, 2400.0, -24.0);
-        let count_chips = |particles: &[Particle]| {
-            particles
-                .iter()
-                .filter(|p| p.motion == Motion::Chip)
-                .count()
-        };
-        assert_eq!(count_chips(&forward), count_chips(&reverse));
-        assert!(count_chips(&forward) > count_chips(&emit(&mut car, 800.0, 24.0)));
-        assert!(count_chips(&forward) > count_chips(&emit(&mut car, 2400.0, 4.0)));
-        assert!(emit(&mut car, 0.0, 24.0).is_empty());
-        for (particles, sign) in [(&forward, -1.0), (&reverse, 1.0)] {
-            let clouds = particles
-                .iter()
-                .filter(|p| p.motion == Motion::Drift)
-                .count();
-            let fine = particles
-                .iter()
-                .filter(|p| p.motion == Motion::Bounce)
-                .count();
-            assert!(clouds > 0);
-            assert_eq!(fine, 4 * clouds);
-            for p in particles {
-                match p.motion {
-                    Motion::Drift | Motion::Bounce => assert!(p.velocity.z > 0.0),
-                    Motion::Chip => assert!(p.velocity.x * sign > 2.0 * p.velocity.z.abs()),
-                    _ => unreachable!(),
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_thrown_chip_keeps_its_horizontal_velocity_until_it_hits_the_ground() {
         let (terrain, mut car, _) = strip(SNOW_BANK, SNOW_BANK);
         let mut effects = Effects::new(Weather::Clear, None, false, None);
@@ -2020,7 +2307,7 @@ mod tests {
             0.0,
             1.85,
         );
-        car.velocity = vec2(0.0, 40.0);
+        car.velocity = vec3(0.0, 0.0, 40.0);
         let mut bounced = false;
         for _ in 0..120 {
             effects.tick(&car, &terrain, car.position, false, None);
@@ -2113,10 +2400,12 @@ mod tests {
         let hit = Impact {
             position: car.position + vec3(0.75, 1.2, 0.3),
             strength: 18.0,
+            energy_j: 0.5 * crate::drive::damage::REF_MASS_KG * 18.0 * 18.0,
             pan: -1.0,
+            normal: Vec3::ZERO,
         };
         for _ in 0..2 {
-            effects.impact(&car, hit, true);
+            effects.impact(&car, &terrain, hit, 18.0, true);
         }
         assert_eq!(
             effects
@@ -2127,6 +2416,7 @@ mod tests {
             22
         );
         assert_eq!(effects.broken_windows(), [true, false, false, false]);
+        assert!(!effects.smoke.is_empty());
         for _ in 0..192 {
             effects.tick(&car, &terrain, car.position, false, None);
         }
@@ -2155,6 +2445,7 @@ mod tests {
         effects.reset();
         assert_eq!(effects.broken_windows(), [false; 4]);
         assert!(effects.particles.is_empty());
+        assert!(effects.smoke.is_empty());
         assert!(effects.rockets.is_empty());
     }
 

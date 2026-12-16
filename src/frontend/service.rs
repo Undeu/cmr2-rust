@@ -1,8 +1,11 @@
-use macroquad::prelude::*;
+use std::{collections::BTreeMap, sync::OnceLock};
+
+use crate::gfx::*;
+use serde::Deserialize;
 
 use super::{
     assets::{Assets, SERVICE},
-    menu::{Action, CARS, PARTS, Page, Row, Settings},
+    menu::{Action, CARS, PARTS, Page, Row, Selection, Settings},
     view::{Canvas, Frame, PORTRAIT_WIDTH, View},
 };
 
@@ -84,8 +87,9 @@ fn tabs(
     widths: [f32; 6],
     championship: bool,
     portrait: bool,
+    start_x: f32,
 ) -> impl Iterator<Item = (Page, Rect)> {
-    let mut x = if portrait { 24.0 } else { 28.0 };
+    let mut x = if portrait { 24.0 } else { start_x };
     PAGES
         .into_iter()
         .enumerate()
@@ -122,7 +126,7 @@ fn tab_layout(
     }
     let widths = PAGES
         .map(|page| c.text_width(&view.service_regular, label(page, language), size) + padding);
-    (tabs(widths, championship, portrait).collect(), size)
+    (tabs(widths, championship, portrait, c.left_edge()).collect(), size)
 }
 
 pub fn tab_at(
@@ -149,7 +153,48 @@ pub fn row_at(point: Vec2, count: usize) -> Option<usize> {
     (row < count).then_some(row)
 }
 
-pub fn draw_portrait(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Result<()> {
+#[derive(Clone, Debug, Deserialize)]
+pub struct StageMeta {
+    pub location: String,
+    pub hour: String,
+    pub length_km: String,
+    pub surfaces: Vec<(String, u8)>,
+    pub map_pos: [f32; 2],
+    pub temp_c: i32,
+    pub temp_frac: f32,
+    pub forecast: [String; 3],
+}
+
+fn stages_meta_db() -> &'static BTreeMap<String, Vec<StageMeta>> {
+    static DB: OnceLock<BTreeMap<String, Vec<StageMeta>>> = OnceLock::new();
+    DB.get_or_init(|| {
+        serde_json::from_str(include_str!("../../data/stages_meta.json"))
+            .expect("valid data/stages_meta.json")
+    })
+}
+
+pub fn stage_meta(country_index: usize, stage_index: usize) -> Option<&'static StageMeta> {
+    let (code, _) = super::menu::COUNTRIES.get(country_index)?;
+    stages_meta_db().get(*code)?.get(stage_index)
+}
+
+fn surface_label<'a>(kind: &str, text: &'a [String]) -> &'a str {
+    match kind {
+        "gravel" => &text[0xd5],
+        "tarmac" => &text[0xd4],
+        "snow" => &text[0xd6],
+        "sand" => &text[0xd7],
+        _ => &text[0xd8], // mud
+    }
+}
+
+pub fn draw_portrait(
+    view: &View,
+    assets: &mut Assets,
+    frame: &Frame<'_>,
+    car_state: &crate::drive::PersistentCarState,
+    repair_selection: &[bool; crate::drive::damage::PART_COUNT],
+) -> crate::Result<()> {
     clear_background(BACKGROUND);
     let c = Canvas::responsive();
     let portrait = Canvas::portrait();
@@ -276,15 +321,27 @@ pub fn draw_portrait(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> cra
             0.90,
             TEXT,
         );
-        c.text(
-            &view.service_regular,
-            &[
+        let part_idx = (index + 1).min(crate::drive::damage::PART_COUNT - 1);
+        let part_id = crate::drive::damage::PartId::ALL[part_idx];
+        let damage_pct = car_state.damage.percent(part_id);
+        let repair_mins = car_state.damage.repair_minutes(part_id);
+        let selected_for_repair = repair_selection[part_idx];
+        let status_text = if repair_mins == 0 {
+            [
                 "No repairs needed",
                 "Aucune réparation nécessaire",
                 "Sin reparaciones",
                 "Nessuna riparazione",
                 "Keine Reparaturen nötig",
-            ][language],
+            ][language]
+                .to_owned()
+        } else {
+            let mark = if selected_for_repair { "[X] " } else { "[ ] " };
+            format!("{mark}{damage_pct}%  ({repair_mins} min)")
+        };
+        c.text(
+            &view.service_regular,
+            &status_text,
             41.0,
             art.bottom() + 31.0,
             0.75,
@@ -327,6 +384,14 @@ pub fn draw_portrait(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> cra
                 0.85,
                 TEXT,
             );
+            if frame.page == Page::ServiceStart
+                && let Some((datetime, locale)) = stage_schedule_briefing(rally)
+            {
+                let bx = if portrait { 42.0 } else { 42.0 };
+                let by = if portrait { 359.0 } else { 382.0 };
+                c.text(&view.service_small, &datetime, bx, by, 0.62, TEXT);
+                c.text(&view.service_small, &locale, bx, by + 16.0, 0.58, TEXT);
+            }
         }
     }
 
@@ -415,10 +480,11 @@ pub fn draw_tabs(view: &View, c: &Canvas, frame: &Frame<'_>) {
         );
     }
     if !Canvas::portrait() {
+        let right_col = c.right_edge() - 162.0;
         let pilot = format!("{} 1", frame.text.service[0x4a]);
         let y = 40.0 - height * 0.5;
-        c.text(&view.service_regular, &pilot, 450.0, y, size, TEXT);
-        let x = 450.0 + c.text_width(&view.service_regular, &pilot, size) + 2.0;
+        c.text(&view.service_regular, &pilot, right_col, y, size, TEXT);
+        let x = right_col + c.text_width(&view.service_regular, &pilot, size) + 2.0;
         c.hairline(Rect::new(x, 28.0, 0.25, 24.0), TEXT);
         c.text(
             &view.service_regular,
@@ -440,11 +506,14 @@ pub fn page_row_at(page: Page, point: Vec2, count: usize) -> Option<usize> {
         }
         return row_at(point, count);
     }
+    let c = Canvas::service();
+    let right_col = c.right_edge() - 162.0;
+    let center_x = c.width() * 0.5 - 81.0;
     let (x, y, width, height) = match page {
-        Page::Parts => (450.0, 170.0, 162.0, 24.0),
-        Page::ServiceSave => (240.0, 240.0, 162.0, 24.0),
+        Page::Parts => (right_col, 170.0, 162.0, 24.0),
+        Page::ServiceSave => (center_x, 240.0, 162.0, 24.0),
         Page::Weather => return None,
-        Page::ServiceExit => (240.0, 214.0, 162.0, 24.0),
+        Page::ServiceExit => (center_x, 214.0, 162.0, 24.0),
         _ => return None,
     };
     let rect = Rect::new(x, y, width, height * count as f32);
@@ -498,27 +567,90 @@ pub fn paragraph(view: &View, c: &Canvas, lines: &[String], x: f32, y: f32, widt
     }
 }
 
-pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Result<()> {
+fn stage_schedule_briefing(rally: &super::menu::Selection) -> Option<(String, String)> {
+    let (code, _) = super::menu::COUNTRIES.get(rally.country)?;
+    let entry = crate::drive::championship_calendar::ChampionshipCalendar::wrc_2000()
+        .stage_by_code(code, (rally.stage + 1) as u8)?;
+    Some((
+        format!("{}  {}", entry.stage.date, entry.stage.local_time),
+        entry.stage.locale.clone(),
+    ))
+}
+
+pub enum WeatherHit {
+    ToggleZoom,
+    PreviewStage(usize),
+}
+
+pub fn weather_map_rect(c: &Canvas) -> Rect {
+    let left = c.left_edge();
+    let right_col = c.right_edge() - 162.0;
+    let map_w = (right_col - left - 110.0).clamp(256.0, 340.0);
+    Rect::new(left, 114.0, map_w, 246.0)
+}
+
+pub fn weather_stage_row_rect(c: &Canvas, idx: usize) -> Rect {
+    let right_col = c.right_edge() - 162.0;
+    Rect::new(right_col, 292.0 + idx as f32 * 24.0, 162.0, 24.0)
+}
+
+pub fn weather_hit(c: &Canvas, point: Vec2, rally: &Selection) -> Option<WeatherHit> {
+    if weather_map_rect(c).contains(point) {
+        return Some(WeatherHit::ToggleZoom);
+    }
+    if rally.is_multi_stage() {
+        let pair_start = (rally.stage / 2) * 2;
+        let stages = rally.rally_stages();
+        let pair: Vec<usize> = stages
+            .iter()
+            .copied()
+            .filter(|&s| s >= pair_start && s < pair_start + 2)
+            .collect();
+        for (idx, &stage_idx) in pair.iter().enumerate() {
+            if weather_stage_row_rect(c, idx).contains(point) {
+                return Some(WeatherHit::PreviewStage(stage_idx));
+            }
+        }
+    } else if weather_stage_row_rect(c, 0).contains(point) {
+        return Some(WeatherHit::ToggleZoom);
+    }
+    None
+}
+
+pub fn draw(
+    view: &View,
+    assets: &mut Assets,
+    frame: &Frame<'_>,
+    car_state: &crate::drive::PersistentCarState,
+    repair_selection: &[bool; crate::drive::damage::PART_COUNT],
+) -> crate::Result<()> {
     if Canvas::portrait() {
-        return draw_portrait(view, assets, frame);
+        return draw_portrait(view, assets, frame, car_state, repair_selection);
     }
     clear_background(BACKGROUND);
     let c = Canvas::service();
+    let left = c.left_edge();
+    let right_col = c.right_edge() - 162.0;
+    let center_x = c.width() * 0.5;
     draw_tabs(view, &c, frame);
     let text = &frame.text.service;
     match frame.page {
         Page::ServiceStart => {
-            c.centered(&view.service_regular, &text[0x131], 320.0, 231.0, 0.5, TEXT);
+            c.centered(&view.service_regular, &text[0x131], center_x, 231.0, 0.5, TEXT);
+            if let Some((datetime, locale)) = stage_schedule_briefing(frame.rally) {
+                c.centered(&view.service_small, &datetime, center_x, 258.0, 0.55, TEXT);
+                c.centered(&view.service_small, &locale, center_x, 276.0, 0.52, TEXT);
+            }
         }
         Page::ServiceSave => {
-            c.centered(&view.service_regular, &text[0x132], 320.0, 215.0, 0.5, TEXT);
+            c.centered(&view.service_regular, &text[0x132], center_x, 215.0, 0.5, TEXT);
             for (i, row) in frame.rows.iter().enumerate() {
                 rule_row(
                     view,
                     assets,
                     &c,
                     &row.label,
-                    Rect::new(240.0, 240.0 + i as f32 * 24.0, 162.0, 24.0),
+                    Rect::new(center_x - 81.0, 240.0 + i as f32 * 24.0, 162.0, 24.0),
                     i,
                     frame.selection,
                     frame.time,
@@ -526,14 +658,21 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
             }
         }
         Page::ServiceExit => {
-            c.text(&view.service_regular, &text[0x133], 240.0, 190.0, 0.5, TEXT);
+            c.text(
+                &view.service_regular,
+                &text[0x133],
+                center_x - 81.0,
+                190.0,
+                0.5,
+                TEXT,
+            );
             for (i, row) in frame.rows.iter().enumerate() {
                 rule_row(
                     view,
                     assets,
                     &c,
                     &row.label,
-                    Rect::new(240.0, 214.0 + i as f32 * 24.0, 162.0, 24.0),
+                    Rect::new(center_x - 81.0, 214.0 + i as f32 * 24.0, 162.0, 24.0),
                     i,
                     frame.selection,
                     frame.time,
@@ -543,44 +682,116 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
         Page::Weather => {
             let rally = frame.rally;
             let pack = rally.service_pack();
-            let map = Rect::new(28.0, 114.0, 256.0, 246.0);
+            let shown_stage = if rally.is_multi_stage() {
+                frame.service_preview_stage
+            } else {
+                rally.stage
+            };
+            let map = weather_map_rect(&c);
             let main = assets.texture(&pack, "mainmap.tga")?;
-            if frame.service_zoom {
-                let route =
-                    assets.texture(&pack, &format!("{}.tga", rally.stage_name(rally.stage)))?;
-                c.rect(map, color_u8!(164, 210, 173, 255));
-                c.sprite(&route, Rect::new(map.x, map.y, 170.67, 218.0), WHITE);
-                c.sprite(&main, Rect::new(216.0, 124.0, 59.0, 57.0), WHITE);
-                c.text(&view.service_small, &text[0x136], 41.0, 130.0, 0.5, TEXT);
-                c.rect(
-                    Rect::new(41.0, 141.0, 98.0, 40.0),
-                    color_u8!(123, 157, 132, 255),
-                );
-                for (icon, x) in [("bright", 51.0), ("clear", 112.0)] {
-                    c.sprite(
-                        &assets.texture(SERVICE, &format!("{icon}.tga"))?,
-                        Rect::new(x, 151.0, 18.0, 18.0),
-                        WHITE,
+            let meta = stage_meta(rally.country, shown_stage);
+            let (nx, ny) = meta.map_or((0.50_f32, 0.50_f32), |m| (m.map_pos[0], m.map_pos[1]));
+            let t = frame.service_zoom_t.clamp(0.0, 1.0);
+            let ease = t * t * (3.0 - 2.0 * t);
+            let orange = color_u8!(255, 82, 0, 255);
+            let green_bg = color_u8!(164, 210, 173, 255);
+            if ease <= 0.001 {
+                c.sprite(&main, map, WHITE);
+                if rally.country == 0 && shown_stage < 10 {
+                    c.rect(
+                        Rect::new(map.x + nx * map.w, map.y + ny * map.h, 10.0, 9.0),
+                        orange,
                     );
                 }
-                c.sprite(
-                    &assets.texture(SERVICE, "arrow.tga")?,
-                    Rect::new(86.0, 158.0, 8.0, 7.0),
-                    BLACK,
+            } else if ease < 0.60 {
+                // Phase 1 of PC zoom animation: crop-zoom into `mainmap` and expand orange stage square.
+                let u = ease / 0.60;
+                let tw = main.width();
+                let th = main.height();
+                let zoom = 1.0 + u * 2.4;
+                let src_w = tw / zoom;
+                let src_h = th / zoom;
+                let src_x = (nx * tw - src_w * 0.5).clamp(0.0, (tw - src_w).max(0.0));
+                let src_y = (ny * th - src_h * 0.5).clamp(0.0, (th - src_h).max(0.0));
+                c.crop(&main, map, Rect::new(src_x, src_y, src_w, src_h), WHITE);
+                let mx = (map.x + nx * map.w) + (map.x - (map.x + nx * map.w)) * u;
+                let my = (map.y + ny * map.h) + (map.y - (map.y + ny * map.h)) * u;
+                let mw = 10.0 + (map.w - 10.0) * u;
+                let mh = 9.0 + (map.h - 9.0) * u;
+                c.rect(
+                    Rect::new(mx, my, mw, mh),
+                    Color::new(orange.r, orange.g, orange.b, 0.85),
                 );
             } else {
-                c.sprite(&main, map, WHITE);
-            }
-            // Measured position for the Finland 1 reference.
-            // Finland 1 reference: Mikkeli, southeast of the country map.
-            if rally.country == 0 && rally.stage == 0 {
-                let marker = if frame.service_zoom {
-                    Rect::new(250.0, 158.0, 4.0, 4.0)
+                // Phase 2: reveal green stage detail panel with weather forecast & minimap.
+                let v = ((ease - 0.60) / 0.40).clamp(0.0, 1.0);
+                let route =
+                    assets.texture(&pack, &format!("{}.tga", rally.stage_name(shown_stage)))?;
+                let bg = Color::new(
+                    orange.r + (green_bg.r - orange.r) * v,
+                    orange.g + (green_bg.g - orange.g) * v,
+                    orange.b + (green_bg.b - orange.b) * v,
+                    1.0,
+                );
+                c.rect(map, bg);
+                let fade = Color::new(1.0, 1.0, 1.0, v);
+                let text_fade = Color::new(TEXT.r, TEXT.g, TEXT.b, v);
+                c.sprite(&route, Rect::new(map.x, map.y + 18.0, 180.0, 218.0), fade);
+                c.sprite(
+                    &main,
+                    Rect::new(map.right() - 72.0, map.y + 10.0, 62.0, 58.0),
+                    fade,
+                );
+                c.text(
+                    &view.service_small,
+                    &text[0x136],
+                    map.x + 13.0,
+                    130.0,
+                    0.5,
+                    text_fade,
+                );
+                let second_of_pair = shown_stage % 2 == 1;
+                let box_x = if second_of_pair {
+                    map.x + 69.0
                 } else {
-                    Rect::new(176.0, 267.0, 10.0, 9.0)
+                    map.x + 13.0
                 };
-                c.rect(marker, color_u8!(255, 82, 0, 255));
+                c.rect(
+                    Rect::new(box_x, 141.0, 112.0, 40.0),
+                    Color::new(123.0 / 255.0, 157.0 / 255.0, 132.0 / 255.0, v),
+                );
+                let default_forecast = ["clear", "clear", "clear"];
+                for i in 0..3 {
+                    let icon = meta
+                        .map(|m| m.forecast[i].as_str())
+                        .unwrap_or(default_forecast[i]);
+                    let ix = map.x + 23.0 + i as f32 * 56.0;
+                    c.sprite(
+                        &assets.texture(SERVICE, &format!("{icon}.tga"))?,
+                        Rect::new(ix, 151.0, 18.0, 18.0),
+                        fade,
+                    );
+                    if i < 2 {
+                        c.sprite(
+                            &assets.texture(SERVICE, "arrow.tga")?,
+                            Rect::new(ix + 31.0, 158.0, 8.0, 7.0),
+                            Color::new(0.0, 0.0, 0.0, v),
+                        );
+                    }
+                }
+                if rally.country == 0 && shown_stage < 10 {
+                    c.rect(
+                        Rect::new(
+                            map.right() - 72.0 + nx * 62.0,
+                            map.y + 10.0 + ny * 58.0,
+                            4.0,
+                            4.0,
+                        ),
+                        Color::new(orange.r, orange.g, orange.b, v),
+                    );
+                }
             }
+            let icon_col_x = map.right() + 26.0;
             for (i, icon) in ["bright", "clear", "cloudy", "drizzle", "rain", "storm"]
                 .iter()
                 .enumerate()
@@ -588,13 +799,13 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
                 let y = 114.0 + i as f32 * 47.0;
                 c.sprite(
                     &assets.texture(SERVICE, &format!("{icon}.tga"))?,
-                    Rect::new(298.0, y - 5.0, 25.0, 25.0),
+                    Rect::new(icon_col_x - 12.0, y - 5.0, 25.0, 25.0),
                     WHITE,
                 );
                 c.centered(
                     &view.service_small,
                     &text[0x9d + i],
-                    310.0,
+                    icon_col_x,
                     y + 24.0,
                     0.5,
                     TEXT,
@@ -631,50 +842,85 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
             .enumerate()
             {
                 c.rect(
-                    Rect::new(28.0 + i as f32 * 256.0 / 11.0, 367.0, 256.0 / 11.0, 12.0),
+                    Rect::new(map.x + i as f32 * map.w / 11.0, 367.0, map.w / 11.0, 12.0),
                     Color::from_rgba(rgb[0], rgb[1], rgb[2], 255),
                 );
             }
-            if rally.country == 0 {
-                c.text(&view.service_regular, "6°c", 117.0, 369.0, 0.5, TEXT);
+            if let Some(m) = meta {
+                let temp_str = format!("{}°c", m.temp_c);
+                c.centered(
+                    &view.service_regular,
+                    &temp_str,
+                    map.x + map.w * m.temp_frac,
+                    369.0,
+                    0.5,
+                    TEXT,
+                );
             }
             paragraph(
                 view,
                 &c,
                 &text[0xd9 + rally.country * 4..0xdd + rally.country * 4],
-                28.0,
+                left,
                 404.0,
-                330.0,
+                map.w + 48.0,
             );
             let banner = assets.texture(
                 &pack,
                 &format!("b{}.tga", super::menu::COUNTRIES[rally.country].0),
             )?;
-            c.sprite(&banner, Rect::new(450.0, 111.0, 84.0, 57.0), WHITE);
-            c.text(
-                &view.service_regular,
-                &format!("{} {}", text[0x9b], rally.stage + 1),
-                450.0,
-                180.0,
-                0.5,
-                TEXT,
-            );
-            if rally.country == 0 && rally.stage == 0 {
-                for (i, line) in [
-                    format!("{}: Mikkeli", text[0xff]),
-                    format!("{}: 06.00", text[0xfb]),
-                    format!("{}: 5.0km", text[0xfc]),
+            c.sprite(&banner, Rect::new(right_col, 111.0, 84.0, 57.0), WHITE);
+            if rally.is_single_rally() {
+                let total = rally.rally_stages().len().max(1);
+                let day = shown_stage / 4 + 1;
+                let day_lbl = if frame.config.language == 1 {
+                    format!("Jour {day}")
+                } else {
+                    format!("Day {day}")
+                };
+                let stage_lbl = format!(
+                    "{} {} {} {}",
+                    text[0x9b],
+                    shown_stage + 1,
+                    if frame.config.language == 1 { "de" } else { "of" },
+                    total
+                );
+                c.text(&view.service_regular, &day_lbl, right_col, 180.0, 0.5, TEXT);
+                let sep_x = right_col + c.text_width(&view.service_regular, &day_lbl, 0.5) + 4.0;
+                c.hairline(Rect::new(sep_x, 174.0, 0.5, 22.0), TEXT);
+                c.text(
+                    &view.service_regular,
+                    &stage_lbl,
+                    sep_x + 4.0,
+                    180.0,
+                    0.5,
+                    TEXT,
+                );
+            } else {
+                c.text(
+                    &view.service_regular,
+                    &format!("{} {}", text[0x9b], shown_stage + 1),
+                    right_col,
+                    180.0,
+                    0.5,
+                    TEXT,
+                );
+            }
+            if let Some(m) = meta {
+                let mut lines = vec![
+                    format!("{}: {}", text[0xff], m.location),
+                    format!("{}: {}", text[0xfb], m.hour),
+                    format!("{}: {}", text[0xfc], m.length_km),
                     format!("{}:", text[0xfd]),
-                    format!("80% {}", text[0xd5]),
-                    format!("20% {}", text[0xd8]),
-                ]
-                .iter()
-                .enumerate()
-                {
+                ];
+                for (kind, pct) in &m.surfaces {
+                    lines.push(format!("{pct}% {}", surface_label(kind, text)));
+                }
+                for (i, line) in lines.iter().enumerate() {
                     c.text(
                         &view.service_small,
                         line,
-                        450.0,
+                        right_col,
                         203.0 + i as f32 * 14.0,
                         0.5,
                         TEXT,
@@ -683,24 +929,50 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
             } else {
                 c.text(
                     &view.service_small,
-                    &rally.stage_name(rally.stage),
-                    450.0,
+                    &rally.stage_name(shown_stage),
+                    right_col,
                     203.0,
                     0.5,
                     TEXT,
                 );
             }
-            rule_row(
-                view,
-                assets,
-                &c,
-                &format!("{} {}", text[0x9b], rally.stage + 1),
-                Rect::new(450.0, 292.0, 162.0, 24.0),
-                0,
-                if frame.service_zoom { 0 } else { usize::MAX },
-                frame.time,
-            )?;
-            c.text(&view.service_small, &text[0x13e], 450.0, 373.0, 0.5, TEXT);
+            if rally.is_multi_stage() {
+                let pair_start = (rally.stage / 2) * 2;
+                let stages = rally.rally_stages();
+                let pair: Vec<usize> = stages
+                    .iter()
+                    .copied()
+                    .filter(|&s| s >= pair_start && s < pair_start + 2)
+                    .collect();
+                for (idx, &stage_idx) in pair.iter().enumerate() {
+                    let selected_idx = pair
+                        .iter()
+                        .position(|&s| s == shown_stage)
+                        .unwrap_or(0);
+                    rule_row(
+                        view,
+                        assets,
+                        &c,
+                        &format!("{} {}", text[0x9b], stage_idx + 1),
+                        weather_stage_row_rect(&c, idx),
+                        idx,
+                        selected_idx,
+                        frame.time,
+                    )?;
+                }
+            } else {
+                rule_row(
+                    view,
+                    assets,
+                    &c,
+                    &format!("{} {}", text[0x9b], rally.stage + 1),
+                    Rect::new(right_col, 292.0, 162.0, 24.0),
+                    0,
+                    if frame.service_zoom { 0 } else { usize::MAX },
+                    frame.time,
+                )?;
+            }
+            c.text(&view.service_small, &text[0x13e], right_col, 373.0, 0.5, TEXT);
         }
         Page::Parts => {
             // The model and lower technical panel are rendered by SetupView.
@@ -710,7 +982,7 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
                     assets,
                     &c,
                     &row.label,
-                    Rect::new(450.0, 170.0 + i as f32 * 24.0, 162.0, 24.0),
+                    Rect::new(right_col, 170.0 + i as f32 * 24.0, 162.0, 24.0),
                     i,
                     frame.selection,
                     frame.time,
@@ -723,7 +995,7 @@ pub fn draw(view: &View, assets: &mut Assets, frame: &Frame<'_>) -> crate::Resul
         c.centered(
             &view.service_small,
             message.split('^').next().unwrap_or_default(),
-            320.0,
+            center_x,
             464.0,
             0.5,
             TEXT,
@@ -764,7 +1036,7 @@ mod tests {
         assert_eq!(next(Page::Weather, 1, false, false), Page::Parts);
         for championship in [false, true] {
             let visible: Vec<_> =
-                tabs([19.0, 33.0, 43.0, 37.0, 27.0, 19.0], championship, false).collect();
+                tabs([19.0, 33.0, 43.0, 37.0, 27.0, 19.0], championship, false, 28.0).collect();
             for pair in visible.windows(2) {
                 assert!(pair[0].1.right() <= pair[1].1.x);
             }
@@ -792,5 +1064,47 @@ mod tests {
         assert!((selection_tint(0.0).r - 1.0).abs() < 0.001);
         assert!((selection_tint(0.3).r - 128.0 / 255.0).abs() < 0.001);
         assert!((selection_tint(0.6).r - selection_tint(0.0).r).abs() < 0.001);
+    }
+
+    #[test]
+    fn weather_hit_matches_map_and_stage_row_rects() {
+        let c = Canvas::service();
+        let map = weather_map_rect(&c);
+        assert!(map.w >= 256.0 && map.h == 246.0);
+        let single_stage = Selection::default();
+        assert!(matches!(
+            weather_hit(&c, map.center(), &single_stage),
+            Some(WeatherHit::ToggleZoom)
+        ));
+        let row0 = weather_stage_row_rect(&c, 0);
+        assert!(matches!(
+            weather_hit(&c, row0.center(), &single_stage),
+            Some(WeatherHit::ToggleZoom)
+        ));
+        let rally = Selection {
+            mode: 0x0d,
+            country: 0,
+            stage: 0,
+            ..Selection::default()
+        };
+        let row1 = weather_stage_row_rect(&c, 1);
+        assert!(matches!(
+            weather_hit(&c, row1.center(), &rally),
+            Some(WeatherHit::PreviewStage(1))
+        ));
+    }
+
+    #[test]
+    fn stages_meta_covers_all_eight_countries_and_fixes_kuopio() {
+        for (country_idx, &(code, stage_count)) in super::super::menu::COUNTRIES.iter().enumerate()
+        {
+            for stage_idx in 0..stage_count {
+                let meta = stage_meta(country_idx, stage_idx)
+                    .unwrap_or_else(|| panic!("missing metadata for {code} stage {}", stage_idx + 1));
+                assert!(!meta.location.is_empty());
+                assert!(!meta.surfaces.is_empty());
+            }
+        }
+        assert_eq!(stage_meta(0, 1).unwrap().location, "Kuopio");
     }
 }

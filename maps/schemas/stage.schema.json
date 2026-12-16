@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cmr2-rust.local/schemas/stage.schema.json",
+  "title": "CMR2-Rust SDK Map Stage Manifest",
+  "description": "Shared JSON Schema for stage.json between Rust (src/drive/map_sdk/schema.rs) and Python (tools/map_sdk.py).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "id",
+    "name",
+    "start",
+    "heading",
+    "route",
+    "layers"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "start": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "number"
+      }
+    },
+    "heading": {
+      "type": "number"
+    },
+    "route": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "position"
+        ],
+        "properties": {
+          "position": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          },
+          "split": {
+            "type": "boolean"
+          },
+          "call": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "kind",
+          "vertices"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "terrain",
+              "scenery",
+              "collision"
+            ]
+          },
+          "surface": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "image": {
+            "type": "string",
+            "minLength": 1
+          },
+          "repeat": {
+            "type": "boolean"
+          },
+          "utility_pole": {
+            "type": "string",
+            "minLength": 1
+          },
+          "vertices": {
+            "type": "array",
+            "minItems": 3,
+            "items": {
+              "type": "array",
+              "minItems": 5,
+              "maxItems": 5,
+              "items": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

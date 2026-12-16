@@ -1,0 +1,102 @@
+{
+  "fin": [
+    { "location": "Mikkeli", "hour": "06.00", "length_km": "5.0km", "surfaces": [["gravel", 80], ["mud", 20]], "map_pos": [0.58, 0.62], "temp_c": 4, "temp_frac": 0.34, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Kuopio", "hour": "12.00", "length_km": "4.9km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.60, 0.50], "temp_c": 17, "temp_frac": 0.54, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Joensuu", "hour": "14.00", "length_km": "2.0km", "surfaces": [["gravel", 75], ["mud", 25]], "map_pos": [0.68, 0.56], "temp_c": 14, "temp_frac": 0.48, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Mikkeli", "hour": "16.00", "length_km": "5.0km", "surfaces": [["gravel", 86], ["mud", 14]], "map_pos": [0.58, 0.62], "temp_c": 15, "temp_frac": 0.50, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Kemijarvi", "hour": "08.00", "length_km": "5.0km", "surfaces": [["gravel", 80], ["mud", 20]], "map_pos": [0.60, 0.25], "temp_c": 9, "temp_frac": 0.40, "forecast": ["clear", "cloudy", "cloudy"] },
+    { "location": "Rovaniemi", "hour": "12.00", "length_km": "5.0km", "surfaces": [["gravel", 90], ["mud", 10]], "map_pos": [0.52, 0.27], "temp_c": 14, "temp_frac": 0.48, "forecast": ["clear", "cloudy", "cloudy"] },
+    { "location": "Kittila", "hour": "15.00", "length_km": "5.0km", "surfaces": [["gravel", 90], ["mud", 10]], "map_pos": [0.46, 0.20], "temp_c": 12, "temp_frac": 0.45, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Kemijarvi", "hour": "21.00", "length_km": "5.0km", "surfaces": [["gravel", 80], ["mud", 20]], "map_pos": [0.60, 0.25], "temp_c": 6, "temp_frac": 0.36, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Jamsa", "hour": "08.00", "length_km": "5.1km", "surfaces": [["gravel", 40], ["mud", 60]], "map_pos": [0.48, 0.62], "temp_c": 10, "temp_frac": 0.42, "forecast": ["cloudy", "drizzle", "cloudy"] },
+    { "location": "Tampere", "hour": "12.00", "length_km": "1.9km", "surfaces": [["gravel", 50], ["mud", 50]], "map_pos": [0.42, 0.64], "temp_c": 16, "temp_frac": 0.52, "forecast": ["cloudy", "drizzle", "cloudy"] }
+  ],
+  "gre": [
+    { "location": "Skourta", "hour": "16.15", "length_km": "4.8km", "surfaces": [["gravel", 90], ["tarmac", 10]], "map_pos": [0.52, 0.56], "temp_c": 28, "temp_frac": 0.74, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Klidi", "hour": "09.20", "length_km": "4.6km", "surfaces": [["gravel", 95], ["tarmac", 5]], "map_pos": [0.50, 0.52], "temp_c": 24, "temp_frac": 0.66, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Thiva", "hour": "12.45", "length_km": "4.9km", "surfaces": [["gravel", 85], ["tarmac", 15]], "map_pos": [0.48, 0.50], "temp_c": 31, "temp_frac": 0.80, "forecast": ["bright", "bright", "clear"] },
+    { "location": "Kineta", "hour": "19.55", "length_km": "4.4km", "surfaces": [["gravel", 90], ["tarmac", 10]], "map_pos": [0.46, 0.62], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "cloudy"] },
+    { "location": "Bauxites", "hour": "08.05", "length_km": "5.2km", "surfaces": [["gravel", 100]], "map_pos": [0.40, 0.42], "temp_c": 23, "temp_frac": 0.64, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Karoutes", "hour": "11.15", "length_km": "5.0km", "surfaces": [["gravel", 95], ["tarmac", 5]], "map_pos": [0.38, 0.44], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "bright", "clear"] },
+    { "location": "Drimea", "hour": "15.10", "length_km": "4.7km", "surfaces": [["gravel", 90], ["tarmac", 10]], "map_pos": [0.44, 0.36], "temp_c": 32, "temp_frac": 0.82, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Pavliani", "hour": "22.10", "length_km": "4.5km", "surfaces": [["gravel", 100]], "map_pos": [0.42, 0.34], "temp_c": 18, "temp_frac": 0.56, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Elatia", "hour": "08.40", "length_km": "4.9km", "surfaces": [["gravel", 85], ["tarmac", 15]], "map_pos": [0.46, 0.38], "temp_c": 25, "temp_frac": 0.68, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Agii Theodori", "hour": "12.25", "length_km": "4.8km", "surfaces": [["gravel", 90], ["tarmac", 10]], "map_pos": [0.48, 0.64], "temp_c": 30, "temp_frac": 0.78, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Itea", "hour": "16.30", "length_km": "2.1km", "surfaces": [["gravel", 80], ["tarmac", 20]], "map_pos": [0.41, 0.48], "temp_c": 28, "temp_frac": 0.74, "forecast": ["clear", "clear", "clear"] }
+  ],
+  "fra": [
+    { "location": "Ajaccio", "hour": "09.00", "length_km": "5.1km", "surfaces": [["tarmac", 100]], "map_pos": [0.45, 0.58], "temp_c": 21, "temp_frac": 0.60, "forecast": ["clear", "clear", "cloudy"] },
+    { "location": "Vero", "hour": "11.30", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.48, 0.52], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "cloudy", "cloudy"] },
+    { "location": "Corte", "hour": "14.15", "length_km": "4.9km", "surfaces": [["tarmac", 95], ["gravel", 5]], "map_pos": [0.54, 0.44], "temp_c": 24, "temp_frac": 0.66, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Calvi", "hour": "16.45", "length_km": "4.6km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.30], "temp_c": 20, "temp_frac": 0.58, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Bastia", "hour": "08.30", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.60, 0.24], "temp_c": 18, "temp_frac": 0.54, "forecast": ["cloudy", "drizzle", "cloudy"] },
+    { "location": "Porto", "hour": "11.00", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.40, 0.42], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "cloudy"] },
+    { "location": "Propriano", "hour": "14.30", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.48, 0.72], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Sartene", "hour": "17.00", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.52, 0.76], "temp_c": 19, "temp_frac": 0.56, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Zonza", "hour": "09.15", "length_km": "5.2km", "surfaces": [["tarmac", 100]], "map_pos": [0.56, 0.66], "temp_c": 17, "temp_frac": 0.52, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Bonifacio", "hour": "12.30", "length_km": "2.2km", "surfaces": [["tarmac", 100]], "map_pos": [0.58, 0.84], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
+  ],
+  "swe": [
+    { "location": "Sagen", "hour": "08.45", "length_km": "5.1km", "surfaces": [["snow", 90], ["gravel", 10]], "map_pos": [0.46, 0.58], "temp_c": -6, "temp_frac": 0.18, "forecast": ["clear", "clear", "cloudy"] },
+    { "location": "Rammen", "hour": "10.15", "length_km": "4.8km", "surfaces": [["snow", 95], ["gravel", 5]], "map_pos": [0.48, 0.60], "temp_c": -4, "temp_frac": 0.22, "forecast": ["clear", "cloudy", "cloudy"] },
+    { "location": "Vargasen", "hour": "12.35", "length_km": "5.0km", "surfaces": [["snow", 90], ["gravel", 10]], "map_pos": [0.44, 0.56], "temp_c": -3, "temp_frac": 0.24, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Fredriksberg", "hour": "15.45", "length_km": "4.9km", "surfaces": [["snow", 100]], "map_pos": [0.52, 0.58], "temp_c": -7, "temp_frac": 0.16, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Granberget", "hour": "08.15", "length_km": "5.2km", "surfaces": [["snow", 100]], "map_pos": [0.38, 0.44], "temp_c": -9, "temp_frac": 0.12, "forecast": ["cloudy", "cloudy", "cloudy"] },
+    { "location": "Likenas", "hour": "11.20", "length_km": "4.7km", "surfaces": [["snow", 95], ["gravel", 5]], "map_pos": [0.40, 0.42], "temp_c": -5, "temp_frac": 0.20, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Hara", "hour": "14.40", "length_km": "4.9km", "surfaces": [["snow", 90], ["gravel", 10]], "map_pos": [0.45, 0.60], "temp_c": -4, "temp_frac": 0.22, "forecast": ["clear", "cloudy", "clear"] },
+    { "location": "Torntorp", "hour": "18.35", "length_km": "4.6km", "surfaces": [["snow", 100]], "map_pos": [0.46, 0.64], "temp_c": -10, "temp_frac": 0.10, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Malta", "hour": "09.10", "length_km": "5.0km", "surfaces": [["snow", 95], ["gravel", 5]], "map_pos": [0.46, 0.62], "temp_c": -6, "temp_frac": 0.18, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Hagfors", "hour": "12.15", "length_km": "4.8km", "surfaces": [["snow", 90], ["gravel", 10]], "map_pos": [0.47, 0.59], "temp_c": -3, "temp_frac": 0.24, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Karlstad", "hour": "15.10", "length_km": "2.0km", "surfaces": [["snow", 100]], "map_pos": [0.45, 0.72], "temp_c": -2, "temp_frac": 0.26, "forecast": ["clear", "clear", "clear"] }
+  ],
+  "aus": [
+    { "location": "Langley Park", "hour": "08.30", "length_km": "4.9km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.36, 0.62], "temp_c": 26, "temp_frac": 0.70, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Bunnings", "hour": "11.00", "length_km": "5.1km", "surfaces": [["gravel", 85], ["sand", 15]], "map_pos": [0.40, 0.66], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "bright", "clear"] },
+    { "location": "Mundaring", "hour": "14.00", "length_km": "4.7km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.42, 0.58], "temp_c": 31, "temp_frac": 0.80, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Helena", "hour": "16.30", "length_km": "4.8km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.44, 0.60], "temp_c": 27, "temp_frac": 0.72, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Sotico", "hour": "09.00", "length_km": "5.0km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.38, 0.68], "temp_c": 25, "temp_frac": 0.68, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Stirling", "hour": "11.45", "length_km": "4.9km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.46, 0.70], "temp_c": 30, "temp_frac": 0.78, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Murray Pines", "hour": "14.30", "length_km": "5.2km", "surfaces": [["gravel", 85], ["sand", 15]], "map_pos": [0.42, 0.72], "temp_c": 28, "temp_frac": 0.74, "forecast": ["clear", "cloudy", "clear"] },
+    { "location": "Harvey Weir", "hour": "17.15", "length_km": "4.6km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.40, 0.74], "temp_c": 24, "temp_frac": 0.66, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Bannister", "hour": "09.30", "length_km": "5.0km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.48, 0.64], "temp_c": 26, "temp_frac": 0.70, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Perth", "hour": "13.00", "length_km": "2.1km", "surfaces": [["gravel", 70], ["tarmac", 30]], "map_pos": [0.36, 0.60], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "clear", "clear"] }
+  ],
+  "ken": [
+    { "location": "Kajiado", "hour": "17.45", "length_km": "5.2km", "surfaces": [["gravel", 70], ["sand", 30]], "map_pos": [0.54, 0.66], "temp_c": 28, "temp_frac": 0.74, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Oloirien", "hour": "08.30", "length_km": "5.0km", "surfaces": [["gravel", 75], ["sand", 25]], "map_pos": [0.52, 0.60], "temp_c": 24, "temp_frac": 0.66, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Oltepesi", "hour": "12.10", "length_km": "5.1km", "surfaces": [["gravel", 65], ["sand", 35]], "map_pos": [0.50, 0.62], "temp_c": 33, "temp_frac": 0.84, "forecast": ["bright", "bright", "clear"] },
+    { "location": "Ngong", "hour": "16.20", "length_km": "4.8km", "surfaces": [["gravel", 80], ["mud", 20]], "map_pos": [0.52, 0.58], "temp_c": 27, "temp_frac": 0.72, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Kedong", "hour": "06.35", "length_km": "5.3km", "surfaces": [["gravel", 70], ["sand", 30]], "map_pos": [0.48, 0.52], "temp_c": 21, "temp_frac": 0.60, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Marigat", "hour": "10.40", "length_km": "5.0km", "surfaces": [["gravel", 60], ["sand", 40]], "map_pos": [0.44, 0.36], "temp_c": 34, "temp_frac": 0.86, "forecast": ["bright", "bright", "clear"] },
+    { "location": "Nyaru", "hour": "14.55", "length_km": "4.9km", "surfaces": [["gravel", 80], ["mud", 20]], "map_pos": [0.40, 0.40], "temp_c": 26, "temp_frac": 0.70, "forecast": ["clear", "cloudy", "clear"] },
+    { "location": "Naivasha", "hour": "21.15", "length_km": "4.7km", "surfaces": [["gravel", 75], ["sand", 25]], "map_pos": [0.48, 0.48], "temp_c": 19, "temp_frac": 0.56, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Ntulelei", "hour": "07.45", "length_km": "5.0km", "surfaces": [["gravel", 70], ["sand", 30]], "map_pos": [0.46, 0.54], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Rift Valley", "hour": "11.30", "length_km": "5.1km", "surfaces": [["gravel", 65], ["sand", 35]], "map_pos": [0.48, 0.56], "temp_c": 31, "temp_frac": 0.80, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Kasarani", "hour": "15.30", "length_km": "2.2km", "surfaces": [["gravel", 80], ["sand", 20]], "map_pos": [0.54, 0.56], "temp_c": 29, "temp_frac": 0.76, "forecast": ["clear", "clear", "clear"] }
+  ],
+  "ita": [
+    { "location": "Sanremo", "hour": "08.30", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.34, 0.42], "temp_c": 18, "temp_frac": 0.54, "forecast": ["clear", "clear", "cloudy"] },
+    { "location": "Apricale", "hour": "10.45", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.36, 0.40], "temp_c": 21, "temp_frac": 0.60, "forecast": ["clear", "cloudy", "cloudy"] },
+    { "location": "Perinaldo", "hour": "13.30", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.38, 0.42], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Baiardo", "hour": "16.00", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.38, 0.38], "temp_c": 20, "temp_frac": 0.58, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Colle d'Oggia", "hour": "09.00", "length_km": "5.1km", "surfaces": [["tarmac", 100]], "map_pos": [0.42, 0.36], "temp_c": 17, "temp_frac": 0.52, "forecast": ["cloudy", "drizzle", "cloudy"] },
+    { "location": "Pantasina", "hour": "11.30", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.38], "temp_c": 20, "temp_frac": 0.58, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "San Romolo", "hour": "14.15", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.36, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Langan", "hour": "17.00", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.40, 0.34], "temp_c": 18, "temp_frac": 0.54, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Cosio", "hour": "09.15", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.42, 0.32], "temp_c": 19, "temp_frac": 0.56, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Imperia", "hour": "12.00", "length_km": "2.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
+  ],
+  "uk": [
+    { "location": "Cardiff", "hour": "08.00", "length_km": "4.8km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.44, 0.74], "temp_c": 8, "temp_frac": 0.38, "forecast": ["cloudy", "drizzle", "rain"] },
+    { "location": "St Gwynno", "hour": "10.30", "length_km": "5.0km", "surfaces": [["gravel", 55], ["mud", 45]], "map_pos": [0.42, 0.70], "temp_c": 7, "temp_frac": 0.36, "forecast": ["drizzle", "rain", "cloudy"] },
+    { "location": "Tyle", "hour": "13.15", "length_km": "4.9km", "surfaces": [["gravel", 65], ["mud", 35]], "map_pos": [0.44, 0.68], "temp_c": 9, "temp_frac": 0.40, "forecast": ["cloudy", "drizzle", "cloudy"] },
+    { "location": "Rhondda", "hour": "15.45", "length_km": "5.1km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.43, 0.72], "temp_c": 8, "temp_frac": 0.38, "forecast": ["rain", "drizzle", "cloudy"] },
+    { "location": "Crychan", "hour": "08.30", "length_km": "5.2km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.42, 0.62], "temp_c": 6, "temp_frac": 0.34, "forecast": ["cloudy", "cloudy", "drizzle"] },
+    { "location": "Halfway", "hour": "11.00", "length_km": "4.7km", "surfaces": [["gravel", 65], ["mud", 35]], "map_pos": [0.44, 0.64], "temp_c": 8, "temp_frac": 0.38, "forecast": ["drizzle", "cloudy", "cloudy"] },
+    { "location": "Hafren", "hour": "14.00", "length_km": "5.0km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.42, 0.56], "temp_c": 7, "temp_frac": 0.36, "forecast": ["cloudy", "rain", "rain"] },
+    { "location": "Sweet Lamb", "hour": "16.30", "length_km": "4.6km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.41, 0.58], "temp_c": 6, "temp_frac": 0.34, "forecast": ["rain", "drizzle", "cloudy"] },
+    { "location": "Myherin", "hour": "09.00", "length_km": "5.1km", "surfaces": [["gravel", 65], ["mud", 35]], "map_pos": [0.40, 0.60], "temp_c": 7, "temp_frac": 0.36, "forecast": ["cloudy", "drizzle", "cloudy"] },
+    { "location": "Margam", "hour": "12.00", "length_km": "4.8km", "surfaces": [["gravel", 55], ["mud", 45]], "map_pos": [0.41, 0.74], "temp_c": 9, "temp_frac": 0.40, "forecast": ["drizzle", "cloudy", "clear"] },
+    { "location": "Cardiff Bay", "hour": "15.00", "length_km": "2.0km", "surfaces": [["tarmac", 70], ["gravel", 30]], "map_pos": [0.44, 0.76], "temp_c": 10, "temp_frac": 0.42, "forecast": ["cloudy", "cloudy", "clear"] }
+  ]
+}

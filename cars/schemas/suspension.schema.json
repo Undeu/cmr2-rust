@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cmr2-rust.local/schemas/suspension.schema.json",
+  "title": "CMR2-Rust Suspension Profile (suspension.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["basis", "coordinates", "front", "rear", "damper", "steering"],
+  "properties": {
+    "basis": { "type": "string", "minLength": 1 },
+    "coordinates": { "type": "string", "minLength": 1 },
+    "front": { "$ref": "#/$defs/axle" },
+    "rear": { "$ref": "#/$defs/axle" },
+    "damper": { "$ref": "#/$defs/damper" },
+    "steering": { "$ref": "#/$defs/steering" }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    },
+    "vec3_pair": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/vec3" }
+    },
+    "bar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outer_diameter_mm",
+        "inner_diameter_mm",
+        "shear_modulus_gpa",
+        "bearing_mm",
+        "lever_axis_mm",
+        "lever_tip_mm",
+        "drop_link_arm_mm"
+      ],
+      "properties": {
+        "outer_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "inner_diameter_mm": { "type": "number", "minimum": 0 },
+        "shear_modulus_gpa": { "type": "number", "exclusiveMinimum": 0 },
+        "stiffness_scale": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "bearing_mm": { "$ref": "#/$defs/vec3" },
+        "lever_axis_mm": { "$ref": "#/$defs/vec3" },
+        "lever_tip_mm": { "$ref": "#/$defs/vec3" },
+        "drop_link_arm_mm": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "upper_arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ball_mm", "pivots_mm", "damper_arm_mm"],
+      "properties": {
+        "ball_mm": { "$ref": "#/$defs/vec3" },
+        "pivots_mm": { "$ref": "#/$defs/vec3_pair" },
+        "damper_arm_mm": { "$ref": "#/$defs/vec3" },
+        "damper_on_upper_arm": { "type": "boolean" }
+      }
+    },
+    "inverted_arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["damper_upright_mm"],
+      "properties": {
+        "damper_upright_mm": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "trailing_arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["damper_arm_mm"],
+      "properties": {
+        "damper_arm_mm": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "rubber_cone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chassis_mm", "arm_mm", "progression_per_mm"],
+      "properties": {
+        "chassis_mm": { "$ref": "#/$defs/vec3" },
+        "arm_mm": { "$ref": "#/$defs/vec3" },
+        "progression_per_mm": { "type": "number", "minimum": 0 }
+      }
+    },
+    "axle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bump_mm",
+        "droop_mm",
+        "spring_n_per_mm",
+        "compression_n_s_per_m",
+        "rebound_n_s_per_m",
+        "camber_deg",
+        "toe_in_deg",
+        "ball_mm",
+        "top_mount_mm",
+        "arm_pivots_mm",
+        "rack_half_stroke_mm"
+      ],
+      "properties": {
+        "bump_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "droop_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "spring_n_per_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "compression_n_s_per_m": { "type": "number", "exclusiveMinimum": 0 },
+        "rebound_n_s_per_m": { "type": "number", "exclusiveMinimum": 0 },
+        "camber_deg": { "type": "number" },
+        "toe_in_deg": { "type": "number" },
+        "ball_mm": { "$ref": "#/$defs/vec3" },
+        "top_mount_mm": { "$ref": "#/$defs/vec3" },
+        "arm_pivots_mm": { "$ref": "#/$defs/vec3_pair" },
+        "link_upright_mm": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/vec3" }
+          ]
+        },
+        "link_inboard_mm": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/vec3" }
+          ]
+        },
+        "rack_half_stroke_mm": { "type": "number", "minimum": 0 },
+        "anti_roll": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/bar" }
+          ]
+        },
+        "upper_arm": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/upper_arm" }
+          ]
+        },
+        "inverted_arm": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/inverted_arm" }
+          ]
+        },
+        "trailing_arm": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/trailing_arm" }
+          ]
+        },
+        "rubber_cone": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/rubber_cone" }
+          ]
+        }
+      }
+    },
+    "damper": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "compression_knee_mps",
+        "rebound_knee_mps",
+        "hydraulic_window_mm",
+        "hydraulic_n_s_per_m",
+        "hydraulic_knee_mps",
+        "bump_rubber_window_mm",
+        "bump_rubber_n_per_mm2",
+        "top_out_window_mm",
+        "top_out_n_per_mm2"
+      ],
+      "properties": {
+        "compression_knee_mps": { "type": "number", "exclusiveMinimum": 0 },
+        "rebound_knee_mps": { "type": "number", "exclusiveMinimum": 0 },
+        "hydraulic_window_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "hydraulic_n_s_per_m": { "type": "number", "exclusiveMinimum": 0 },
+        "hydraulic_knee_mps": { "type": "number", "exclusiveMinimum": 0 },
+        "bump_rubber_window_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "bump_rubber_n_per_mm2": { "type": "number", "exclusiveMinimum": 0 },
+        "top_out_window_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "top_out_n_per_mm2": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "steering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["response_per_s", "linear_input_share"],
+      "properties": {
+        "response_per_s": { "type": "number", "exclusiveMinimum": 0 },
+        "linear_input_share": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  }
+}

@@ -10,7 +10,7 @@ use std::{
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use macroquad::prelude::*;
+use crate::gfx::*;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use super::assets::draw_sprite;
@@ -107,6 +107,18 @@ impl Media {
     }
 
     pub fn audio(&self, path: &Path) -> Result<Receiver<io::Result<Vec<u8>>>> {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("adp"))
+        {
+            let path = path.to_path_buf();
+            let (send, recv) = sync_channel(1);
+            thread::spawn(move || {
+                let decoded = std::fs::read(&path).and_then(|bytes| decode_ms_adpcm_wav(&bytes));
+                let _ = send.send(decoded);
+            });
+            return Ok(recv);
+        }
         self.audio_track(path, 0)
     }
 
@@ -284,22 +296,228 @@ impl Drop for DecodeChild {
 }
 
 fn wave(pcm: Vec<u8>) -> Vec<u8> {
+    wave_pcm(pcm, 2, 44100)
+}
+
+fn wave_pcm(pcm: Vec<u8>, channels: u16, sample_rate: u32) -> Vec<u8> {
     let size = pcm.len() as u32;
+    let block_align = channels * 2;
+    let byte_rate = sample_rate * u32::from(block_align);
     let mut wav = Vec::with_capacity(44 + pcm.len());
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(size + 36).to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&16_u32.to_le_bytes());
     wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&44100_u32.to_le_bytes());
-    wav.extend_from_slice(&176400_u32.to_le_bytes());
-    wav.extend_from_slice(&4_u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
     wav.extend_from_slice(&16_u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&size.to_le_bytes());
     wav.extend(pcm);
     wav
+}
+
+const MS_ADPCM_ADAPTATION: [i32; 16] = [
+    230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
+];
+
+/// Native Rust decoder for RIFF/WAVE Microsoft ADPCM (`wFormatTag = 0x0002`, 4-bit, mono/stereo),
+/// used by CMR2 `.adp` music files without spawning `ffmpeg`.
+pub(crate) fn decode_ms_adpcm_wav(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "En-tête RIFF/WAVE invalide",
+        ));
+    }
+    let mut pos = 12usize;
+    let mut fmt_chunk: Option<&[u8]> = None;
+    let mut data_chunk: Option<&[u8]> = None;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let start = pos + 8;
+        let end = start.saturating_add(size).min(bytes.len());
+        match id {
+            b"fmt " => fmt_chunk = Some(&bytes[start..end]),
+            b"data" => data_chunk = Some(&bytes[start..end]),
+            _ => {}
+        }
+        pos = start.saturating_add(size + (size & 1));
+    }
+    let fmt = fmt_chunk
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Chunk fmt absent"))?;
+    let data = data_chunk
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Chunk data absent"))?;
+    if fmt.len() < 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Chunk fmt trop court",
+        ));
+    }
+    let tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+    if tag == 1 {
+        return Ok(bytes.to_vec());
+    }
+    let channels = u16::from_le_bytes([fmt[2], fmt[3]]) as usize;
+    let sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+    let block_align = u16::from_le_bytes([fmt[12], fmt[13]]) as usize;
+    let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
+    if tag != 2 || bits != 4 || !(1..=2).contains(&channels) || block_align < channels * 7 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Format MS ADPCM non supporté",
+        ));
+    }
+    if fmt.len() < 22 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Extension fmt MS ADPCM absente",
+        ));
+    }
+    let samples_per_block = u16::from_le_bytes([fmt[18], fmt[19]]) as usize;
+    let num_coef = u16::from_le_bytes([fmt[20], fmt[21]]) as usize;
+    if fmt.len() < 22 + num_coef * 4 || num_coef == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Table de coefficients MS ADPCM invalide",
+        ));
+    }
+    let mut coefs = Vec::with_capacity(num_coef);
+    for i in 0..num_coef {
+        let off = 22 + i * 4;
+        let c1 = i16::from_le_bytes([fmt[off], fmt[off + 1]]) as i32;
+        let c2 = i16::from_le_bytes([fmt[off + 2], fmt[off + 3]]) as i32;
+        coefs.push((c1, c2));
+    }
+    let blocks = data.len() / block_align;
+    let mut pcm = Vec::with_capacity(blocks * samples_per_block * channels * 2);
+    for block in data.chunks_exact(block_align) {
+        let mut pred = [0usize; 2];
+        let mut delta = [0i32; 2];
+        let mut s1 = [0i32; 2];
+        let mut s2 = [0i32; 2];
+        let mut off = 0usize;
+        for ch in 0..channels {
+            pred[ch] = usize::from(block[off]).min(num_coef - 1);
+            off += 1;
+        }
+        for ch in 0..channels {
+            delta[ch] = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+        for ch in 0..channels {
+            s1[ch] = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+        for ch in 0..channels {
+            s2[ch] = i16::from_le_bytes([block[off], block[off + 1]]) as i32;
+            off += 2;
+        }
+        for ch in 0..channels {
+            pcm.extend_from_slice(&(s2[ch] as i16).to_le_bytes());
+        }
+        for ch in 0..channels {
+            pcm.extend_from_slice(&(s1[ch] as i16).to_le_bytes());
+        }
+        let mut emitted = 2usize;
+        let mut ch = 0usize;
+        for &byte in &block[off..] {
+            for nibble in [(byte >> 4) & 0x0f, byte & 0x0f] {
+                if emitted >= samples_per_block {
+                    break;
+                }
+                let signed = if nibble >= 8 {
+                    i32::from(nibble) - 16
+                } else {
+                    i32::from(nibble)
+                };
+                let (c1, c2) = coefs[pred[ch]];
+                let sample = (((s1[ch] * c1 + s2[ch] * c2) / 256) + signed * delta[ch])
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                s2[ch] = s1[ch];
+                s1[ch] = sample;
+                delta[ch] = ((MS_ADPCM_ADAPTATION[usize::from(nibble)] * delta[ch]) / 256).max(16);
+                pcm.extend_from_slice(&(sample as i16).to_le_bytes());
+                ch += 1;
+                if ch == channels {
+                    ch = 0;
+                    emitted += 1;
+                }
+            }
+        }
+    }
+    Ok(wave_pcm(pcm, channels as u16, sample_rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_synthetic_ms_adpcm_stereo_and_mono_wav() {
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&2u16.to_le_bytes()); // MS ADPCM
+        fmt.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        fmt.extend_from_slice(&44100u32.to_le_bytes());
+        fmt.extend_from_slice(&44100u32.to_le_bytes());
+        fmt.extend_from_slice(&18u16.to_le_bytes()); // block_align: 14 header + 4 data bytes (8 nibbles = 4 stereo samples)
+        fmt.extend_from_slice(&4u16.to_le_bytes()); // 4-bit
+        fmt.extend_from_slice(&32u16.to_le_bytes()); // cbSize
+        fmt.extend_from_slice(&6u16.to_le_bytes()); // samples_per_block (2 + 4)
+        fmt.extend_from_slice(&7u16.to_le_bytes()); // num_coef
+        for (c1, c2) in [
+            (256i16, 0i16),
+            (512, -256),
+            (0, 0),
+            (192, 64),
+            (240, 0),
+            (460, -208),
+            (392, -232),
+        ] {
+            fmt.extend_from_slice(&c1.to_le_bytes());
+            fmt.extend_from_slice(&c2.to_le_bytes());
+        }
+        let mut block = Vec::new();
+        block.extend_from_slice(&[0u8, 0u8]); // pred L/R
+        block.extend_from_slice(&16i16.to_le_bytes());
+        block.extend_from_slice(&16i16.to_le_bytes());
+        block.extend_from_slice(&100i16.to_le_bytes());
+        block.extend_from_slice(&(-100i16).to_le_bytes());
+        block.extend_from_slice(&50i16.to_le_bytes());
+        block.extend_from_slice(&(-50i16).to_le_bytes());
+        block.extend_from_slice(&[0x12, 0x34, 0x89, 0x0F]);
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        let body_len = 4 + 8 + fmt.len() + 8 + block.len();
+        wav.extend_from_slice(&(body_len as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&fmt);
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(block.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&block);
+
+        let decoded = decode_ms_adpcm_wav(&wav).expect("decode synthetic MS ADPCM");
+        assert_eq!(&decoded[0..4], b"RIFF");
+        assert_eq!(&decoded[8..12], b"WAVE");
+        assert_eq!(decoded.len(), 44 + 6 * 2 * 2);
+        assert!(Decoder::new(io::Cursor::new(decoded)).is_ok());
+    }
+
+    #[test]
+    fn decodes_installed_select1_adp_if_present() {
+        let path = Path::new(r"C:\Program Files (x86)\Codemasters\Colin McRae Rally 2\Sounds\Music\select1.adp");
+        if let Ok(bytes) = std::fs::read(path) {
+            let decoded = decode_ms_adpcm_wav(&bytes).expect("decode real select1.adp");
+            assert!(decoded.len() > 1_000_000);
+            assert!(Decoder::new(io::Cursor::new(decoded)).is_ok());
+        }
+    }
 }
 
 pub fn poll_audio(pending: &mut Option<Receiver<io::Result<Vec<u8>>>>) -> Option<Vec<u8>> {

@@ -2,13 +2,15 @@
 
 import argparse
 import json
+from math import pi
 from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
+import uuid
 
 import bpy
+from mathutils import Matrix, Vector
 
 
 WHEELS = ("roue_1", "roue_2", "roue_3", "roue_4")
@@ -55,13 +57,70 @@ def make_template(filepath):
     bpy.ops.wm.save_as_mainfile(filepath=str(filepath))
 
 
-def export_package(id_, name, base, cars_root):
-    if not re.fullmatch(r"[a-z0-9_-]+", id_) or id_ == "206":
+def prepare_206(filepath):
+    if filepath.exists():
+        raise ValueError(f"Fichier déjà présent : {filepath}")
+    scene = bpy.context.scene
+    wheels = [scene.objects.get(name) for name in WHEELS]
+    if any(wheel is None or wheel.type != "MESH" for wheel in wheels):
+        raise ValueError("Il faut ouvrir l’export Blender original de la 206")
+
+    turn = Matrix.Rotation(pi / 2, 4, "Z")
+    boxes = [[Vector(corner) for corner in wheel.bound_box] for wheel in wheels]
+    pivots = [sum((turn @ wheel.matrix_world @ corner for corner in box), Vector()) / 8
+              for wheel, box in zip(wheels, boxes)]
+    if not (pivots[0].x < 0 < pivots[1].x and pivots[2].x < 0 < pivots[3].x
+            and min(p.y for p in pivots[:2]) > max(p.y for p in pivots[2:])):
+        raise ValueError("Repère ou ordre des roues inattendu dans l’export de la 206")
+    exhaust_vertices = set()
+    for obj in scene.objects:
+        if obj.type != "MESH":
+            continue
+        obj.matrix_world = turn @ obj.matrix_world
+        if obj in wheels:
+            pivot = pivots[wheels.index(obj)]
+            obj.data.transform(Matrix.Translation(-(obj.matrix_world.inverted() @ pivot)))
+            obj.location = pivot
+        for face in obj.data.polygons:
+            material = obj.data.materials[face.material_index]
+            if material and material.name == "echappement_origine":
+                exhaust_vertices.update(tuple(obj.matrix_world @ obj.data.vertices[i].co)
+                                        for i in face.vertices)
+    if not exhaust_vertices:
+        raise ValueError("Embout d’échappement absent de l’export de la 206")
+    exhaust = bpy.data.objects.new("echappement", None)
+    scene.collection.objects.link(exhaust)
+    exhaust.location = sum(map(Vector, sorted(exhaust_vertices)), Vector()) / len(exhaust_vertices)
+    exhaust.empty_display_size = 0.05
+    scene.unit_settings.system = "METRIC"
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(filepath))
+
+
+def copy_packed_textures(meshes, staging):
+    materials = {slot.material for obj in meshes for slot in obj.material_slots if slot.material}
+    images = {node.image for material in materials if material.node_tree
+              for node in material.node_tree.nodes if node.type == "TEX_IMAGE" and node.image}
+    for image in sorted(images, key=lambda image: image.name):
+        if not image.packed_file:
+            continue
+        if len(image.packed_files) != 1:
+            raise ValueError(f"Texture empaquetée à plusieurs fichiers : {image.name}")
+        name = bpy.path.basename(image.filepath)
+        if not name or name in {".", "..", "model.obj", "model.mtl", "car.json", "suspension.json"}:
+            raise ValueError(f"Nom de texture empaquetée invalide : {image.name}")
+        destination = staging / name
+        data = image.packed_file.data
+        if destination.exists() and destination.read_bytes() != data:
+            raise ValueError(f"Deux textures différentes utilisent le nom {name}")
+        destination.write_bytes(data)
+
+
+def export_package(id_, name, base_dir, cars_root, keep_profile=False):
+    if not re.fullmatch(r"[a-z0-9_-]+", id_):
         raise ValueError("Identifiant attendu : a-z, 0-9, tiret ou soulignement")
     if not name.strip():
         raise ValueError("Le nom de la voiture est vide")
-    if not re.fullmatch(r"[a-z0-9_-]+", base):
-        raise ValueError("Identifiant du profil de départ invalide")
     filepath = cars_root / id_
     if filepath.exists():
         raise ValueError(f"Dossier déjà présent : {filepath}")
@@ -80,24 +139,32 @@ def export_package(id_, name, base, cars_root):
             raise ValueError(f"Rendre le maillage visible et sélectionnable : {obj.name}")
     if scene.unit_settings.scale_length != 1.0:
         raise ValueError("Utiliser une échelle de 1 mètre par unité Blender")
-    base_dir = ROOT / "cars" / base
     profile = json.loads((base_dir / "car.json").read_text(encoding="utf-8"))
-    body_offset = profile.pop("body_offset_m", 0.0)
-    if body_offset:
-        profile["underbody_clearance_m"] += body_offset
-    profile.pop("body_visual_offset_m", None)
-    profile.pop("rear_fender_visual_lift_m", None)
+    if not keep_profile:
+        profile["underbody_clearance_m"] += profile.pop("body_offset_m", 0.0)
+        profile.pop("body_visual_offset_m", None)
+        profile.pop("rear_fender_visual_lift_m", None)
+        profile.pop("underbody_points_z_m", None)
+        profile.pop("wheel_variants", None)
+        profile.pop("tarmac_suspension", None)
+        profile.pop("tarmac_front_differential", None)
+        profile.pop("tarmac_rear_differential", None)
+        profile["chassis"].pop("steering_compliance_scale", None)
+        profile.pop("installed_exhaust", None)
+        profile["installed_sound"] = None
     profile.update(
         name=name, model={"type": "obj"},
-        installed_sound=None,
         wheel_centers_m=[game_point(by_name[wheel].matrix_world.translation) for wheel in WHEELS],
     )
     exhaust = scene.objects.get("echappement")
     profile["exhaust_m"] = game_point(exhaust.matrix_world.translation) if exhaust else None
     cars_root.mkdir(parents=True, exist_ok=True)
     # Export into a sibling directory so an interrupted export cannot expose a partial pack.
-    with tempfile.TemporaryDirectory(prefix=".car-sdk-", dir=cars_root) as scratch:
-        staging = Path(scratch) / id_
+    # Avoid tempfile.TemporaryDirectory, which applies 0o700 non-inheriting ACLs on Windows.
+    scratch = cars_root / f".car-sdk-{uuid.uuid4().hex[:8]}"
+    scratch.mkdir()
+    try:
+        staging = scratch / id_
         staging.mkdir()
         previous_selection = tuple(bpy.context.selected_objects)
         previous_active = bpy.context.view_layer.objects.active
@@ -117,11 +184,14 @@ def export_package(id_, name, base, cars_root):
             for obj in previous_selection:
                 obj.select_set(True)
             bpy.context.view_layer.objects.active = previous_active
+        copy_packed_textures(meshes, staging)
         shutil.copyfile(base_dir / "suspension.json", staging / "suspension.json")
         (staging / "car.json").write_text(
             json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
         staging.rename(filepath)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     print(f"Dossier SDK : {filepath}")
 
 
@@ -130,16 +200,26 @@ def main(argv):
     actions = parser.add_subparsers(dest="action", required=True)
     template = actions.add_parser("template")
     template.add_argument("filepath", type=Path)
+    prepare = actions.add_parser("prepare-206")
+    prepare.add_argument("filepath", type=Path)
     export = actions.add_parser("export")
     export.add_argument("id")
     export.add_argument("name")
-    export.add_argument("--base", default="stratos")
+    source = export.add_mutually_exclusive_group()
+    source.add_argument("--base", default="stratos")
+    source.add_argument("--profile", type=Path)
     export.add_argument("--cars", type=Path, default=ROOT / "cars")
     args = parser.parse_args(argv)
     if args.action == "template":
         make_template(args.filepath.resolve())
+    elif args.action == "prepare-206":
+        prepare_206(args.filepath.resolve())
     else:
-        export_package(args.id, args.name, args.base, args.cars.resolve())
+        if not re.fullmatch(r"[a-z0-9_-]+", args.base):
+            raise ValueError("Identifiant du profil de départ invalide")
+        base_dir = args.profile.resolve() if args.profile else ROOT / "cars" / args.base
+        export_package(args.id, args.name, base_dir, args.cars.resolve(),
+                       keep_profile=args.profile is not None)
 
 
 if __name__ == "__main__":

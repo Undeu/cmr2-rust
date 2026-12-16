@@ -1,5 +1,4 @@
-#requires -Version 7.0
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string] $Game = $env:CMR2_GAME,
     [string] $FFmpeg = $env:CMR2_FFMPEG
@@ -11,6 +10,7 @@ $target = 'x86_64-pc-windows-msvc'
 $build = Join-Path $project 'target/demo-build'
 $release = Join-Path $project 'release-demo'
 $name = 'Colin McRae Rally 2 - Demo.exe'
+$zipName = 'Colin McRae Rally 2 - Demo.zip'
 
 if (!$Game) {
     $Game = Join-Path ${env:ProgramFiles(x86)} 'Codemasters/Colin McRae Rally 2'
@@ -35,21 +35,62 @@ foreach ($file in @(
     'CountrySpecific/Europe/FEres1024E.bfl'
     'Game/Bigfiles/com1024.bfl'
     'Game/Bigfiles/common.bfl'
-    'Game/Cars/206.cin'
-    'Game/Cars/206a1.bfl'
-    'Game/Cars/206a1L.c3d'
-    'Game/Cars/206a1N.c3d'
-    'Game/Cars/206a1S.c3d'
     'Game/Tracks/Finland/fin01hi.bfl'
     'Game/Tracks/Finland/finhit.bfl'
+    'Game/Tracks/France/fra01hi.bfl'
+    'Game/Tracks/France/frahit.bfl'
+    'Game/Tracks/Sweden/swe01hi.bfl'
+    'Game/Tracks/Sweden/swehit.bfl'
     'SetupRep/1024/common.bfl'
     'SetupRep/1024/finDay1.bfl'
+    'SetupRep/1024/fraDay1.bfl'
+    'SetupRep/1024/sweDay1.bfl'
     'SetupRep/640/common.bfl'
-    'Sounds/Car/206.bfl'
     'Sounds/surface.bfl'
 )) {
     $files[$file] = Join-Path $Game $file
 }
+
+$sdkCars = [ordered]@{
+    '206'     = Join-Path $project 'target/exports/car-sdk/206'
+    'mini'    = Join-Path $project 'cars/mini'
+    'stratos' = Join-Path $project 'cars/stratos'
+}
+foreach ($carEntry in $sdkCars.GetEnumerator()) {
+    $id = $carEntry.Key
+    $sdkCar = (Resolve-Path -LiteralPath $carEntry.Value).Path
+    $car = Get-Content -LiteralPath (Join-Path $sdkCar 'car.json') -Raw | ConvertFrom-Json
+    foreach ($file in Get-ChildItem -LiteralPath $sdkCar -File -Recurse) {
+        if ($file.Extension -ieq '.md') {
+            continue
+        }
+        $relative = $file.FullName.Substring($sdkCar.Length + 1).Replace('\', '/')
+        $files["SdkCars/$id/$relative"] = $file.FullName
+    }
+    if ($car.model -and $car.model.type -eq 'installed') {
+        $stem = $car.model.stem
+        foreach ($file in "Game/Cars/${stem}N.c3d", "Game/Cars/$stem.bfl") {
+            $files[$file] = Join-Path $Game $file
+        }
+    }
+    if ($car.installed_sound -and !(Test-Path -LiteralPath (Join-Path $sdkCar 'sound') -PathType Container)) {
+        $file = "Sounds/Car/$($car.installed_sound).bfl"
+        $files[$file] = Join-Path $Game $file
+    }
+    if ($car.installed_exhaust) {
+        $file = "Game/Cars/$($car.installed_exhaust).cin"
+        $files[$file] = Join-Path $Game $file
+    }
+    if ($car.wheel_variants) {
+        $file = "Game/Cars/$($car.wheel_variants.texture_stem).bfl"
+        $files[$file] = Join-Path $Game $file
+        foreach ($stem in $car.wheel_variants.models) {
+            $file = "Game/Cars/$stem.c3d"
+            $files[$file] = Join-Path $Game $file
+        }
+    }
+}
+
 foreach ($language in 'english', 'french', 'german', 'italian', 'spanish') {
     foreach ($file in "${language}text.bfl", "${language}speech.bfl", "credits_$language.txt") {
         $entry = "CountrySpecific/Europe/$file"
@@ -100,9 +141,16 @@ $previousAssets = $env:CMR2_DEMO_ASSETS
 $previousVersion = $env:CMR2_DEMO_ASSET_VERSION
 $previousFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 $previousPath = $env:PATH
+$previousLibclang = $env:LIBCLANG_PATH
 $env:CMR2_DEMO_ASSETS = $bundle
 $env:CMR2_DEMO_ASSET_VERSION = (Get-FileHash -LiteralPath $bundle).Hash.Substring(0, 16).ToLowerInvariant()
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+if (!$env:LIBCLANG_PATH) {
+    $localClang = Join-Path $project 'target/acoustics-tools/clang/native'
+    if (Test-Path -LiteralPath (Join-Path $localClang 'libclang.dll') -PathType Leaf) {
+        $env:LIBCLANG_PATH = $localClang
+    }
+}
 try {
     if (!(Get-Command cmake.exe -ErrorAction SilentlyContinue)) {
         $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -114,7 +162,7 @@ try {
             }
         }
     }
-    cargo build --locked --release --features demo --target $target --target-dir $build --manifest-path (Join-Path $project 'Cargo.toml')
+    cargo build --locked --release --features "demo,acoustics" --target $target --target-dir $build --manifest-path (Join-Path $project 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) {
         throw 'Compilation de la démo impossible.'
     }
@@ -123,6 +171,7 @@ try {
     $env:CMR2_DEMO_ASSET_VERSION = $previousVersion
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousFlags
     $env:PATH = $previousPath
+    $env:LIBCLANG_PATH = $previousLibclang
 }
 
 $null = New-Item -ItemType Directory -Path $release -Force
@@ -130,10 +179,24 @@ $exe = Join-Path $release $name
 $temporary = Join-Path $release "demo-$PID.tmp"
 try {
     Copy-Item -LiteralPath (Join-Path $build "$target/release/cmr2-import.exe") -Destination $temporary
-    [IO.File]::Move($temporary, $exe, $true)
+    Move-Item -LiteralPath $temporary -Destination $exe -Force
 } finally {
     if (Test-Path -LiteralPath $temporary) {
         Remove-Item -LiteralPath $temporary
     }
 }
-Get-Item -LiteralPath $exe
+
+$phononSource = Join-Path $build "$target/release/phonon.dll"
+if (!(Test-Path -LiteralPath $phononSource -PathType Leaf)) {
+    $phononSource = Join-Path $project 'target/release/phonon.dll'
+}
+if (!(Test-Path -LiteralPath $phononSource -PathType Leaf)) {
+    throw 'phonon.dll introuvable après compilation.'
+}
+$phonon = Join-Path $release 'phonon.dll'
+Copy-Item -LiteralPath $phononSource -Destination $phonon -Force
+
+$zip = Join-Path $release $zipName
+Compress-Archive -LiteralPath @($exe, $phonon) -DestinationPath $zip -CompressionLevel Optimal -Force
+
+Get-Item -LiteralPath @($exe, $phonon, $zip)

@@ -12,9 +12,26 @@ Le réglage de référence se roule au cran central, en gravier sec. Les premier
 | Compression (N·s/m) | 2 350 | 2 900 |
 | Détente (N·s/m) | 3 300 | 3 500 |
 | Diamètre de barre (mm) | 14,3 | 13,0 |
-| Pince statique par roue (°) | 0,00 | 0,60 |
+| Pince statique par roue (°) | 0,00 | 0,35 |
 
-La fenêtre des butées hydrauliques est de 102 mm sur la course de l'articulation, avec un coefficient de 18 000 N·s/m et un genou de 3,2 m/s. Le différentiel arrière utilise 36 N·m de précharge et des coefficients de verrouillage de 0,06 sous couple et 0,14 en retenue. Le coefficient d'adhérence des pneus arrière est de 1,08.
+La fenêtre des butées hydrauliques est de 102 mm sur la course de l'articulation, avec un coefficient de 18 000 N·s/m et un genou de 3,2 m/s. Le différentiel arrière terre utilise 36 N·m de précharge et des coefficients de verrouillage de 0,06 sous couple et 0,14 en retenue. La souplesse de crémaillère (`steering_compliance_scale`) est alignée sur la 206 à 0,80.
+
+## Kit asphalte · France 1 et cartes SDK asphalte
+
+Le kit asphalte (`tarmac_suspension` dans `cars/stratos/car.json`, activé par défaut en France et sur les spéciales SDK asphalte au cran central `suspension: 10`, hauteur `−24 mm`, direction à `60 ms`) partage les ancrages de `suspension.json` et réduit la course utile à 170 mm. Les largeurs de pneus virtuels, l'empreinte au sol et les traces de gomme reprennent directement les largeurs visuelles mesurées sur `stra1N.c3d` : **240 mm à l'avant** et **325 mm à l'arrière** (contre 242 mm aux quatre roues sur la 206 WRC de référence).
+
+| Kit asphalte (cran central) | Avant | Arrière |
+|---|---:|---:|
+| Largeur de pneu visuel / virtuel (mm) | 240 | 325 |
+| Course compression / détente (mm) | 118 / 68 | 120 / 66 |
+| Ressort au combiné (N/mm) | 51 | 48 |
+| Compression (N·s/m) | 4 000 | 3 700 |
+| Détente (N·s/m) | 5 900 | 5 700 |
+| Diamètre de barre (mm) | 15,0 | 13,6 |
+| Carrossage statique total (°) | −2,70 | −2,20 |
+| Pince statique par roue (°) | −0,05 | +0,35 |
+
+Le différentiel arrière asphalte (`tarmac_rear_differential`) utilise 40 N·m de précharge et des coefficients de verrouillage de 0,20 sous couple et 0,14 en retenue. Le tarage reste volontairement souple et progressif (~2,04 Hz AV / ~2,09 Hz AR) dans l'esprit Groupe 4 années 70, avec une fenêtre hydraulique portée à 36 mm (`18 000 / 21 000 N·s/m`) pour absorber les plus grosses compressions sans fin de course mécanique.
 
 ### Réglage après les roulages naturels
 
@@ -93,12 +110,12 @@ Balayage à crémaillère centrée, châssis fixe, angles géométriques au moye
 
 | Mesure | Avant détente | Avant neutre | Avant compression | Arrière détente | Arrière neutre | Arrière compression |
 |---|---:|---:|---:|---:|---:|---:|
-| Course verticale du moyeu (mm) | −125,5 | 0 | +150,7 | −129,6 | 0 | +151,2 |
-| Carrossage (°) | −0,78 | −1,20 | −6,06 | +3,40 | −1,50 | −3,23 |
-| Pince par roue (°) | −0,30 | 0,00 | +1,15 | +2,24 | +0,60 | +2,42 |
-| Course du combiné (mm) | −93,7 | 0 | +115,3 | −118,9 | 0 | +152,0 |
+| Course verticale du moyeu (mm) | −125,6 | 0 | +150,6 | −129,8 | 0 | +151,2 |
+| Carrossage (°) | −0,72 | −1,20 | −5,96 | +3,25 | −1,50 | −3,24 |
+| Pince par roue (°) | −0,92 | 0,00 | +0,23 | +2,73 | +0,35 | +2,42 |
+| Course du combiné (mm) | −93,7 | 0 | +115,3 | −119,4 | 0 | +152,0 |
 
-À l’assiette, les centres de roulis cinématiques sont à environ 19 mm et 88 mm au-dessus des contacts théoriques au sol. Le braquage en butée est de 26,8° côté intérieur et 25,5° côté extérieur. L’angle extérieur seul donne un diamètre cinématique d’environ 10,1 m au centre du pneu avant extérieur, par `2 × empattement / sin(angle extérieur)`. Le manuel Stradale indique 10,19 m, sans préciser le point de mesure. Cet ordre de grandeur contrôle le braquage extérieur. L’écart de braquage intérieur/extérieur et les courbes avec le débattement restent à mesurer sur une vraie Groupe 4.
+À l’assiette, les centres de roulis cinématiques sont à environ 19 mm et 77 mm au-dessus des contacts théoriques au sol. Le braquage en butée est de 32,8° côté intérieur et 30,6° côté extérieur (`rack_half_stroke_mm = 76`), avec un bump steer avant ramené à +0,23° à pleine compression (et < 0,21° sur toute la plage asphalte). Sur la plage utile asphalte (−42 mm à +46 mm), la pince arrière varie entre +0,34° et +0,68°. L’écart de braquage intérieur/extérieur et les courbes avec le débattement restent à mesurer sur une vraie Groupe 4.
 
 ## Vérification
 

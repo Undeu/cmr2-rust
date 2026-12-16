@@ -1,10 +1,16 @@
-use macroquad::rand::rand;
+use crate::gfx::rand::rand;
 
-use super::{engine::REDLINE_RPM, physics::STEP};
+use super::{engine::REDLINE_RPM, physics::STEP, powertrain::Powertrain};
 
 pub(super) const PLAYBACK_HZ: f32 = 22_050.0;
 pub(super) const EXHAUST_TICK: f32 = 1.0 / 25.0;
 pub(super) const SHIFT_POP: usize = 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ExhaustSound {
+    pub detonation: u32,
+    pub chatter: u32,
+}
 
 pub(super) struct Exhaust {
     durations: [f32; 5],
@@ -20,7 +26,7 @@ pub(super) struct Exhaust {
     higher_gear: bool,
     chatter_played: bool,
     load_level: f32,
-    pub chatter: u32,
+    chatter: u32,
 }
 
 #[cfg(test)]
@@ -94,20 +100,31 @@ impl Exhaust {
         self.chatter = chatter;
     }
 
-    pub fn audio_command(&self) -> u32 {
+    fn audio_command(&self) -> u32 {
         self.sequence << 11 | self.sample << 8 | u32::from(self.gain)
+    }
+
+    pub fn sound(&self) -> ExhaustSound {
+        ExhaustSound {
+            detonation: self.audio_command(),
+            chatter: self.chatter,
+        }
+    }
+
+    pub fn update(&mut self, powertrain: &Powertrain) -> u8 {
+        let engine = &powertrain.engine;
+        self.step(
+            engine.rpm() * REDLINE_RPM / engine.spec.redline_rpm,
+            powertrain.selected_gear,
+            engine.combustion >= 0.05 || engine.limiter_cut,
+            powertrain.is_shifting(),
+            engine.spec.turbo,
+        )
     }
 
     // PC Surface_UpdatePlayerEngineSounds. Its RPM input is scaled by the
     // original engine limit. Timers there are in centiseconds.
-    pub fn step(
-        &mut self,
-        rpm: f32,
-        gear: i8,
-        throttle_open: bool,
-        shifting: bool,
-        turbo: bool,
-    ) -> u8 {
+    fn step(&mut self, rpm: f32, gear: i8, throttle_open: bool, shifting: bool, turbo: bool) -> u8 {
         let revs = (6_500.0 * rpm / REDLINE_RPM).clamp(2_000.0, 8_500.0);
         self.remaining = (self.remaining - STEP).max(0.0);
         let upshift = shifting && self.gear > 0 && gear > self.gear;

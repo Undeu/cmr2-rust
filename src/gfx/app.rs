@@ -1,0 +1,197 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::time::Instant;
+
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::PhysicalKey;
+use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
+
+use super::gpu::GpuState;
+use super::input::{KeyCode, MouseButton};
+use super::types::Conf;
+use super::{GfxState, with_state_mut};
+
+fn noop_waker() -> Waker {
+    unsafe fn clone(_: *const ()) -> RawWaker {
+        RawWaker::new(std::ptr::null(), &VTABLE)
+    }
+    unsafe fn wake(_: *const ()) {}
+    unsafe fn wake_by_ref(_: *const ()) {}
+    unsafe fn drop_waker(_: *const ()) {}
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop_waker);
+    unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+}
+
+pub(crate) struct App {
+    conf: Conf,
+    task: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    window: Option<Arc<Window>>,
+    start_time: Instant,
+    last_frame: Instant,
+}
+
+impl App {
+    pub fn run(conf: Conf, task: Pin<Box<dyn Future<Output = ()>>>) {
+        let event_loop = EventLoop::new().expect("Création de la boucle winit impossible");
+        event_loop.set_control_flow(ControlFlow::Poll);
+        let now = Instant::now();
+        let mut app = Self {
+            conf,
+            task: Some(task),
+            window: None,
+            start_time: now,
+            last_frame: now,
+        };
+        let _ = event_loop.run_app(&mut app);
+        super::clear_state();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let mut attrs = WindowAttributes::default()
+            .with_title(self.conf.window_title.clone())
+            .with_inner_size(LogicalSize::new(
+                self.conf.window_width.max(1) as f64,
+                self.conf.window_height.max(1) as f64,
+            ))
+            .with_resizable(self.conf.window_resizable);
+        if self.conf.fullscreen {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .expect("Création de fenêtre winit impossible"),
+        );
+        let scale = window.scale_factor() as f32;
+        let phys = window.inner_size();
+        let gpu = GpuState::new(window.clone(), self.conf.sample_count, self.conf.hdr);
+        super::init_state(GfxState::new(window.clone(), gpu, phys.width, phys.height, scale));
+        self.window = Some(window.clone());
+        self.start_time = Instant::now();
+        self.last_frame = self.start_time;
+        window.request_redraw();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                let prevent = with_state_mut(|s| {
+                    s.quit_requested = true;
+                    s.prevent_quit
+                });
+                if !prevent {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Resized(size) => {
+                with_state_mut(|s| {
+                    s.on_resized(size.width, size.height);
+                });
+                if let Some(w) = &self.window
+                    && size.width > 0
+                    && size.height > 0
+                {
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                with_state_mut(|s| {
+                    s.scale_factor = scale_factor as f32;
+                });
+            }
+            WindowEvent::Focused(false) => {
+                with_state_mut(|s| s.input.clear_on_focus_loss());
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                with_state_mut(|s| {
+                    if let PhysicalKey::Code(code) = event.physical_key
+                        && let Some(key) = KeyCode::from_winit(code)
+                    {
+                        s.input.on_key(key, event.state, event.repeat);
+                    }
+                    if event.state == winit::event::ElementState::Pressed
+                        && let Some(text) = &event.text
+                    {
+                        s.input.on_text(text.as_str());
+                    }
+                });
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                with_state_mut(|s| {
+                    let scale = s.scale_factor.max(0.01);
+                    s.input
+                        .on_cursor_moved(position.x as f32 / scale, position.y as f32 / scale);
+                });
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(btn) = MouseButton::from_winit(button) {
+                    with_state_mut(|s| s.input.on_mouse_button(btn, state));
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        (pos.x as f32 / 40.0, pos.y as f32 / 40.0)
+                    }
+                };
+                with_state_mut(|s| s.input.on_mouse_wheel(dx, dy));
+            }
+            WindowEvent::RedrawRequested => {
+                let (phys_w, phys_h) = with_state_mut(|s| (s.phys_width, s.phys_height));
+                if phys_w == 0 || phys_h == 0 {
+                    return;
+                }
+                let now = Instant::now();
+                let dt = (now - self.last_frame).as_secs_f32().clamp(0.0001, 0.25);
+                self.last_frame = now;
+                let elapsed = (now - self.start_time).as_secs_f64();
+                with_state_mut(|s| {
+                    s.time = elapsed;
+                    s.frame_time = dt;
+                    s.frame_yielded = false;
+                });
+
+                // Poll the coroutine WITHOUT holding any RefCell borrow on GfxState.
+                let waker = noop_waker();
+                let mut cx = Context::from_waker(&waker);
+                let finished = if let Some(task) = self.task.as_mut() {
+                    matches!(task.as_mut().poll(&mut cx), Poll::Ready(()))
+                } else {
+                    true
+                };
+
+                if finished {
+                    self.task = None;
+                    event_loop.exit();
+                    return;
+                }
+
+                with_state_mut(|s| {
+                    s.gpu.present();
+                    s.input.end_frame();
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            let (pw, ph) = with_state_mut(|s| (s.phys_width, s.phys_height));
+            if pw > 0 && ph > 0 {
+                w.request_redraw();
+            }
+        }
+    }
+}

@@ -1,12 +1,11 @@
-use macroquad::prelude::*;
+use glam::*;
 
+#[cfg(test)]
 use std::sync::OnceLock;
 
 use super::{
     CarSetup,
-    suspension_profile::{
-        AxleData, DEFAULT_PROFILE, DamperData, Profile, SteeringData, TARMAC_206, point,
-    },
+    suspension_profile::{AxleData, DamperData, Profile, TarmacAxle, point},
     tarmac_hard,
 };
 
@@ -18,6 +17,8 @@ use super::{
 pub(super) const MASS: f32 = 1230.0;
 pub(super) const GRAVITY: f32 = 9.81;
 const FRONT_WEIGHT_SHARE: f32 = 0.565;
+pub(super) const UNDERBODY_POINTS_206: [f32; 3] = [-0.95, 0.0, 1.10];
+pub(super) const UNDERBODY_CLEARANCE_206: f32 = 0.16;
 
 // Preserve the steering coordinate used by earlier recordings.
 pub(super) const STEERING_LOCK: f32 = 0.56;
@@ -67,6 +68,10 @@ impl From<DamperData> for DamperSetup {
     }
 }
 
+#[cfg(test)]
+use super::suspension_profile::DEFAULT_PROFILE;
+
+#[cfg(test)]
 fn default_profile() -> Profile {
     static PROFILE: OnceLock<Profile> = OnceLock::new();
     *PROFILE.get_or_init(|| {
@@ -74,7 +79,7 @@ fn default_profile() -> Profile {
     })
 }
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub(super) enum SprungCenterHeight {
     Shared(f32),
@@ -90,7 +95,7 @@ impl SprungCenterHeight {
     }
 }
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChassisSpec {
     pub mass_kg: f32,
@@ -100,8 +105,12 @@ pub(super) struct ChassisSpec {
     pub inertia_kg_m2: [f32; 3],
     pub wheel_radius_m: [f32; 2],
     pub wheel_inertia_kg_m2: [f32; 2],
-    pub tire_grip_scale: [f32; 2],
+    #[serde(default, rename = "tire_grip_scale", skip_serializing)]
+    _legacy_tire_grip_scale: Option<[f32; 2]>,
     pub aero_n_at_150_kmh: [f32; 2],
+    // Relative rack deflection for the same road torque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering_compliance_scale: Option<f32>,
 }
 
 impl Default for ChassisSpec {
@@ -116,8 +125,9 @@ impl Default for ChassisSpec {
             inertia_kg_m2: super::physics::CHASSIS_INERTIA.to_array(),
             wheel_radius_m: [tarmac_hard::RADIUS; 2],
             wheel_inertia_kg_m2: tarmac_hard::INERTIA,
-            tire_grip_scale: [1.10, 1.0],
-            aero_n_at_150_kmh: [200.0; 2],
+            _legacy_tire_grip_scale: None,
+            aero_n_at_150_kmh: [300.0, 650.0],
+            steering_compliance_scale: None,
         }
     }
 }
@@ -149,13 +159,16 @@ impl ChassisSpec {
 #[derive(Clone, Copy)]
 pub(super) struct Axles {
     pub wheels: [Strut; 4],
+    pub wheel_widths: [f32; 4],
     pub chassis: ChassisSpec,
     pub underbody: [Vec3; 3],
     bar_stiffness: [f32; 2],
-    pub steering: SteeringData,
+    bar_material: [(f32, f32); 2],
+    pub tarmac: Option<[TarmacAxle; 2]>,
     pub axle_z: [f32; 2],
     pub half_track: f32,
     pub ride_height: f32,
+    original_ride_height: f32,
     ride_height_offset: f32,
     pub sprung_centers: [Vec3; 2],
     pub center_of_mass: Vec3,
@@ -164,26 +177,21 @@ pub(super) struct Axles {
 impl Axles {
     #[cfg(test)]
     pub fn tune_suspension(&mut self, setup: CarSetup) {
-        self.apply_suspension_setup(setup, false);
+        self.apply_suspension_setup(setup);
     }
 
-    pub fn apply_suspension_setup(&mut self, setup: CarSetup, sdk: bool) {
-        if setup.is_tarmac_suspension() {
-            self.apply_tarmac_setup(setup);
+    pub fn apply_suspension_setup(&mut self, setup: CarSetup) {
+        if let Some(tarmac) = self.tarmac.filter(|_| setup.is_tarmac_suspension()) {
+            self.apply_tarmac_setup(setup, &tarmac);
             return;
         }
         let tuning = setup.suspension_tuning();
-        let rate = setup.spring_scale(sdk);
-        // SDK profiles already specify the centre setup. The 206 uses its
-        // validated centre rate as a multiplier of the base profile.
-        let bar_rate = CarSetup::default().spring_scale(sdk);
-        let center_damping = bar_rate.sqrt();
-        self.bar_stiffness = self.bar_stiffness.map(|stiffness| stiffness * bar_rate);
+        let rate = setup.spring_scale();
         self.ride_height_offset = setup.ride_height_mm() as f32 * 0.001;
         for (i, strut) in self.wheels.iter_mut().enumerate() {
             strut.setup.spring *= rate;
-            strut.setup.bump_damping *= center_damping * tuning.compression[i / 2];
-            strut.setup.rebound_damping *= center_damping * tuning.rebound[i / 2];
+            strut.setup.bump_damping *= tuning.compression[i / 2];
+            strut.setup.rebound_damping *= tuning.rebound[i / 2];
             strut.setup.damper.top_out_window *= tuning.top_out_window;
             strut.setup.damper.hydraulic_window += tuning.hydraulic_window_delta_mm[i / 2] * 0.001;
             if i >= 2 {
@@ -193,14 +201,21 @@ impl Axles {
         }
     }
 
-    fn apply_tarmac_setup(&mut self, setup: CarSetup) {
+    fn apply_tarmac_setup(&mut self, setup: CarSetup, tarmac: &[TarmacAxle; 2]) {
         let tuning = setup.suspension_tuning();
-        let spring_scale = setup.spring_scale(false);
+        let spring_scale = setup.spring_scale();
         self.ride_height_offset = setup.ride_height_mm() as f32 * 0.001;
-        for (axle, (wheels, spec)) in self.wheels.chunks_exact_mut(2).zip(&TARMAC_206).enumerate() {
+        for (axle, (wheels, spec)) in self.wheels.chunks_exact_mut(2).zip(tarmac).enumerate() {
             if let (Some(a), Some(b)) = (wheels[0].bar, wheels[1].bar) {
                 let length = (a.axis.x - b.axis.x).abs();
-                self.bar_stiffness[axle] = bar_stiffness(length, spec.bar_diameter_mm, 0.0, 79.0);
+                let (inner_mm, shear_gpa) = self.bar_material[axle];
+                let inner_mm = if inner_mm < spec.bar_diameter_mm {
+                    inner_mm
+                } else {
+                    0.0
+                };
+                self.bar_stiffness[axle] =
+                    bar_stiffness(length, spec.bar_diameter_mm, inner_mm, shear_gpa);
             }
             for strut in wheels {
                 strut.setup.bump = spec.bump_mm * 0.001;
@@ -209,6 +224,8 @@ impl Axles {
                 strut.setup.bump_damping = spec.compression_n_s_per_m * tuning.compression[axle];
                 strut.setup.rebound_damping = spec.rebound_n_s_per_m * tuning.rebound[axle];
                 strut.setup.damper = spec.damper.into();
+                strut.setup.camber -= spec.camber_offset_deg.to_radians();
+                strut.toe_in += spec.toe_in_offset_deg.to_radians();
                 strut.set_static_height(self.ride_height_offset);
             }
         }
@@ -218,24 +235,46 @@ impl Axles {
         self.ride_height + self.ride_height_offset
     }
 
+    #[cfg(test)]
     pub fn new(centers: [Vec3; 4], model_radii: [f32; 4]) -> Self {
         let mut axles = Self::from_chassis(centers, model_radii, ChassisSpec::default());
-        axles.underbody = [-0.95, 0.0, 1.10].map(|z| {
+        axles.tarmac = Some(super::suspension_profile::tarmac_206());
+        axles.underbody = UNDERBODY_POINTS_206.map(|z| {
             vec3(
                 0.0,
-                0.16 - axles.ride_height + super::BODY_VERTICAL_OFFSET,
+                UNDERBODY_CLEARANCE_206 - axles.ride_height + super::BODY_VERTICAL_OFFSET,
                 z,
             )
         });
         axles
     }
 
+    #[cfg(test)]
     pub fn from_chassis(centers: [Vec3; 4], model_radii: [f32; 4], chassis: ChassisSpec) -> Self {
+        Self::from_profile(centers, model_radii, chassis, default_profile())
+    }
+
+    pub fn from_config(
+        centers: [Vec3; 4],
+        model_radii: [f32; 4],
+        chassis: ChassisSpec,
+        json: &str,
+    ) -> Result<Self, String> {
+        let profile: Profile = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        profile.validate()?;
+        Self::from_profile(centers, model_radii, chassis, profile).validate_trains(profile)
+    }
+
+    fn from_profile(
+        centers: [Vec3; 4],
+        model_radii: [f32; 4],
+        chassis: ChassisSpec,
+        profile: Profile,
+    ) -> Self {
         let front = (centers[0].z + centers[1].z) * 0.5;
         let rear = (centers[2].z + centers[3].z) * 0.5;
         let half_track = centers.iter().map(|center| center.x.abs()).sum::<f32>() * 0.25;
-        let profile = default_profile();
-        let (wheels, bar_stiffness) = Self::build_trains(centers, profile, chassis);
+        let (wheels, bar_stiffness, bar_material) = Self::build_trains(centers, profile, chassis);
         let original_ride_height =
             (0..4).map(|i| model_radii[i] - centers[i].y).sum::<f32>() * 0.25;
         let ride_height = wheels
@@ -251,11 +290,14 @@ impl Axles {
             / chassis.sprung_mass();
         Self {
             wheels,
+            wheel_widths: [super::tire::REFERENCE_TIRE_WIDTH; 4],
             bar_stiffness,
-            steering: profile.steering,
+            bar_material,
+            tarmac: None,
             axle_z: [front, rear],
             half_track,
             ride_height,
+            original_ride_height,
             ride_height_offset: 0.0,
             chassis,
             underbody: [Vec3::ZERO; 3],
@@ -266,9 +308,56 @@ impl Axles {
     pub fn with_profile(self, json: &str) -> Result<Self, String> {
         let profile: Profile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         profile.validate()?;
-        let (wheels, bar_stiffness) =
+        let (wheels, bar_stiffness, bar_material) =
             Self::build_trains(self.wheels.map(|wheel| wheel.hub), profile, self.chassis);
-        for (i, wheel) in wheels.iter().enumerate() {
+        Self {
+            wheels,
+            bar_stiffness,
+            bar_material,
+            ride_height_offset: 0.0,
+            ..self
+        }
+        .validate_trains(profile)
+    }
+
+    pub fn with_vehicle_and_profile(
+        self,
+        chassis: ChassisSpec,
+        tarmac: Option<[TarmacAxle; 2]>,
+        json: &str,
+    ) -> Result<Self, String> {
+        let profile: Profile = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        profile.validate()?;
+        let (wheels, bar_stiffness, bar_material) =
+            Self::build_trains(self.wheels.map(|wheel| wheel.hub), profile, chassis);
+        let ride_height = wheels
+            .iter()
+            .map(|wheel| wheel.static_radius() - wheel.hub.y)
+            .sum::<f32>()
+            * 0.25;
+        let [front_height, rear_height] = chassis.center_height_m.axle_heights_m();
+        let front_center = vec3(0.0, front_height - self.original_ride_height, self.axle_z[0]);
+        let rear_center = vec3(0.0, rear_height - self.original_ride_height, self.axle_z[1]);
+        let front_sprung_share = (chassis.mass_kg * chassis.front_weight_share
+            - 2.0 * chassis.unsprung_kg[0])
+            / chassis.sprung_mass();
+        Self {
+            wheels,
+            bar_stiffness,
+            bar_material,
+            tarmac,
+            ride_height,
+            ride_height_offset: 0.0,
+            chassis,
+            sprung_centers: [front_center, rear_center],
+            center_of_mass: rear_center + (front_center - rear_center) * front_sprung_share,
+            ..self
+        }
+        .validate_trains(profile)
+    }
+
+    fn validate_trains(self, profile: Profile) -> Result<Self, String> {
+        for (i, wheel) in self.wheels.iter().enumerate() {
             let bad_closure = (0..=40).any(|sample| {
                 let travel = (-wheel.setup.droop).lerp(wheel.setup.bump, sample as f32 / 40.0);
                 let damper = wheel.damper_motion(Wheel {
@@ -347,18 +436,12 @@ impl Axles {
         }
         if [profile.front, profile.rear]
             .iter()
-            .zip(bar_stiffness)
+            .zip(self.bar_stiffness)
             .any(|(axle, rate)| axle.anti_roll.is_some() && !(rate.is_finite() && rate > 0.0))
         {
             return Err("raideur de barre invalide".into());
         }
-        Ok(Self {
-            wheels,
-            bar_stiffness,
-            steering: profile.steering,
-            ride_height_offset: 0.0,
-            ..self
-        })
+        Ok(self)
     }
 
     pub fn rack_displacement(self, command: f32) -> f32 {
@@ -396,10 +479,15 @@ impl Axles {
         centers: [Vec3; 4],
         profile: Profile,
         chassis: ChassisSpec,
-    ) -> ([Strut; 4], [f32; 2]) {
+    ) -> ([Strut; 4], [f32; 2], [(f32, f32); 2]) {
         let data = [profile.front, profile.rear];
         let wheels = std::array::from_fn(|i| {
             Strut::from_data(centers[i], i, data[i / 2], profile.damper, chassis)
+        });
+        let material = std::array::from_fn(|axle| {
+            data[axle]
+                .anti_roll
+                .map_or((0.0, 79.0), |bar| (bar.inner_diameter_mm, bar.shear_modulus_gpa))
         });
         let stiffness = std::array::from_fn(|axle| {
             let Some(bar) = data[axle].anti_roll else {
@@ -415,12 +503,16 @@ impl Axles {
                 bar.outer_diameter_mm,
                 bar.inner_diameter_mm,
                 bar.shear_modulus_gpa,
-            )
+            ) * bar.stiffness_scale.unwrap_or(1.0)
         });
-        (wheels, stiffness)
+        (wheels, stiffness, material)
     }
 
     pub fn anti_roll(self, travel: [f32; 4]) -> [AntiRoll; 2] {
+        self.anti_roll_with_play(travel, [0.0; 2])
+    }
+
+    pub fn anti_roll_with_play(self, travel: [f32; 4], link_play_rad: [f32; 2]) -> [AntiRoll; 2] {
         std::array::from_fn(|axle| {
             let stiffness = self.bar_stiffness[axle];
             if stiffness == 0.0 {
@@ -431,7 +523,13 @@ impl Axles {
                 self.wheels[i].bar_motion(travel[i]),
                 self.wheels[i + 1].bar_motion(travel[i + 1]),
             ];
-            let twist = joints[0].angle - joints[1].angle;
+            let raw_twist = joints[0].angle - joints[1].angle;
+            let play = link_play_rad[axle].max(0.0);
+            let twist = if play > 0.0 {
+                (raw_twist.abs() - play).max(0.0) * raw_twist.signum()
+            } else {
+                raw_twist
+            };
             let torque = stiffness * twist;
             let end_torque = [torque, -torque];
             AntiRoll {
@@ -519,7 +617,10 @@ pub(super) struct Wheel {
     pub spin: f32,
     pub spin_rate: f32,
     pub relaxed_slip: Vec2,
+    pub contact_deflection: Vec2,
+    pub lateral_shear_m: f32,
     pub normalized_slip: f32,
+    pub last_tire_force: Vec2,
 }
 
 pub(super) struct SuspensionForce {
@@ -1546,7 +1647,7 @@ mod tests {
         setup.adjust(super::super::Adjustment::Suspension, -5);
         for _ in 0..=10 {
             let mut tuned = axles;
-            tuned.apply_suspension_setup(setup, true);
+            tuned.apply_suspension_setup(setup);
             for strut in tuned.wheels {
                 let spring = strut.suspension_force(
                     Wheel {
@@ -1560,5 +1661,63 @@ mod tests {
             }
             setup.adjust(super::super::Adjustment::Suspension, 1);
         }
+    }
+
+    #[test]
+    fn tarmac_setup_preserves_bar_inner_diameter_and_shear_modulus() {
+        let centers = [
+            vec3(0.76, -0.32, 1.16),
+            vec3(-0.76, -0.32, 1.16),
+            vec3(0.76, -0.32, -1.28),
+            vec3(-0.76, -0.32, -1.28),
+        ];
+        let radii = [0.32; 4];
+        let solid = Axles::new(centers, radii);
+
+        // Hollow front bar with custom shear modulus (e.g. titanium ~44 GPa).
+        let hollow_json = DEFAULT_PROFILE
+            .replacen("\"inner_diameter_mm\": 0", "\"inner_diameter_mm\": 10.0", 1)
+            .replacen("\"shear_modulus_gpa\": 79", "\"shear_modulus_gpa\": 44.0", 1);
+        let mut hollow = solid.with_profile(&hollow_json).unwrap();
+        hollow.tarmac = solid.tarmac;
+
+        let mut solid_tarmac = solid;
+        solid_tarmac.apply_suspension_setup(CarSetup::france());
+        hollow.apply_suspension_setup(CarSetup::france());
+
+        assert!(hollow.bar_stiffness[0] > 0.0);
+        assert!(hollow.bar_stiffness[0] < solid_tarmac.bar_stiffness[0]);
+        // Expected ratio: (44 / 79) * (15.2^4 - 10^4) / 15.2^4
+        let expected_ratio =
+            (44.0 / 79.0) * (15.2_f32.powi(4) - 10.0_f32.powi(4)) / 15.2_f32.powi(4);
+        let actual_ratio = hollow.bar_stiffness[0] / solid_tarmac.bar_stiffness[0];
+        assert!((actual_ratio - expected_ratio).abs() < 1e-4);
+
+        // Fallback when inner_diameter_mm >= tarmac bar_diameter_mm: stays finite and positive.
+        let mut oversized = solid;
+        oversized.bar_material[0] = (20.0, 79.0);
+        oversized.apply_suspension_setup(CarSetup::france());
+        assert!(oversized.bar_stiffness[0].is_finite() && oversized.bar_stiffness[0] > 0.0);
+        assert!((oversized.bar_stiffness[0] - solid_tarmac.bar_stiffness[0]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn with_vehicle_and_profile_updates_chassis_mass_and_tarmac() {
+        let centers = [
+            vec3(0.76, -0.32, 1.16),
+            vec3(-0.76, -0.32, 1.16),
+            vec3(0.76, -0.32, -1.28),
+            vec3(-0.76, -0.32, -1.28),
+        ];
+        let base = Axles::new(centers, [0.32; 4]);
+        let mut heavier = base.chassis;
+        heavier.mass_kg = 1350.0;
+        heavier.front_weight_share = 0.60;
+        let reloaded = base
+            .with_vehicle_and_profile(heavier, None, DEFAULT_PROFILE)
+            .unwrap();
+        assert_eq!(reloaded.chassis.mass_kg, 1350.0);
+        assert!(reloaded.tarmac.is_none());
+        assert!(reloaded.center_of_mass.z > base.center_of_mass.z);
     }
 }

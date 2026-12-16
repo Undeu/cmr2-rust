@@ -1,117 +1,49 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Write},
+    io::{BufWriter, Write},
     path::Path,
 };
 
-use macroquad::prelude::*;
-use serde::{Deserialize, Serialize};
+use crate::gfx::*;
 
-use super::{
-    DriveData, france, graphics,
+use super::super::{
+    DriveData, scene,
     obstacles::Obstacles,
-    poles::split_pole,
+    poles::{PoleProfile, split_pole_with_profile},
     props::Prop,
     route::Route,
     stage_model::{
         GroundMaterial, SCENERY_CELL_SIZE, SceneryMaterial, SceneryVertex, StageModel, StageVertex,
     },
-    terrain::{Terrain, is_road},
+    terrain::{ASPHALT, Terrain, is_road},
 };
-use crate::{Result, archive, car::texture_names, collision_mesh, decode};
+use super::{
+    audit::check,
+    route_track::RouteTrack,
+    schema::{FILE, Kind, Layer, MAX_EDGE, Manifest, Node, VERSION, filename, position, read, valid_point},
+};
+use crate::Result;
 
-const FILE: &str = "stage.json";
-const VERSION: u32 = 1;
-const MAX_EDGE: f32 = 128.0;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MapSpawn {
+    Start,
+    Checkpoint(usize),
+    StationMeters(f32),
+}
 
-// World metres, Y up, +Z forward. UVs use the image's top-left origin.
-pub(super) type Vertex = [f32; 5];
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
-    pub version: u32,
+pub(super) struct Loaded {
+    pub name: String,
     pub id: String,
-    pub name: String,
-    pub start: [f32; 3],
-    pub heading: f32,
-    pub route: Vec<Node>,
-    pub layers: Vec<Layer>,
+    pub length: f32,
+    pub splits: usize,
+    pub calls_count: usize,
+    pub triangles: [usize; 3],
+    pub track: RouteTrack,
+    pub data: DriveData,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Node {
-    pub position: [f32; 3],
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub split: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call: Option<u32>,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Kind {
-    Terrain,
-    Scenery,
-    Collision,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Layer {
-    pub name: String,
-    pub kind: Kind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub surface: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub repeat: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub utility_pole: Option<String>,
-    pub vertices: Vec<Vertex>,
-}
-
-fn filename(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-}
-
-fn read(folder: &Path) -> Result<Manifest> {
-    let path = folder.join(FILE);
-    let file = File::open(&path).map_err(|e| format!("{} : {e}", path.display()))?;
-    let manifest = serde_json::from_reader(BufReader::new(file))
-        .map_err(|e| format!("{} : {e}", path.display()))?;
-    Ok(manifest)
-}
-
-pub(super) fn vertex(v: StageVertex) -> Vertex {
-    [v.position.x, v.position.y, v.position.z, v.uv.x, v.uv.y]
-}
-
-fn position(v: Vertex) -> Vec3 {
-    vec3(v[0], v[1], v[2])
-}
-
-fn valid_point(p: Vec3) -> bool {
-    p.is_finite() && p.abs().max_element() < 100_000.0
-}
-
-struct Loaded {
-    name: String,
-    id: String,
-    length: f32,
-    splits: usize,
-    triangles: [usize; 3],
-    data: DriveData,
-}
-
-fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
+pub(super) fn load(folder: &Path, timed: bool, spawn_target: MapSpawn) -> Result<Loaded> {
     let manifest = read(folder)?;
     if manifest.version != VERSION
         || manifest.id.is_empty()
@@ -135,9 +67,9 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
     let mut triangles = [0; 3];
     let mut pole_faces = BTreeMap::<String, Vec<_>>::new();
     for layer in manifest.layers {
-        let check = || format!("Couche SDK « {} »", layer.name);
+        let check_lbl = || format!("Couche SDK « {} »", layer.name);
         if layer.name.trim().is_empty() || !names.insert(layer.name.clone()) {
-            return Err(format!("{} : nom vide ou en double", check()).into());
+            return Err(format!("{} : nom vide ou en double", check_lbl()).into());
         }
         if layer
             .utility_pole
@@ -146,7 +78,7 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
         {
             return Err(format!(
                 "{} : utility_pole exige un identifiant et une couche de décor",
-                check()
+                check_lbl()
             )
             .into());
         }
@@ -155,16 +87,18 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
                 if filename(image) =>
             {
                 let bytes = fs::read(folder.join(image))
-                    .map_err(|e| format!("{} : texture {image} : {e}", check()))?;
-                graphics::validate_car_texture(&bytes)
-                    .map_err(|e| format!("{} : texture {image} : {e}", check()))?;
+                    .map_err(|e| format!("{} : texture {image} : {e}", check_lbl()))?;
+                scene::validate_car_texture(&bytes)
+                    .map_err(|e| format!("{} : texture {image} : {e}", check_lbl()))?;
                 bytes
             }
             (Kind::Collision, None, None) => Vec::new(),
-            _ => return Err(format!("{} : texture ou surface physique invalide", check()).into()),
+            _ => {
+                return Err(format!("{} : texture ou surface physique invalide", check_lbl()).into());
+            }
         };
         if layer.vertices.is_empty() || !layer.vertices.len().is_multiple_of(3) {
-            return Err(format!("{} : liste de triangles vide ou tronquée", check()).into());
+            return Err(format!("{} : liste de triangles vide ou tronquée", check_lbl()).into());
         }
         let mut pole = layer
             .utility_pole
@@ -184,7 +118,7 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
                 || normal.length_squared() < 1e-12
                 || matches!(layer.kind, Kind::Terrain) && normal.y < 0.001
             {
-                return Err(format!("{} : triangle {} invalide", check(), i + 1).into());
+                return Err(format!("{} : triangle {} invalide", check_lbl(), i + 1).into());
             }
             let normal = normal.normalize();
             let vertices = std::array::from_fn::<_, 3, _>(|i| StageVertex {
@@ -236,7 +170,7 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
             }),
             Kind::Scenery => {
                 if layer.repeat {
-                    return Err(format!("{} : répétition réservée au terrain", check()).into());
+                    return Err(format!("{} : répétition réservée au terrain", check_lbl()).into());
                 }
                 scenery.push(SceneryMaterial { texture, cells });
             }
@@ -245,7 +179,16 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
     }
     let mut props = Vec::new();
     for (name, triangles) in pole_faces {
-        let (pole, faces) = split_pole(&triangles);
+        let lower = name.to_ascii_lowercase();
+        let profile = if lower.contains("lamp") || lower.contains("metal") || lower.contains("light")
+        {
+            PoleProfile::METAL_LAMP
+        } else if lower.contains("post") || lower.contains("sign") {
+            PoleProfile::LIGHT_POST
+        } else {
+            PoleProfile::TIMBER
+        };
+        let (pole, faces) = split_pole_with_profile(&triangles, profile);
         if pole.height < 1.0 {
             return Err(format!("Mât SDK « {name} » : hauteur inférieure à un mètre").into());
         }
@@ -274,40 +217,65 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
         .ground(position.xz(), position.y)
         .filter(|hit| is_road(hit.surface) && (hit.height - position.y).abs() <= 2.0)
         .ok_or("Départ hors chaussée ou à plus de 2 m du sol")?;
-    let (route, length, splits) =
+    let (route, length, splits, asphalt) =
         validate_route(&manifest.route, &terrain, position, manifest.heading)?;
-    let (position, heading, ground_hit) = if checkpoint == 0 {
-        (position, manifest.heading, ground_hit)
-    } else {
-        let (index, target) = manifest
-            .route
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.split)
-            .nth(checkpoint - 1)
-            .ok_or("Passage chronométré inconnu")?;
-        let before = Vec3::from(manifest.route[index - 1].position);
-        let target = Vec3::from(target.position);
-        let delta = target - before;
-        let mut spawn = target - delta * (7.0 / delta.xz().length()).min(0.8);
-        let hit = terrain
-            .ground(spawn.xz(), spawn.y)
-            .ok_or("Sol absent avant le passage")?;
-        spawn.y = hit.height;
-        (spawn, delta.x.atan2(delta.z), hit)
+    let calls_count = manifest.route.iter().filter(|n| n.call.is_some()).count();
+    let track = RouteTrack::from_nodes(&manifest.route);
+    let (position, heading, ground_hit) = match spawn_target {
+        MapSpawn::Start | MapSpawn::Checkpoint(0) => (position, manifest.heading, ground_hit),
+        MapSpawn::Checkpoint(checkpoint) => {
+            let (index, target) = manifest
+                .route
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.split)
+                .nth(checkpoint - 1)
+                .ok_or("Passage chronométré inconnu")?;
+            let before = Vec3::from(manifest.route[index - 1].position);
+            let target = Vec3::from(target.position);
+            let delta = target - before;
+            let mut spawn = target - delta * (7.0 / delta.xz().length()).min(0.8);
+            let hit = terrain
+                .ground(spawn.xz(), spawn.y)
+                .ok_or("Sol absent avant le passage")?;
+            spawn.y = hit.height;
+            (spawn, delta.x.atan2(delta.z), hit)
+        }
+        MapSpawn::StationMeters(station_m) => {
+            if !station_m.is_finite() || station_m < 0.0 || station_m > length {
+                return Err(format!(
+                    "Chaînage --at-m hors limites (0.0 à {:.1} m)",
+                    length
+                )
+                .into());
+            }
+            let sample = track.sample(station_m);
+            let hit = terrain
+                .ground(sample.position.xz(), sample.position.y)
+                .ok_or("Sol absent au chaînage demandé")?;
+            let spawn = vec3(sample.position.x, hit.height, sample.position.z);
+            (spawn, sample.forward.x.atan2(sample.forward.y), hit)
+        }
     };
+    let stage_id = manifest.id.clone();
     Ok(Loaded {
         name: manifest.name,
         id: manifest.id,
         length,
         splits,
+        calls_count,
         triangles,
+        track: track.clone(),
         data: DriveData {
+            stage_label: stage_id,
             installed_stage: None,
+            sdk_asphalt: asphalt,
             stage: StageModel {
                 ground,
                 scenery,
                 props,
+                road_cables: Vec::new(),
+                sky: None,
             },
             obstacles,
             terrain,
@@ -315,6 +283,7 @@ fn load(folder: &Path, timed: bool, checkpoint: usize) -> Result<Loaded> {
             heading,
             ground: ground_hit,
             route: timed.then_some(route),
+            route_track: Some(track),
         },
     })
 }
@@ -324,7 +293,7 @@ fn validate_route(
     terrain: &Terrain,
     start: Vec3,
     heading: f32,
-) -> Result<(Route, f32, usize)> {
+) -> Result<(Route, f32, usize, bool)> {
     if nodes.len() < 3
         || !nodes.last().is_some_and(|node| node.split)
         || Vec3::from(nodes[0].position).distance(start) > 2.0
@@ -334,6 +303,7 @@ fn validate_route(
         return Err("Tracé : départ, point intermédiaire ou arrivée invalide".into());
     }
     let mut length = 0.0;
+    let mut asphalt_length = 0.0;
     let mut points = Vec::with_capacity(nodes.len());
     for node in nodes {
         let p = Vec3::from(node.position);
@@ -346,7 +316,7 @@ fn validate_route(
     if first.dot(vec2(heading.sin(), heading.cos())) < 0.5 {
         return Err("La grille de départ pointe hors du tracé".into());
     }
-    let mut route = Route::authored(&points)?;
+    let mut route = Route::authored(&points, terrain)?;
     let mut finished = false;
     for (i, pair) in nodes.windows(2).enumerate() {
         let [a, b] = [Vec3::from(pair[0].position), Vec3::from(pair[1].position)];
@@ -358,16 +328,19 @@ fn validate_route(
         let mut previous = a.xz();
         for step in 0..=steps {
             let p = a.lerp(b, step as f32 / steps as f32);
-            if !terrain
+            let Some(hit) = terrain
                 .ground(p.xz(), p.y)
-                .is_some_and(|hit| is_road(hit.surface) && (p.y - hit.height).abs() <= 2.0)
-            {
+                .filter(|hit| is_road(hit.surface) && (p.y - hit.height).abs() <= 2.0)
+            else {
                 return Err(format!(
                     "Tracé hors chaussée à {:.1} m près du point {}",
                     length + a.xz().distance(p.xz()),
                     i + 2
                 )
                 .into());
+            };
+            if step > 0 && hit.surface == ASPHALT {
+                asphalt_length += span / steps as f32;
             }
             finished |= route.update(previous, p.xz(), length + a.xz().distance(p.xz()));
             previous = p.xz();
@@ -381,34 +354,99 @@ fn validate_route(
         );
     }
     route.reset();
-    Ok((route, length, splits))
+    Ok((route, length, splits, asphalt_length > 0.5 * length))
 }
 
-pub(crate) fn check(folder: &Path) -> Result<()> {
-    let loaded = load(folder, true, 0)?;
-    let [ground, scenery, collision] = loaded.triangles;
-    println!(
-        "{} ({}) : {:.2} km, {} passage(s) intermédiaire(s) + arrivée, {ground} triangles au sol, {scenery} de décor, {collision} de collision",
-        loaded.name,
-        loaded.id,
-        loaded.length / 1000.0,
-        loaded.splits - 1,
-    );
-    if !loaded.data.stage.props.is_empty() {
-        println!(
-            "{} mât(s) électrique(s) interactif(s)",
-            loaded.data.stage.props.len()
-        );
+pub(in crate::drive) fn drive_data(
+    folder: &Path,
+    timed: bool,
+    spawn: MapSpawn,
+) -> Result<DriveData> {
+    Ok(load(folder, timed, spawn)?.data)
+}
+
+pub(super) fn example_asphalt_dds() -> Result<Vec<u8>> {
+    use image_dds::ddsfile::{AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams};
+
+    let mut dds = Dds::new_dxgi(NewDxgiParams {
+        height: 16,
+        width: 16,
+        depth: None,
+        format: DxgiFormat::R8G8B8A8_UNorm,
+        mipmap_levels: Some(1),
+        array_layers: None,
+        caps2: None,
+        is_cubemap: false,
+        resource_dimension: D3D10ResourceDimension::Texture2D,
+        alpha_mode: AlphaMode::Opaque,
+    })?;
+    let mut pixels = Vec::with_capacity(16 * 16 * 4);
+    for y in 0..16u8 {
+        for x in 0..16u8 {
+            let shade = 70 + (x.wrapping_mul(7).wrapping_add(y.wrapping_mul(13)) % 33);
+            pixels.extend_from_slice(&[shade, shade, shade, 255]);
+        }
     }
-    Ok(())
+    dds.data = pixels;
+    let mut bytes = Vec::new();
+    dds.write(&mut bytes)?;
+    Ok(bytes)
 }
 
-pub(super) fn drive_data(folder: &Path, timed: bool, checkpoint: usize) -> Result<DriveData> {
-    Ok(load(folder, timed, checkpoint)?.data)
+pub(super) fn minimal_example() -> Result<(Manifest, Vec<(&'static str, Vec<u8>)>)> {
+    let mut vertices = Vec::with_capacity(18 * 6);
+    for step in 0..18 {
+        let z0 = -12.0 + step as f32 * 8.0;
+        let z1 = z0 + 8.0;
+        let a = [-5.0, 0.0, z0, -1.25, z0 * 0.25];
+        let b = [-5.0, 0.0, z1, -1.25, z1 * 0.25];
+        let c = [5.0, 0.0, z1, 1.25, z1 * 0.25];
+        let d = [5.0, 0.0, z0, 1.25, z0 * 0.25];
+        vertices.extend([a, b, c, a, c, d]);
+    }
+    let manifest = Manifest {
+        version: VERSION,
+        id: "exemple-sdk".to_owned(),
+        name: "Exemple SDK".to_owned(),
+        start: [0.0, 0.0, 0.0],
+        heading: 0.0,
+        route: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+                split: false,
+                call: None,
+            },
+            Node {
+                position: [0.0, 0.0, 40.0],
+                split: true,
+                call: None,
+            },
+            Node {
+                position: [0.0, 0.0, 80.0],
+                split: false,
+                call: None,
+            },
+            Node {
+                position: [0.0, 0.0, 120.0],
+                split: true,
+                call: None,
+            },
+        ],
+        layers: vec![Layer {
+            name: "Asphalte".to_owned(),
+            kind: Kind::Terrain,
+            surface: Some(ASPHALT),
+            image: Some("asphalte.dds".to_owned()),
+            repeat: true,
+            utility_pole: None,
+            vertices,
+        }],
+    };
+    Ok((manifest, vec![("asphalte.dds", example_asphalt_dds()?)]))
 }
 
 pub(crate) fn export_example(folder: &Path) -> Result<()> {
-    let (manifest, textures) = france::sdk_example()?;
+    let (manifest, textures) = minimal_example()?;
     if let Some(parent) = folder.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -420,91 +458,4 @@ pub(crate) fn export_example(folder: &Path) -> Result<()> {
     serde_json::to_writer(&mut file, &manifest)?;
     file.flush()?;
     check(folder)
-}
-
-pub(crate) fn inventory(game: &Path, country: &str, number: u8) -> Result<()> {
-    let prefix = match country {
-        "finland" => "fin",
-        "france" => "fra",
-        "greece" => "gre",
-        "sweden" => "swe",
-        "australia" => "aus",
-        "kenya" => "ken",
-        "italy" => "ita",
-        "uk" => "uk",
-        _ => return Err("Pays PC inconnu".into()),
-    };
-    if !(1..=10).contains(&number) {
-        return Err("Numéro de spéciale PC hors limites (1 à 10)".into());
-    }
-    let directory = if country == "australia" {
-        "Aus"
-    } else {
-        country
-    };
-    let root = game.join("Game/Tracks").join(directory);
-    let mut out = BufWriter::new(io::stdout().lock());
-    for lod in ["hi", "lo"] {
-        let model_path = root.join(format!("{prefix}{number:02}{lod}.bfl"));
-        let texture_path = root.join(format!("{prefix}{lod}t.bfl"));
-        let model = decode(&model_path)?;
-        let textures = decode(&texture_path)?;
-        let model = inventory_archive(&model_path, &model, &mut out)?;
-        let textures = inventory_archive(&texture_path, &textures, &mut out)?;
-        let hpc_name = format!("{prefix}{number:02}.hpc");
-        if let Some(bytes) = model.get(hpc_name.as_str()) {
-            match collision_mesh(bytes) {
-                Ok(mesh) => {
-                    writeln!(out, "{hpc_name} : triangles par surface physique")?;
-                    for (id, faces) in mesh.surfaces {
-                        writeln!(out, "  {id:3} : {}", faces.len())?;
-                    }
-                }
-                Err(error) => writeln!(out, "{hpc_name} : surfaces non lues ({error})")?,
-            }
-        }
-        for name in ["temp.c3d", "temp.obj", "temp.sht"] {
-            let Some(bytes) = model.get(name) else {
-                writeln!(out, "{name} : entrée absente")?;
-                continue;
-            };
-            match texture_names(bytes) {
-                Ok(names) => {
-                    let names: BTreeSet<_> = names.into_iter().collect();
-                    let missing: Vec<_> = names
-                        .iter()
-                        .filter_map(|name| {
-                            let filename = format!("{name}.dds");
-                            (!textures.contains_key(filename.as_str())).then_some(filename)
-                        })
-                        .collect();
-                    writeln!(
-                        out,
-                        "{name} : {} textures principales référencées, {} absentes de cette archive",
-                        names.len(),
-                        missing.len()
-                    )?;
-                    for name in missing {
-                        writeln!(out, "  {name}")?;
-                    }
-                }
-                Err(error) => writeln!(out, "{name} : références non lues ({error})")?,
-            }
-        }
-    }
-    out.flush()?;
-    Ok(())
-}
-
-fn inventory_archive<'a>(
-    path: &Path,
-    data: &'a [u8],
-    out: &mut impl Write,
-) -> Result<BTreeMap<&'a str, &'a [u8]>> {
-    let entries = archive(data)?;
-    writeln!(out, "{} : {} entrées", path.display(), entries.len())?;
-    for (name, bytes) in &entries {
-        writeln!(out, "  {name}\t{} octets", bytes.len())?;
-    }
-    Ok(entries)
 }

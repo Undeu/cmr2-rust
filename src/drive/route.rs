@@ -1,8 +1,9 @@
-use macroquad::prelude::*;
+use glam::*;
+use std::ops::RangeInclusive;
 
 use crate::{Result, field, u32_at};
 
-use super::track_to_world;
+use super::{terrain::Terrain, track_to_world};
 
 pub(super) struct Route {
     gates: Vec<Gate>,
@@ -13,12 +14,53 @@ pub(super) struct Route {
     split_times: Vec<f32>,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RecoveryPose {
+    pub position: Vec2,
+    pub heading: f32,
+    pub gate_index: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TrackStatus {
+    OnTrack,
+    OffTrack { distance_m: f32 },
+    MissedGate { expected: usize, ahead: usize },
+}
+
 struct Gate {
     point: Vec2,
     forward: Vec2,
+    span: RangeInclusive<f32>,
     split: bool,
     finish: bool,
-    call: u8,
+    call: Option<u16>,
+}
+
+const CORNER_LOOKAHEAD: usize = 4;
+const CORNER_BEND_COS: f32 = 0.94;
+const SHORT_GATE_STEP_M: f32 = 3.0;
+const CORNER_PROXIMITY_M: f32 = 35.0;
+#[allow(dead_code)]
+const MISSED_GATE_LOOKAHEAD: usize = 12;
+#[allow(dead_code)]
+const MISSED_GATE_PAST_M: f32 = 15.0;
+#[allow(dead_code)]
+const MISSED_GATE_SPAN_MARGIN_M: f32 = 5.0;
+#[allow(dead_code)]
+const OFF_TRACK_MARGIN_M: f32 = 12.0;
+
+fn gate_crossed(gate: &Gate, previous: Vec2, current: Vec2) -> bool {
+    let before = (previous - gate.point).dot(gate.forward);
+    let after = (current - gate.point).dot(gate.forward);
+    if before > 0.0 || after < 0.0 || after <= before {
+        return false;
+    }
+    let crossing =
+        (previous - gate.point).lerp(current - gate.point, -before / (after - before));
+    gate.span.contains(&crossing.dot(gate.forward.perp()))
 }
 
 fn route_point(record: &[u8]) -> Result<Vec2> {
@@ -27,44 +69,68 @@ fn route_point(record: &[u8]) -> Result<Vec2> {
     Ok(track_to_world(vec3(fixed(0)?, 0.0, fixed(8)?)).xz())
 }
 
+pub(super) fn first_lane_pose(data: &[u8]) -> Result<(Vec2, f32)> {
+    const NODE_SIZE: usize = 44;
+    if data.len() < NODE_SIZE * 2 || !data.len().is_multiple_of(NODE_SIZE) {
+        return Err("Table de route CAT invalide".into());
+    }
+    let p0 = route_point(&data[..NODE_SIZE])?;
+    let p1 = route_point(&data[NODE_SIZE..NODE_SIZE * 2])?;
+    let dir = p1 - p0;
+    let heading = dir.x.atan2(dir.y);
+    Ok((p0, heading))
+}
+
 impl Route {
-    pub fn authored(nodes: &[(Vec2, bool, Option<u32>)]) -> Result<Self> {
+    pub fn polyline_xz(&self) -> Vec<Vec2> {
+        self.gates.iter().map(|gate| gate.point).collect()
+    }
+    #[cfg(not(feature = "demo"))]
+    pub fn review_points(&self) -> Vec<Vec2> {
+        self.polyline_xz()
+    }
+    pub fn authored(nodes: &[(Vec2, bool, Option<u32>)], terrain: &Terrain) -> Result<Self> {
         let mut calls = Vec::new();
         let nodes = nodes
             .iter()
             .map(|&(point, split, word)| {
                 let call = match word {
                     Some(word) => {
-                        let index = u8::try_from(calls.len())?;
-                        if index == u8::MAX {
-                            return Err("Le tracé accepte au plus 255 annonces".into());
-                        }
+                        let index = u16::try_from(calls.len())
+                            .map_err(|_| "Le tracé accepte au plus 65535 annonces")?;
                         calls.push(word);
-                        index
+                        Some(index)
                     }
-                    None => u8::MAX,
+                    None => None,
                 };
                 Ok((point, u8::from(split), call))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut route = Self::from_nodes(&nodes, nodes.first().ok_or("Tracé vide")?.0)?;
+        let mut route = Self::from_nodes(&nodes, nodes.first().ok_or("Tracé vide")?.0, terrain)?;
         route.calls = calls;
         Ok(route)
     }
 
-    pub fn read(data: &[u8], start: Vec2) -> Result<Self> {
+    pub fn read(data: &[u8], start: Vec2, terrain: &Terrain) -> Result<Self> {
         const NODE_SIZE: usize = 44;
         if data.len() < NODE_SIZE * 3 || !data.len().is_multiple_of(NODE_SIZE) {
             return Err("Table de route CAT invalide".into());
         }
         let nodes: Vec<_> = data
             .chunks_exact(NODE_SIZE)
-            .map(|record| -> Result<_> { Ok((route_point(record)?, record[24], record[25])) })
+            .map(|record| -> Result<_> {
+                let call = (record[25] != u8::MAX).then_some(u16::from(record[25]));
+                Ok((route_point(record)?, record[24], call))
+            })
             .collect::<Result<_>>()?;
-        Self::from_nodes(&nodes, start)
+        Self::from_nodes(&nodes, start, terrain)
     }
 
-    fn from_nodes(nodes: &[(Vec2, u8, u8)], start: Vec2) -> Result<Self> {
+    fn from_nodes(
+        nodes: &[(Vec2, u8, Option<u16>)],
+        start: Vec2,
+        terrain: &Terrain,
+    ) -> Result<Self> {
         let finish = nodes
             .iter()
             .rposition(|(_, flags, _)| flags & 1 != 0)
@@ -80,20 +146,26 @@ impl Route {
             .map(|(index, _)| index)
             .ok_or("Départ absent du tracé")?;
 
-        let gates = (start + 1..=finish)
-            .filter_map(|i| {
-                let (point, flags, call) = nodes[i];
-                let forward = (nodes[i + usize::from(i + 1 < nodes.len())].0 - nodes[i - 1].0)
-                    .normalize_or_zero();
-                (forward != Vec2::ZERO).then_some(Gate {
-                    point,
-                    forward,
-                    split: flags & 1 != 0,
-                    finish: i == finish,
-                    call,
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut gates = Vec::with_capacity(finish - start);
+        for i in start + 1..=finish {
+            let (point, flags, call) = nodes[i];
+            let forward =
+                (nodes[(i + 1).min(nodes.len() - 1)].0 - nodes[i - 1].0).normalize_or_zero();
+            if forward == Vec2::ZERO {
+                continue;
+            }
+            let span = terrain
+                .corridor_span(point, forward)
+                .ok_or_else(|| format!("Sol absent au passage {i} du tracé"))?;
+            gates.push(Gate {
+                point,
+                forward,
+                span,
+                split: flags & 1 != 0,
+                finish: i == finish,
+                call,
+            });
+        }
         if !gates.last().is_some_and(|gate| gate.finish) {
             return Err("Arrivée sans direction".into());
         }
@@ -135,7 +207,7 @@ impl Route {
             }
             self.call_next += 1;
             point = gate.point;
-            if let Some(&word) = self.calls.get(usize::from(gate.call))
+            if let Some(&word) = gate.call.and_then(|idx| self.calls.get(usize::from(idx)))
                 && word != 0
             {
                 return Some(word);
@@ -145,22 +217,52 @@ impl Route {
     }
 
     pub fn update(&mut self, previous: Vec2, current: Vec2, elapsed: f32) -> bool {
-        while let Some(gate) = self.gates.get(self.next) {
-            let before = (previous - gate.point).dot(gate.forward);
-            let after = (current - gate.point).dot(gate.forward);
-            if before > 0.0 || after < 0.0 || after <= before {
+        while self.next < self.gates.len() {
+            if gate_crossed(&self.gates[self.next], previous, current) {
+                let gate = &self.gates[self.next];
+                self.next += 1;
+                if gate.split {
+                    self.split_times.push(elapsed);
+                }
+                if gate.finish {
+                    return true;
+                }
+                continue;
+            }
+            let max_target = (self.next + CORNER_LOOKAHEAD).min(self.gates.len() - 1);
+            let mut matched = None;
+            for target in (self.next + 1)..=max_target {
+                if !gate_crossed(&self.gates[target], previous, current) {
+                    continue;
+                }
+                let window_start = self.next.saturating_sub(1);
+                let has_bend = (window_start..target).any(|a| {
+                    ((a + 1)..=target).any(|b| {
+                        self.gates[a].forward.dot(self.gates[b].forward) < CORNER_BEND_COS
+                    })
+                });
+                let has_short_step = (self.next.max(1)..=target).any(|m| {
+                    self.gates[m].point.distance(self.gates[m - 1].point) < SHORT_GATE_STEP_M
+                });
+                let near_skipped = (self.next..target)
+                    .all(|m| current.distance(self.gates[m].point) <= CORNER_PROXIMITY_M);
+                if (has_bend || has_short_step) && near_skipped {
+                    matched = Some(target);
+                    break;
+                }
+            }
+            let Some(target) = matched else {
                 break;
-            }
-            let crossing = previous.lerp(current, -before / (after - before));
-            if (crossing - gate.point).length_squared() > 22.0_f32.powi(2) {
-                break;
-            }
-            self.next += 1;
-            if gate.split {
-                self.split_times.push(elapsed);
-            }
-            if gate.finish {
-                return true;
+            };
+            for m in self.next..=target {
+                let gate = &self.gates[m];
+                self.next = m + 1;
+                if gate.split {
+                    self.split_times.push(elapsed);
+                }
+                if gate.finish {
+                    return true;
+                }
             }
         }
         false
@@ -183,6 +285,79 @@ impl Route {
         self.call_next = 0;
         self.split_times.clear();
     }
+
+    #[allow(dead_code)]
+    pub fn track_status(&self, position: Vec2) -> TrackStatus {
+        if self.next >= self.gates.len() {
+            return TrackStatus::OnTrack;
+        }
+        let expected = &self.gates[self.next];
+        let past_expected = (position - expected.point).dot(expected.forward);
+        if past_expected > MISSED_GATE_PAST_M {
+            let mut best: Option<(usize, f32)> = None;
+            let expected_dist_sq = position.distance_squared(expected.point);
+            let max_ahead = (self.next + MISSED_GATE_LOOKAHEAD).min(self.gates.len());
+            for ahead in (self.next + 1)..max_ahead {
+                let gate = &self.gates[ahead];
+                let lateral = (position - gate.point).dot(gate.forward.perp());
+                let in_corridor = lateral >= *gate.span.start() - MISSED_GATE_SPAN_MARGIN_M
+                    && lateral <= *gate.span.end() + MISSED_GATE_SPAN_MARGIN_M;
+                let dist_sq = position.distance_squared(gate.point);
+                if in_corridor
+                    && dist_sq < expected_dist_sq
+                    && best.is_none_or(|(_, prev)| dist_sq < prev)
+                {
+                    best = Some((ahead, dist_sq));
+                }
+            }
+            if let Some((ahead, _)) = best {
+                return TrackStatus::MissedGate {
+                    expected: self.next,
+                    ahead,
+                };
+            }
+        }
+        let span_excess = |gate: &Gate| -> f32 {
+            let lateral = (position - gate.point).dot(gate.forward.perp());
+            if lateral < *gate.span.start() {
+                *gate.span.start() - lateral
+            } else if lateral > *gate.span.end() {
+                lateral - *gate.span.end()
+            } else {
+                0.0
+            }
+        };
+        let mut min_excess = span_excess(expected);
+        if self.next > 0 {
+            min_excess = min_excess.min(span_excess(&self.gates[self.next - 1]));
+        }
+        if min_excess > OFF_TRACK_MARGIN_M {
+            TrackStatus::OffTrack {
+                distance_m: min_excess,
+            }
+        } else {
+            TrackStatus::OnTrack
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn recovery_pose(&self, _position: Vec2) -> Option<RecoveryPose> {
+        if self.gates.is_empty() {
+            return None;
+        }
+        let gate_index = self.next.saturating_sub(1).min(self.gates.len() - 1);
+        let gate = &self.gates[gate_index];
+        Some(RecoveryPose {
+            position: gate.point,
+            heading: gate.forward.x.atan2(gate.forward.y),
+            gate_index,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn align_after_recovery(&mut self, gate_index: usize) {
+        self.call_next = gate_index.min(self.gates.len());
+    }
 }
 
 #[cfg(test)]
@@ -191,23 +366,162 @@ mod tests {
 
     #[test]
     fn requires_ordered_route_crossings() -> Result<()> {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-47.0, 0.0, -5.0),
+                vec3(55.0, 0.0, -5.0),
+                vec3(-47.0, 0.0, 40.0),
+                vec3(55.0, 0.0, 40.0),
+                vec3(70.0, 0.0, -5.0),
+                vec3(91.0, 0.0, -5.0),
+                vec3(70.0, 0.0, 40.0),
+                vec3(91.0, 0.0, 40.0),
+            ],
+            [(crate::drive::terrain::GRAVEL_ROAD_A, vec![[0, 1, 2], [1, 2, 3], [4, 5, 6], [5, 6, 7]])],
+        );
         let mut bytes = vec![0; 44 * 4];
         for i in 0..4 {
             bytes[i * 44 + 8..i * 44 + 12].copy_from_slice(&(i as i32 * 10 * 65536).to_le_bytes());
             bytes[i * 44 + 24] = u8::from(i == 0 || i >= 2);
         }
-        let mut route = Route::read(&bytes, Vec2::ZERO)?;
+        let mut route = Route::read(&bytes, Vec2::ZERO, &terrain)?;
         assert_eq!(route.splits(), 2);
         assert!(!route.update(vec2(0.0, 24.0), vec2(0.0, 31.0), 1.0));
         assert!(!route.update(vec2(90.0, 8.0), vec2(90.0, 23.0), 1.0));
+        assert!(!route.update(vec2(56.0, 8.0), vec2(56.0, 23.0), 1.0));
+        assert!(!route.update(vec2(54.0, 23.0), vec2(54.0, 8.0), 1.0));
         assert_eq!(route.progress(), 0.0);
-        assert!(!route.update(vec2(0.0, 8.0), vec2(0.0, 22.0), 2.0));
+        assert!(!route.update(vec2(55.0, 8.0), vec2(55.0, 22.0), 2.0));
         assert_eq!(route.split_times(), &[2.0]);
-        assert!(route.update(vec2(0.0, 26.0), vec2(0.0, 31.0), 3.0));
+        assert!(route.update(vec2(-47.0, 26.0), vec2(-47.0, 31.0), 3.0));
         assert_eq!(route.progress(), 1.0);
         route.reset();
         assert_eq!(route.progress(), 0.0);
         assert!(route.split_times().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn advances_through_sharp_corner_when_cutting_inside_apex() -> Result<()> {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-40.0, 0.0, -40.0),
+                vec3(40.0, 0.0, -40.0),
+                vec3(-40.0, 0.0, 40.0),
+                vec3(40.0, 0.0, 40.0),
+            ],
+            [(crate::drive::terrain::GRAVEL_ROAD_A, vec![[0, 1, 2], [1, 2, 3]])],
+        );
+        // Mirror UK 1 node 52 -> 53 -> 54 (1 m apart, ~82 deg turn) -> 55 -> 56 (finish).
+        let nodes = [
+            (vec2(-20.0, 0.0), false, None),
+            (vec2(-10.0, 0.0), false, None),
+            (vec2(0.0, 0.0), false, None),
+            (vec2(0.5, 1.0), false, None),
+            (vec2(2.0, 10.0), true, None),
+            (vec2(4.0, 20.0), true, None),
+        ];
+        let mut route = Route::authored(&nodes, &terrain)?;
+        assert_eq!(route.splits(), 2);
+        // Approach and turn inside the corner so the car crosses the post-apex gate
+        // plane before the exact apex node, then drives cleanly through the split and finish.
+        let path = [
+            vec2(-18.0, 0.0),
+            vec2(-8.0, 0.0),
+            vec2(-2.0, 1.5),
+            vec2(0.5, 4.0),
+            vec2(2.0, 11.0),
+            vec2(4.0, 22.0),
+        ];
+        let mut finished = false;
+        for (idx, window) in path.windows(2).enumerate() {
+            if route.update(window[0], window[1], (idx + 1) as f32) {
+                finished = true;
+            }
+        }
+        assert!(finished, "un virage serré coupé à la corde doit valider l’arrivée");
+        assert_eq!(route.progress(), 1.0);
+        assert_eq!(route.split_times().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn authored_route_supports_more_than_255_calls() -> Result<()> {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-20.0, 0.0, -10.0),
+                vec3(20.0, 0.0, -10.0),
+                vec3(-20.0, 0.0, 3000.0),
+                vec3(20.0, 0.0, 3000.0),
+            ],
+            [(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [1, 2, 3]])],
+        );
+        let count = 265usize;
+        let nodes: Vec<_> = (0..=count)
+            .map(|i| {
+                let z = i as f32 * 10.0;
+                let split = i == count;
+                let call = (i > 0).then_some(1000 + i as u32);
+                (vec2(0.0, z), split, call)
+            })
+            .collect();
+        let mut route = Route::authored(&nodes, &terrain)?;
+        // Walk through the route and collect all triggered calls.
+        let mut seen = Vec::new();
+        for i in 0..count {
+            let p0 = vec2(0.0, i as f32 * 10.0);
+            let p1 = vec2(0.0, (i + 1) as f32 * 10.0);
+            while let Some(word) = route.next_call(p0, 20.0) {
+                seen.push(word);
+            }
+            route.update(p0, p1, i as f32);
+        }
+        assert!(seen.len() > 255, "expected >255 calls, got {}", seen.len());
+        assert_eq!(*seen.last().unwrap(), 1000 + count as u32);
+        Ok(())
+    }
+
+    #[test]
+    fn track_status_detects_on_track_off_track_missed_gate_and_recovery() -> Result<()> {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-10.0, 0.0, -5.0),
+                vec3(10.0, 0.0, -5.0),
+                vec3(-10.0, 0.0, 120.0),
+                vec3(10.0, 0.0, 120.0),
+            ],
+            [(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [1, 2, 3]])],
+        );
+        let nodes = [
+            (vec2(0.0, 0.0), false, None),
+            (vec2(0.0, 20.0), false, Some(10)),
+            (vec2(0.0, 40.0), false, Some(20)),
+            (vec2(0.0, 60.0), false, Some(30)),
+            (vec2(0.0, 80.0), true, None),
+        ];
+        let mut route = Route::authored(&nodes, &terrain)?;
+        assert_eq!(route.track_status(vec2(0.0, 15.0)), TrackStatus::OnTrack);
+        assert!(matches!(
+            route.track_status(vec2(30.0, 15.0)),
+            TrackStatus::OffTrack { distance_m } if distance_m > 12.0
+        ));
+        // Bypass gate 0 (z = 20) and jump near gate 2 (z = 60).
+        assert_eq!(
+            route.track_status(vec2(0.0, 58.0)),
+            TrackStatus::MissedGate {
+                expected: 0,
+                ahead: 2,
+            }
+        );
+        // Cross gate 0, then verify recovery pose snaps to gate 0 and realigns calls.
+        route.update(vec2(0.0, 15.0), vec2(0.0, 25.0), 1.0);
+        let _ = route.next_call(vec2(0.0, 25.0), 30.0);
+        let pose = route.recovery_pose(vec2(35.0, 30.0)).unwrap();
+        assert_eq!(pose.gate_index, 0);
+        assert_eq!(pose.position, vec2(0.0, 20.0));
+        assert!(pose.heading.abs() < 1e-5);
+        route.align_after_recovery(pose.gate_index);
+        assert_eq!(route.next_call(pose.position, 10.0), Some(20));
         Ok(())
     }
 
@@ -220,7 +534,8 @@ mod tests {
         let entries = crate::archive(&data)?;
         let (start, _) = super::super::terrain::start_pose(entries["fin01.bsp"])?;
         let path = entries["fin01.cat"];
-        let mut route = Route::read(path, start.xz())?;
+        let terrain = Terrain::new(crate::collision_mesh(entries["fin01.hpc"])?);
+        let mut route = Route::read(path, start.xz(), &terrain)?;
         route.load_calls(entries["fin01.cod"])?;
         assert_eq!(route.splits(), 8);
         let nodes: Vec<_> = path
@@ -261,7 +576,7 @@ mod tests {
     fn loads_installed_sweden_and_follows_route_to_finish() -> Result<()> {
         use super::super::{
             DriveData, Stage, Tires,
-            graphics::load_race_206,
+            scene::load_race_206,
             obstacles::BillboardBasis,
             physics::{Car, Controls},
             suspension_profile, terrain,
@@ -285,7 +600,7 @@ mod tests {
         let mut axles = geometry
             .axles
             .with_profile(suspension_profile::DEFAULT_PROFILE)?;
-        axles.apply_suspension_setup(setup, false);
+        axles.apply_suspension_setup(setup);
         let mut car =
             Car::at_start(data.position, data.heading, data.ground, axles).with_setup(setup);
         let forward = car.forward();

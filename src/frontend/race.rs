@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path};
 
-use macroquad::prelude::*;
+use crate::gfx::*;
 use rodio::Sink;
 
 use super::{
@@ -8,7 +8,7 @@ use super::{
     assets::{Assets, EUROPE, Font, HUD, Strings},
     codriver::Call,
     media::Media,
-    menu::{Settings, race_time},
+    menu::{Settings, VIEW_DISTANCES, ViewDistance, race_time},
     view::{Canvas, INK, View},
 };
 use crate::gamepad::{Button, PadInput};
@@ -21,15 +21,131 @@ pub enum RaceInput {
     Return,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishExit {
+    Restart,
+    Service,
+    Quit,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum FinishInput {
     None,
-    Continue,
-    ToggleOverlay,
+    Exit(FinishExit),
     Rewind,
 }
 
-const REPLAY_BUTTON: Rect = Rect::new(26.0, 412.0, 160.0, 40.0);
-const CONTINUE_BUTTON: Rect = Rect::new(454.0, 412.0, 160.0, 40.0);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FinishPage {
+    #[default]
+    Replay,
+    Times,
+    Record,
+    Classification,
+    RallyClassification,
+    Options,
+}
+
+#[derive(Default)]
+struct FinishFlow {
+    age: f32,
+    page: FinishPage,
+    selection: usize,
+    new_record: bool,
+    has_rally_classification: bool,
+    rally_finished: bool,
+    exit: Option<(FinishExit, f32)>,
+}
+
+impl FinishFlow {
+    fn option_count(&self) -> usize {
+        if self.has_rally_classification && self.rally_finished {
+            2
+        } else {
+            3
+        }
+    }
+}
+
+#[derive(Default)]
+struct FinishControls {
+    confirm: bool,
+    back: bool,
+    direction: i32,
+    click: bool,
+    option: Option<usize>,
+    rewind: bool,
+    hide: bool,
+}
+
+const ARRIVAL_HOLD: f32 = 4.0;
+const ARRIVAL_FADE: f32 = 0.35;
+const REPLAY_FADE: f32 = 0.5;
+const EXIT_FADE: f32 = 0.4;
+
+impl FinishFlow {
+    fn input(&mut self, controls: FinishControls) -> FinishInput {
+        if self.page == FinishPage::Options {
+            let count = self.option_count() as i32;
+            self.selection = (self.selection as i32 + controls.direction).rem_euclid(count) as usize;
+            if let Some(index) = controls.option.filter(|&i| i < self.option_count()) {
+                self.selection = index;
+            }
+            if controls.confirm || controls.option.is_some() {
+                let exit = if self.has_rally_classification && self.rally_finished {
+                    [FinishExit::Restart, FinishExit::Quit][self.selection]
+                } else if self.has_rally_classification {
+                    [FinishExit::Service, FinishExit::Restart, FinishExit::Quit][self.selection]
+                } else {
+                    [FinishExit::Restart, FinishExit::Service, FinishExit::Quit][self.selection]
+                };
+                self.exit = Some((exit, 0.0));
+            } else if controls.back {
+                self.back();
+            }
+        } else if controls.back {
+            self.back();
+        } else if controls.confirm || controls.click {
+            self.next();
+        } else if controls.rewind {
+            return FinishInput::Rewind;
+        } else if controls.hide {
+            self.page = FinishPage::Replay;
+        }
+        FinishInput::None
+    }
+    fn holding(&self) -> bool {
+        self.age < ARRIVAL_HOLD + ARRIVAL_FADE
+    }
+
+    fn ready(&self) -> bool {
+        self.age >= ARRIVAL_HOLD + ARRIVAL_FADE + REPLAY_FADE && self.exit.is_none()
+    }
+
+    fn next(&mut self) {
+        self.page = match self.page {
+            FinishPage::Replay => FinishPage::Times,
+            FinishPage::Times if self.new_record => FinishPage::Record,
+            FinishPage::Times | FinishPage::Record => FinishPage::Classification,
+            FinishPage::Classification if self.has_rally_classification => {
+                FinishPage::RallyClassification
+            }
+            FinishPage::Classification
+            | FinishPage::RallyClassification
+            | FinishPage::Options => FinishPage::Options,
+        };
+    }
+
+    fn back(&mut self) {
+        self.page = match self.page {
+            FinishPage::Options if self.has_rally_classification => FinishPage::RallyClassification,
+            FinishPage::Options | FinishPage::RallyClassification => FinishPage::Classification,
+            FinishPage::Classification if self.new_record => FinishPage::Record,
+            FinishPage::Classification | FinishPage::Record => FinishPage::Times,
+            FinishPage::Times | FinishPage::Replay => FinishPage::Replay,
+        };
+    }
+}
 
 fn pause_canvas() -> Canvas {
     if Canvas::portrait() {
@@ -39,17 +155,22 @@ fn pause_canvas() -> Canvas {
     }
 }
 
-fn finish_layout() -> (Canvas, Rect, Rect, f32) {
-    if Canvas::portrait() {
-        (
-            Canvas::responsive(),
-            Rect::new(26.0, 650.0, 184.0, 44.0),
-            Rect::new(222.0, 650.0, 184.0, 44.0),
-            214.0,
-        )
-    } else {
-        (Canvas::menu(), REPLAY_BUTTON, CONTINUE_BUTTON, 422.0)
-    }
+fn finish_option_rect(index: usize, portrait: bool, left_edge: f32) -> Rect {
+    let x = if portrait { 40.0 } else { left_edge + 92.0 };
+    Rect::new(
+        x,
+        181.0 + index as f32 * 56.0,
+        if portrait { 352.0 } else { 420.0 },
+        48.0,
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct RallyFinishContext {
+    pub country_label: String,
+    pub stage_index: usize,
+    pub total_stages: usize,
+    pub previous_stages: Vec<(String, f32)>,
 }
 
 pub struct RaceOverlay<'a> {
@@ -58,6 +179,9 @@ pub struct RaceOverlay<'a> {
     media: &'a Media,
     view: &'a View,
     keys: [KeyCode; 10],
+    pad_buttons: [Button; super::menu::PAD_BIND_COUNT],
+    rumble_scale: f32,
+    wheel: crate::gamepad::WheelConfig,
     digits: Font,
     clock: Font,
     dial: Texture2D,
@@ -76,13 +200,29 @@ pub struct RaceOverlay<'a> {
     pub camera: usize,
     dash: usize,
     miles: bool,
+    time_of_day: usize,
+    lens_effects: bool,
+    cockpit_fov: usize,
+    cockpit_head_motion: usize,
     effects: f32,
     copilot: f32,
+    binaural: bool,
     clock_state: RaceClock,
     pub manual: bool,
     pub weather_choice: Option<usize>,
     pub championship_finale: bool,
     shift: i32,
+    finish: FinishFlow,
+    pub stage_label: String,
+    pub vehicle_label: String,
+    pub difficulty: usize,
+    pub stage: crate::drive::Stage,
+    pub best_record_name: Option<String>,
+    pub best_record_splits: Vec<f32>,
+    pub rally_summary: Option<RallyFinishContext>,
+    #[cfg(not(feature = "demo"))]
+    pub review: Option<(std::path::PathBuf, FinishExit)>,
+    review_page_age: f32,
 }
 
 #[derive(Default)]
@@ -130,6 +270,42 @@ enum PauseMenu {
     Restart,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PauseSettingsSnapshot {
+    pub dash: usize,
+    pub miles: bool,
+    pub time_of_day: usize,
+    pub lens_effects: bool,
+    pub cockpit_fov: usize,
+    pub cockpit_head_motion: usize,
+    pub effects: usize,
+    pub copilot: usize,
+}
+
+impl PauseSettingsSnapshot {
+    pub fn apply_to(self, config: &mut Settings) -> bool {
+        let changed = config.dash != self.dash
+            || config.miles != self.miles
+            || config.time_of_day != self.time_of_day
+            || config.lens_effects != self.lens_effects
+            || config.cockpit_fov != self.cockpit_fov
+            || config.cockpit_head_motion != self.cockpit_head_motion
+            || config.effects != self.effects
+            || config.copilot != self.copilot;
+        if changed {
+            config.dash = self.dash;
+            config.miles = self.miles;
+            config.time_of_day = self.time_of_day;
+            config.lens_effects = self.lens_effects;
+            config.cockpit_fov = self.cockpit_fov;
+            config.cockpit_head_motion = self.cockpit_head_motion;
+            config.effects = self.effects;
+            config.copilot = self.copilot;
+        }
+        changed
+    }
+}
+
 pub struct Telemetry {
     pub speed: f32,
     pub rpm: f32,
@@ -137,6 +313,85 @@ pub struct Telemetry {
     pub progress: f32,
     pub splits: usize,
     pub last_split: Option<f32>,
+    pub last_split_index: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompetitorTime {
+    pub driver: String,
+    pub car: String,
+    pub time: f32,
+    pub is_player: bool,
+}
+
+const WRC_AI_ROSTER: [(&str, &str, f32); 7] = [
+    ("Colin McRae", "FORD FOCUS WRC", 0.992),
+    ("Richard Burns", "SUBARU IMPREZA WRC", 0.996),
+    ("Tommi Mäkinen", "MITSUBISHI LANCER EVO VI", 1.000),
+    ("Marcus Grönholm", "PEUGEOT 206 WRC", 1.004),
+    ("Carlos Sainz", "FORD FOCUS WRC", 1.010),
+    ("Didier Auriol", "SEAT CORDOBA WRC", 1.018),
+    ("Juha Kankkunen", "SUBARU IMPREZA WRC", 1.024),
+];
+
+fn ai_stage_factor(stage: crate::drive::Stage, driver_idx: usize, difficulty: usize) -> f32 {
+    let diff_scale = match difficulty {
+        0 => 1.08, // Novice: AI slower
+        1 => 1.02, // Intermediate
+        _ => 0.97, // Expert: AI faster
+    };
+    let mut hash = (stage as u32).wrapping_mul(2_654_435_761)
+        ^ ((driver_idx as u32 + 1).wrapping_mul(224_682_251));
+    hash ^= hash >> 13;
+    hash = hash.wrapping_mul(326_648_991);
+    let jitter = ((hash & 0xFF) as f32 / 255.0 - 0.5) * 0.04;
+    (WRC_AI_ROSTER[driver_idx].2 * diff_scale + jitter).max(0.85)
+}
+
+pub fn generate_stage_classification(
+    stage: crate::drive::Stage,
+    difficulty: usize,
+    player_name: &str,
+    player_car: &str,
+    player_time: f32,
+) -> Vec<CompetitorTime> {
+    let reference = player_time.max(30.0);
+    let mut entries = Vec::with_capacity(WRC_AI_ROSTER.len() + 1);
+    entries.push(CompetitorTime {
+        driver: player_name.to_owned(),
+        car: player_car.to_uppercase(),
+        time: player_time,
+        is_player: true,
+    });
+    for (idx, &(driver, car, _)) in WRC_AI_ROSTER.iter().enumerate() {
+        if driver.eq_ignore_ascii_case(player_name) {
+            continue;
+        }
+        let time = reference * ai_stage_factor(stage, idx, difficulty);
+        entries.push(CompetitorTime {
+            driver: driver.to_owned(),
+            car: car.to_owned(),
+            time,
+            is_player: false,
+        });
+    }
+    entries.sort_by(|a, b| a.time.total_cmp(&b.time));
+    entries
+}
+
+pub fn split_delta_seconds(
+    best_section_splits: &[f32],
+    split_index: usize,
+    elapsed_at_split: f32,
+) -> Option<f32> {
+    if split_index >= best_section_splits.len() {
+        return None;
+    }
+    let ref_cumulative: f32 = best_section_splits[..=split_index].iter().sum();
+    if ref_cumulative <= 0.0 || !ref_cumulative.is_finite() {
+        return None;
+    }
+    Some(elapsed_at_split - ref_cumulative)
 }
 
 impl<'a> RaceOverlay<'a> {
@@ -164,6 +419,9 @@ impl<'a> RaceOverlay<'a> {
             media,
             view,
             keys: config.keys(),
+            pad_buttons: config.pad_buttons(),
+            rumble_scale: config.rumble_scale(),
+            wheel: config.wheel,
             digits: assets.font(HUD, "ocr_60pt")?,
             clock: assets.font(HUD, "lcd_640")?,
             dial: assets.texture(HUD, "rev_640.tga")?,
@@ -193,13 +451,29 @@ impl<'a> RaceOverlay<'a> {
             camera: 0,
             dash: config.dash,
             miles: config.miles,
+            time_of_day: config.time_of_day,
+            lens_effects: config.lens_effects,
+            cockpit_fov: config.cockpit_fov,
+            cockpit_head_motion: config.cockpit_head_motion,
             effects: config.effects as f32 / 10.0,
             copilot: config.copilot as f32 / 10.0,
+            binaural: config.binaural,
             clock_state: RaceClock::default(),
             manual: false,
             weather_choice: None,
             championship_finale: false,
             shift: 0,
+            finish: FinishFlow::default(),
+            stage_label: String::new(),
+            vehicle_label: "Peugeot 206 WRC".to_owned(),
+            difficulty: 0,
+            stage: crate::drive::Stage::Finland,
+            best_record_name: None,
+            best_record_splits: Vec::new(),
+            rally_summary: None,
+            #[cfg(not(feature = "demo"))]
+            review: None,
+            review_page_age: 0.0,
         })
     }
 
@@ -207,16 +481,84 @@ impl<'a> RaceOverlay<'a> {
         self.keys
     }
 
+    pub fn pad_buttons(&self) -> [Button; super::menu::PAD_BIND_COUNT] {
+        self.pad_buttons
+    }
+
+    pub fn rumble_scale(&self) -> f32 {
+        self.rumble_scale
+    }
+
+    pub fn wheel_config(&self) -> crate::gamepad::WheelConfig {
+        self.wheel
+    }
+
     pub fn effects(&self) -> f32 {
         self.effects
+    }
+
+    pub fn binaural(&self) -> bool {
+        self.binaural
+    }
+
+    pub fn pause_settings_snapshot(&self) -> PauseSettingsSnapshot {
+        PauseSettingsSnapshot {
+            dash: self.dash,
+            miles: self.miles,
+            time_of_day: self.time_of_day,
+            lens_effects: self.lens_effects,
+            cockpit_fov: self.cockpit_fov,
+            cockpit_head_motion: self.cockpit_head_motion,
+            effects: (self.effects * 10.0).round().clamp(0.0, 10.0) as usize,
+            copilot: (self.copilot * 10.0).round().clamp(0.0, 10.0) as usize,
+        }
     }
 
     pub fn play_effect(&self, sample: &[u8]) -> Option<Sink> {
         self.media.play(sample.to_vec(), self.effects(), false)
     }
 
-    pub fn view_distance(&self) -> f32 {
-        [145.0, 210.0, 280.0][self.config.view]
+    pub fn view_distance(&self) -> ViewDistance {
+        #[cfg(not(feature = "demo"))]
+        if let Some(index) = std::env::var("CMR2_VIEW_DISTANCE_INDEX")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            return VIEW_DISTANCES[index.min(VIEW_DISTANCES.len() - 1)];
+        }
+        self.config.view_distance()
+    }
+
+    pub fn time_of_day(&self) -> crate::drive::atmosphere::TimeOfDay {
+        #[cfg(not(feature = "demo"))]
+        if let Some(env_time) = crate::drive::atmosphere::TimeOfDay::from_env() {
+            return env_time;
+        }
+        crate::drive::atmosphere::TimeOfDay::from_index(self.time_of_day)
+    }
+
+    pub fn cycle_time_of_day(&mut self) -> crate::drive::atmosphere::TimeOfDay {
+        let next = crate::drive::atmosphere::TimeOfDay::from_index(self.time_of_day).next();
+        self.time_of_day = next.index();
+        next
+    }
+
+    pub fn cockpit_fov_degrees(&self) -> u32 {
+        super::menu::COCKPIT_FOV_DEGREES
+            [self.cockpit_fov.min(super::menu::COCKPIT_FOV_DEGREES.len() - 1)]
+    }
+
+    pub fn cockpit_fov_rad(&self) -> f32 {
+        (self.cockpit_fov_degrees() as f32).to_radians()
+    }
+
+    pub fn cockpit_head_motion_percent(&self) -> u32 {
+        super::menu::COCKPIT_HEAD_MOTION_LEVELS
+            [self.cockpit_head_motion.min(super::menu::COCKPIT_HEAD_MOTION_LEVELS.len() - 1)]
+    }
+
+    pub fn cockpit_head_motion_scale(&self) -> f32 {
+        self.cockpit_head_motion_percent() as f32 / 100.0
     }
 
     pub fn rear_view(&self) -> bool {
@@ -280,7 +622,8 @@ impl<'a> RaceOverlay<'a> {
             );
             let count = match page {
                 PauseMenu::Main => 6,
-                PauseMenu::Graphics | PauseMenu::Sound => 3,
+                PauseMenu::Graphics => 7,
+                PauseMenu::Sound => 3,
                 PauseMenu::Controls => 1,
                 _ => 2,
             };
@@ -320,6 +663,21 @@ impl<'a> RaceOverlay<'a> {
                     (PauseMenu::Main, 5) => self.pause = Some((PauseMenu::Quit, 0)),
                     (PauseMenu::Graphics, 0) => self.dash = (self.dash + 1) % 3,
                     (PauseMenu::Graphics, 1) => self.miles = !self.miles,
+                    (PauseMenu::Graphics, 2) => {
+                        let _ = self.cycle_time_of_day();
+                    }
+                    (PauseMenu::Graphics, 3) => {
+                        self.lens_effects = !self.lens_effects;
+                        set_lens_effects_enabled(self.lens_effects);
+                    }
+                    (PauseMenu::Graphics, 4) => {
+                        self.cockpit_fov =
+                            (self.cockpit_fov + 1) % super::menu::COCKPIT_FOV_DEGREES.len();
+                    }
+                    (PauseMenu::Graphics, 5) => {
+                        self.cockpit_head_motion = (self.cockpit_head_motion + 1)
+                            % super::menu::COCKPIT_HEAD_MOTION_LEVELS.len();
+                    }
                     (PauseMenu::Sound, 0) => self.effects = next_volume(self.effects),
                     (PauseMenu::Sound, 1) => self.copilot = next_volume(self.copilot),
                     (PauseMenu::Restart, 1) => {
@@ -332,119 +690,670 @@ impl<'a> RaceOverlay<'a> {
             }
             return RaceInput::Pause;
         }
-        if is_key_pressed(self.keys[5]) || pad.pressed(Button::Back) {
-            self.camera = (self.camera + 1) % 3;
+        if is_key_pressed(self.keys[5]) || pad.pressed(self.pad_buttons[1]) {
+            self.camera = (self.camera + 1) % 5;
         }
         if self.manual {
             self.shift = (self.shift
-                + i32::from(is_key_pressed(self.keys[8]) || pad.pressed(Button::RightShoulder))
-                - i32::from(is_key_pressed(self.keys[9]) || pad.pressed(Button::LeftShoulder)))
+                + i32::from(is_key_pressed(self.keys[8]) || pad.pressed(self.pad_buttons[3]))
+                - i32::from(is_key_pressed(self.keys[9]) || pad.pressed(self.pad_buttons[4])))
             .clamp(-1, 1);
         }
-        if is_key_pressed(KeyCode::R) || pad.pressed(Button::North) {
+        if is_key_pressed(KeyCode::R) || pad.pressed(self.pad_buttons[6]) {
             RaceInput::Restart
         } else {
             RaceInput::Run
         }
     }
 
-    pub fn begin_replay(&mut self) {
+    pub fn begin_replay(&mut self, result: &RaceResult) {
         self.voice_sink = None;
         self.call_sink = None;
+        self.current_call = None;
+        let rally_finished = self
+            .rally_summary
+            .as_ref()
+            .is_some_and(|r| r.stage_index + 1 >= r.total_stages);
+        self.finish = FinishFlow {
+            new_record: self.best.is_none_or(|best| result.time < best),
+            has_rally_classification: self.rally_summary.is_some(),
+            rally_finished,
+            ..Default::default()
+        };
     }
 
-    pub fn finish_input(&self, pad: &PadInput, fullscreen: bool) -> FinishInput {
-        let (canvas, replay, next, _) = finish_layout();
-        let pointer = canvas.pointer();
-        let click = is_mouse_button_pressed(MouseButton::Left);
-        let confirm = super::confirm() || pad.pressed(Button::South);
-        let back = super::cancel() || pad.pressed(Button::East);
+    pub fn holding_arrival(&self) -> bool {
+        self.finish.holding()
+    }
+
+    #[cfg(not(feature = "demo"))]
+    pub fn review_clock(&mut self, time: f32) {
+        self.clock_state.countdown = Some(0.0);
+        self.clock_state.elapsed = time;
+    }
+
+    #[cfg(not(feature = "demo"))]
+    pub fn capture_review(&self) {
+        if let Some((path, _)) = &self.review {
+            let name = if self.finish.holding() {
+                "Arrival".to_owned()
+            } else {
+                format!("{:?}", self.finish.page)
+            };
+            let file = path.join(format!("{name}.png"));
+            if !file.exists()
+                && self.finish.exit.is_none()
+                && ((self.finish.holding() && self.finish.age > 0.5)
+                    || (self.finish.ready() && self.review_page_age > 0.25))
+            {
+                get_screen_data().export_png(&file.to_string_lossy());
+            }
+        }
+    }
+
+    pub fn finish_input(&mut self, pad: &PadInput) -> FinishInput {
+        self.finish.age += get_frame_time().min(0.1);
         if is_quit_requested() {
-            FinishInput::Continue
-        } else if is_key_pressed(KeyCode::Space)
-            || pad.pressed(Button::West)
-            || (!fullscreen && click && replay.contains(pointer))
-            || (fullscreen && (confirm || back || click))
-        {
-            FinishInput::ToggleOverlay
-        } else if confirm || back || (click && next.contains(pointer)) {
-            FinishInput::Continue
-        } else if is_key_pressed(KeyCode::R) || pad.pressed(Button::North) {
-            FinishInput::Rewind
-        } else {
-            FinishInput::None
+            return FinishInput::Exit(FinishExit::Quit);
         }
+        if let Some((exit, age)) = &mut self.finish.exit {
+            *age += get_frame_time().min(0.1);
+            return if *age >= EXIT_FADE {
+                FinishInput::Exit(*exit)
+            } else {
+                FinishInput::None
+            };
+        }
+        if !self.finish.ready() {
+            return FinishInput::None;
+        }
+        let c = Canvas::responsive();
+        let point = c.pointer();
+        let click = is_mouse_button_pressed(MouseButton::Left);
+        let mut confirm = super::confirm() || pad.pressed(Button::South);
+        #[cfg(not(feature = "demo"))]
+        if let Some((_, exit)) = &self.review {
+            self.review_page_age += get_frame_time().min(0.1);
+            // Keep the short fixture replay running long enough to wrap.
+            let wait = if self.finish.page == FinishPage::Replay {
+                16.0
+            } else {
+                1.0
+            };
+            if self.review_page_age >= wait {
+                self.review_page_age = 0.0;
+                self.finish.selection = match exit {
+                    FinishExit::Restart => 0,
+                    FinishExit::Service => 1,
+                    FinishExit::Quit => 2,
+                };
+                confirm = true;
+            }
+        }
+        let controls = FinishControls {
+            confirm,
+            back: super::cancel() || pad.pressed(Button::East),
+            direction: i32::from(is_key_pressed(KeyCode::Down) || pad.navigate(Button::DPadDown))
+                - i32::from(is_key_pressed(KeyCode::Up) || pad.navigate(Button::DPadUp)),
+            click,
+            option: (0..self.finish.option_count()).find(|&i| {
+                click && finish_option_rect(i, Canvas::portrait(), c.left_edge()).contains(point)
+            }),
+            rewind: is_key_pressed(KeyCode::R) || pad.pressed(Button::North),
+            hide: is_key_pressed(KeyCode::Space) || pad.pressed(Button::West),
+        };
+        if controls.confirm || controls.back || controls.direction != 0 || controls.click {
+            self.effect();
+        }
+        let page = self.finish.page;
+        let input = self.finish.input(controls);
+        if self.finish.page != page {
+            self.review_page_age = 0.0;
+        }
+        input
     }
 
-    pub fn draw_finish(&self, result: &RaceResult, fullscreen: bool) {
-        if fullscreen {
-            return;
-        }
-        let (canvas, replay_button, continue_button, panel_x) = finish_layout();
-        let c = canvas.inset(panel_x - 422.0, 0.0, 1.0);
-        let language = self.config.language;
-        let panel = color_u8!(15, 31, 37, 226);
-        let accent = color_u8!(236, 197, 119, 255);
-        let splits = &result.splits[..result.splits.len().saturating_sub(1)];
-        let splits = &splits[splits.len().saturating_sub(8)..];
-        let best_y = 117.0 + splits.len() as f32 * 21.0;
-        c.rect(Rect::new(422.0, 28.0, 192.0, best_y - 28.0 + 31.0), panel);
-        c.rect(Rect::new(422.0, 28.0, 192.0, 2.0), accent);
-        c.text(
-            &self.view.regular,
-            &self.text.race[0x48],
-            436.0,
-            43.0,
-            0.84,
-            INK,
-        );
-        c.text(
-            &self.clock,
-            &race_time(result.time),
-            436.0,
-            69.0,
-            0.61,
-            WHITE,
-        );
-        for (i, split) in splits.iter().enumerate() {
-            let y = 110.0 + i as f32 * 21.0;
-            let number = result.splits.len() - splits.len() + i;
+    fn tr<'b>(&self, labels: [&'b str; 5]) -> &'b str {
+        labels[self.config.language.min(4)]
+    }
+
+    pub fn draw_finish(&self, result: &RaceResult, arrival: Telemetry) {
+        let c = Canvas::responsive();
+        let portrait = Canvas::portrait();
+        let left = if portrait { 28.0 } else { c.left_edge() };
+        let right = if portrait { 404.0 } else { c.right_edge() };
+        let pilot = self.config.pilot().unwrap_or(&self.text.menu[0x1f]);
+        let dim = color_u8!(178, 188, 218, 255);
+        let orange = color_u8!(237, 111, 35, 255);
+        let active_blue = color_u8!(48, 62, 185, 255);
+        let draw_piped_title = |parts: &[&str], x_start: f32, y: f32, scale: f32| {
+            let mut x = x_start;
+            for (idx, part) in parts.iter().enumerate() {
+                c.text(&self.view.regular, part, x, y, scale, WHITE);
+                x += self.view.regular.width(part) * scale + 10.0;
+                if idx + 1 < parts.len() {
+                    c.rect(Rect::new(x, y - 8.0, 1.0, 28.0 * scale + 4.0), WHITE);
+                    x += 10.0;
+                }
+            }
+        };
+        if self.finish.holding() {
+            self.draw(arrival);
+        } else {
+            if self.finish.page != FinishPage::Replay {
+                draw_rectangle(
+                    0.0,
+                    0.0,
+                    screen_width(),
+                    screen_height(),
+                    color_u8!(77, 88, 128, 186),
+                );
+            }
+            match self.finish.page {
+                FinishPage::Replay => {
+                    draw_piped_title(
+                        &[
+                            self.tr(["replay", "rejouer", "repetición", "replay", "wiederholung"]),
+                            pilot,
+                        ],
+                        left,
+                        42.0,
+                        0.85,
+                    );
+                }
+                FinishPage::Times => {
+                    c.text(
+                        &self.view.regular,
+                        self.tr([
+                            "stage times",
+                            "temps de l’étape",
+                            "tiempos de tramo",
+                            "tempi di prova",
+                            "etappenzeiten",
+                        ]),
+                        left,
+                        42.0,
+                        0.88,
+                        WHITE,
+                    );
+                    c.crop(
+                        &self.logo,
+                        Rect::new(right - 74.0, 28.0, 74.0, 30.0),
+                        Rect::new(35.0, 93.0, 184.0, 76.0),
+                        WHITE,
+                    );
+                    let player_time_x = if portrait {
+                        right
+                    } else {
+                        left + (right - left) * 0.34
+                    };
+                    let rec_label_x = left + (right - left) * 0.62;
+                    c.text(
+                        &self.view.small,
+                        self.tr(["section", "section", "sección", "settore", "abschnitt"]),
+                        left,
+                        130.0,
+                        0.72,
+                        WHITE,
+                    );
+                    c.text(
+                        &self.view.small,
+                        &format!(
+                            "{} : {pilot}",
+                            self.tr(["driver", "joueur", "piloto", "pilota", "fahrer"])
+                        ),
+                        left,
+                        158.0,
+                        0.72,
+                        WHITE,
+                    );
+                    let sections = result.section_times();
+                    for (index, time) in sections.iter().enumerate() {
+                        let y = 130.0 + index as f32 * 28.0;
+                        c.right(
+                            &self.view.regular,
+                            &race_time(*time),
+                            player_time_x,
+                            y - 2.0,
+                            0.60,
+                            WHITE,
+                        );
+                    }
+                    let total_y = 148.0 + sections.len().max(8) as f32 * 28.0;
+                    c.text(&self.view.small, "total", left, total_y, 0.78, WHITE);
+                    c.right(
+                        &self.view.regular,
+                        &race_time(result.time),
+                        player_time_x,
+                        total_y - 2.0,
+                        0.62,
+                        WHITE,
+                    );
+                    if !portrait {
+                        let rec_name = self.best_record_name.as_deref().unwrap_or("cmr");
+                        c.text(
+                            &self.view.small,
+                            self.tr([
+                                "stage record",
+                                "record étape",
+                                "récord de tramo",
+                                "record prova",
+                                "etappenrekord",
+                            ]),
+                            rec_label_x,
+                            130.0,
+                            0.72,
+                            dim,
+                        );
+                        c.text(
+                            &self.view.small,
+                            &format!(
+                                "{} : {rec_name}",
+                                self.tr(["driver", "joueur", "piloto", "pilota", "fahrer"])
+                            ),
+                            rec_label_x,
+                            158.0,
+                            0.72,
+                            dim,
+                        );
+                        for index in 0..sections.len().max(8) {
+                            let y = 130.0 + index as f32 * 28.0;
+                            let split_str = self
+                                .best_record_splits
+                                .get(index)
+                                .map(|&t| race_time(t))
+                                .unwrap_or_else(|| "01:00.00".to_owned());
+                            c.right(&self.view.regular, &split_str, right, y - 2.0, 0.60, dim);
+                        }
+                        let rec_total = self.best.map(race_time).unwrap_or_else(|| "08:00.00".to_owned());
+                        c.text(&self.view.small, "total", rec_label_x, total_y, 0.78, dim);
+                        c.right(&self.view.regular, &rec_total, right, total_y - 2.0, 0.62, dim);
+                    }
+                }
+                FinishPage::Record => {
+                    let y = 216.0;
+                    draw_piped_title(
+                        &[
+                            self.tr([
+                                "congratulations",
+                                "félicitations",
+                                "enhorabuena",
+                                "congratulazioni",
+                                "glückwunsch",
+                            ]),
+                            self.tr([
+                                "best score",
+                                "meilleur score",
+                                "mejor tiempo",
+                                "miglior tempo",
+                                "bestzeit",
+                            ]),
+                        ],
+                        left,
+                        y,
+                        0.82,
+                    );
+                    let suffix = self.tr([
+                        "YOU HAVE SET THE FASTEST TIME FOR THIS STAGE",
+                        "VOUS AVEZ EFFECTUÉ LE MEILLEUR TEMPS POUR CETTE ÉTAPE",
+                        "HAS LOGRADO EL MEJOR TIEMPO EN ESTE TRAMO",
+                        "HAI STABILITO IL MIGLIOR TEMPO IN QUESTA PROVA",
+                        "DU HAST DIE BESTZEIT FÜR DIESE ETAPPE AUFGESTELLT",
+                    ]);
+                    let msg = format!("{}, {suffix}", pilot.to_uppercase());
+                    c.text(&self.view.small, &msg, left, y + 32.0, 0.56, WHITE);
+                    c.text(&self.view.regular, &race_time(result.time), left, y + 66.0, 0.78, WHITE);
+                }
+                FinishPage::Classification => {
+                    if let Some(rally) = &self.rally_summary {
+                        let country = rally.country_label.to_lowercase();
+                        let day = format!(
+                            "{} {}",
+                            self.tr(["day", "jour", "día", "giorno", "tag"]),
+                            rally.stage_index / 4 + 1
+                        );
+                        let stage = format!(
+                            "{} {}",
+                            self.tr(["stage", "étape", "tramo", "prova", "etappe"]),
+                            rally.stage_index + 1
+                        );
+                        draw_piped_title(&[&country, &day, &stage], left, 42.0, 0.88);
+                    } else {
+                        c.text(
+                            &self.view.regular,
+                            self.tr([
+                                "stage result",
+                                "résultat de l’étape",
+                                "resultado del tramo",
+                                "risultato prova",
+                                "etappenergebnis",
+                            ]),
+                            left,
+                            42.0,
+                            0.88,
+                            WHITE,
+                        );
+                    }
+                    let standings = generate_stage_classification(
+                        self.stage,
+                        self.difficulty,
+                        pilot,
+                        &self.vehicle_label,
+                        result.time,
+                    );
+                    let leader_time = standings.first().map_or(result.time, |e| e.time);
+                    for (rank, entry) in standings.iter().take(8).enumerate() {
+                        let y = 110.0 + rank as f32 * 40.0;
+                        let badge = Rect::new(left, y, 26.0, 26.0);
+                        c.rect(badge, if entry.is_player { orange } else { active_blue });
+                        c.centered(
+                            &self.view.regular,
+                            &(rank + 1).to_string(),
+                            badge.center().x,
+                            badge.y + 5.0,
+                            0.58,
+                            WHITE,
+                        );
+                        let tint = if entry.is_player { WHITE } else { dim };
+                        c.text(&self.view.regular, &entry.driver, left + 42.0, y - 2.0, 0.62, tint);
+                        c.text(&self.view.small, &entry.car, left + 42.0, y + 18.0, 0.48, dim);
+                        let time_str = if rank == 0 {
+                            race_time(entry.time)
+                        } else {
+                            format!("+{}", race_time(entry.time - leader_time))
+                        };
+                        c.right(&self.view.regular, &time_str, right, y + 2.0, 0.58, tint);
+                    }
+                }
+                FinishPage::RallyClassification => {
+                    if let Some(rally) = &self.rally_summary {
+                        let country = rally.country_label.to_lowercase();
+                        let rally_word = self.tr(["rally", "rallye", "rally", "rally", "rallye"]);
+                        if self.finish.rally_finished {
+                            draw_piped_title(
+                                &[
+                                    &country,
+                                    rally_word,
+                                    self.tr([
+                                        "total time",
+                                        "temps total",
+                                        "tiempo total",
+                                        "tempo totale",
+                                        "gesamtzeit",
+                                    ]),
+                                ],
+                                left,
+                                42.0,
+                                0.88,
+                            );
+                        } else {
+                            draw_piped_title(&[&country, rally_word], left, 42.0, 0.88);
+                        }
+                    }
+                    let mut total = result.time;
+                    if let Some(rally) = &self.rally_summary {
+                        for (_, time) in &rally.previous_stages {
+                            total += *time;
+                        }
+                    }
+                    let standings = generate_stage_classification(
+                        self.stage,
+                        self.difficulty,
+                        pilot,
+                        &self.vehicle_label,
+                        total,
+                    );
+                    let leader_time = standings.first().map_or(total, |e| e.time);
+                    for (rank, entry) in standings.iter().take(6).enumerate() {
+                        let y = 110.0 + rank as f32 * 38.0;
+                        let badge = Rect::new(left, y, 26.0, 26.0);
+                        c.rect(badge, if entry.is_player { orange } else { active_blue });
+                        c.centered(
+                            &self.view.regular,
+                            &(rank + 1).to_string(),
+                            badge.center().x,
+                            badge.y + 5.0,
+                            0.58,
+                            WHITE,
+                        );
+                        let tint = if entry.is_player { WHITE } else { dim };
+                        c.text(&self.view.regular, &entry.driver, left + 42.0, y - 2.0, 0.62, tint);
+                        c.text(&self.view.small, &entry.car, left + 42.0, y + 18.0, 0.48, dim);
+                        let time_str = if rank == 0 {
+                            race_time(entry.time)
+                        } else {
+                            format!("+{}", race_time(entry.time - leader_time))
+                        };
+                        c.right(&self.view.regular, &time_str, right, y + 2.0, 0.58, tint);
+                    }
+                }
+                FinishPage::Options => {
+                    c.text(
+                        &self.view.regular,
+                        self.tr(["options", "options", "opciones", "opzioni", "optionen"]),
+                        left,
+                        42.0,
+                        0.88,
+                        WHITE,
+                    );
+                    let items: Vec<(&str, &str)> = if self.finish.has_rally_classification
+                        && self.finish.rally_finished
+                    {
+                        vec![
+                            (
+                                self.tr([
+                                    "restart rally",
+                                    "recommencer le rallye",
+                                    "reiniciar rally",
+                                    "riavvia rally",
+                                    "rallye neu starten",
+                                ]),
+                                self.tr([
+                                    "RETURN TO START OF RALLY",
+                                    "RETOURNER AU DEBUT DU RALLYE",
+                                    "VOLVER AL INICIO DEL RALLY",
+                                    "TORNA ALL'INIZIO DEL RALLY",
+                                    "ZURÜCK ZUM RALLYE-START",
+                                ]),
+                            ),
+                            (
+                                self.tr([
+                                    "quit game",
+                                    "quitter la partie",
+                                    "salir",
+                                    "esci",
+                                    "beenden",
+                                ]),
+                                self.tr([
+                                    "RETURN TO MAIN MENU",
+                                    "RETOURNER AU MENU PRINCIPAL",
+                                    "VOLVER AL MENÚ PRINCIPAL",
+                                    "TORNA AL MENU PRINCIPALE",
+                                    "ZURÜCK ZUM HAUPTMENÜ",
+                                ]),
+                            ),
+                        ]
+                    } else if self.finish.has_rally_classification {
+                        vec![
+                            (
+                                self.tr([
+                                    "continue",
+                                    "continuer",
+                                    "continuar",
+                                    "continua",
+                                    "weiter",
+                                ]),
+                                self.tr([
+                                    "CONTINUE TO NEXT STAGE",
+                                    "PASSER A L'ETAPE SUIVANTE",
+                                    "CONTINUAR AL SIGUIENTE TRAMO",
+                                    "PROSEGUI ALLA PROVA SUCCESSIVA",
+                                    "WEITER ZUR NÄCHSTEN ETAPPE",
+                                ]),
+                            ),
+                            (
+                                self.tr([
+                                    "restart rally",
+                                    "recommencer le rallye",
+                                    "reiniciar rally",
+                                    "riavvia rally",
+                                    "rallye neu starten",
+                                ]),
+                                self.tr([
+                                    "RETURN TO START OF RALLY",
+                                    "RETOURNER AU DEBUT DU RALLYE",
+                                    "VOLVER AL INICIO DEL RALLY",
+                                    "TORNA ALL'INIZIO DEL RALLY",
+                                    "ZURÜCK ZUM RALLYE-START",
+                                ]),
+                            ),
+                            (
+                                self.tr(["quit", "quitter", "salir", "esci", "beenden"]),
+                                self.tr([
+                                    "RETURN TO MAIN MENU",
+                                    "RETOURNER AU MENU PRINCIPAL",
+                                    "VOLVER AL MENÚ PRINCIPAL",
+                                    "TORNA AL MENU PRINCIPALE",
+                                    "ZURÜCK ZUM HAUPTMENÜ",
+                                ]),
+                            ),
+                        ]
+                    } else {
+                        vec![
+                            (
+                                self.tr([
+                                    "restart stage",
+                                    "recommencer l’étape",
+                                    "reiniciar tramo",
+                                    "riavvia prova",
+                                    "etappe neu starten",
+                                ]),
+                                self.tr([
+                                    "SAME CAR AND SETUP",
+                                    "MÊME VOITURE ET MÊMES RÉGLAGES",
+                                    "MISMO COCHE Y REGLAJE",
+                                    "STESSA AUTO E ASSETTO",
+                                    "GLEICHES AUTO UND SETUP",
+                                ]),
+                            ),
+                            (
+                                self.tr([
+                                    "return to service",
+                                    "revenir à l’aire de réparation",
+                                    "volver al servicio",
+                                    "torna all'assistenza",
+                                    "zurück zum service",
+                                ]),
+                                self.tr([
+                                    "SERVICE INFORMATION",
+                                    "INFORMATIONS DE SERVICE",
+                                    "INFORMACIÓN DE SERVICIO",
+                                    "INFORMAZIONI ASSISTENZA",
+                                    "SERVICE-INFORMATIONEN",
+                                ]),
+                            ),
+                            (
+                                self.tr([
+                                    "quit game",
+                                    "quitter la partie",
+                                    "salir",
+                                    "esci",
+                                    "beenden",
+                                ]),
+                                self.tr([
+                                    "RETURN TO MAIN MENU",
+                                    "RETOURNER AU MENU PRINCIPAL",
+                                    "VOLVER AL MENÚ PRINCIPAL",
+                                    "TORNA AL MENU PRINCIPALE",
+                                    "ZURÜCK ZUM HAUPTMENÜ",
+                                ]),
+                            ),
+                        ]
+                    };
+                    for (index, (label, desc)) in items.iter().enumerate() {
+                        let rect = finish_option_rect(index, portrait, c.left_edge());
+                        let selected = self.finish.selection == index;
+                        let tint = if selected { WHITE } else { dim };
+                        // Exact PC square arrow badge: filled indigo when active, outlined when inactive.
+                        let sq = Rect::new(rect.x, rect.y + 8.0, 12.0, 12.0);
+                        if selected {
+                            c.rect(sq, active_blue);
+                        } else {
+                            c.hairline(Rect::new(sq.x, sq.y, sq.w, 1.0), dim);
+                            c.hairline(Rect::new(sq.x, sq.bottom() - 1.0, sq.w, 1.0), dim);
+                            c.hairline(Rect::new(sq.x, sq.y, 1.0, sq.h), dim);
+                            c.hairline(Rect::new(sq.right() - 1.0, sq.y, 1.0, sq.h), dim);
+                        }
+                        c.text(
+                            &self.view.small,
+                            ">",
+                            sq.x + 2.5,
+                            sq.y - 1.0,
+                            0.55,
+                            tint,
+                        );
+                        c.text(
+                            &self.view.regular,
+                            label,
+                            rect.x + 26.0,
+                            rect.y + 4.0,
+                            0.64,
+                            tint,
+                        );
+                        c.text(
+                            &self.view.small,
+                            desc,
+                            rect.x + 26.0,
+                            rect.y + 26.0,
+                            0.46,
+                            tint,
+                        );
+                    }
+                }
+            }
+            let hint_y = if portrait { 674.0 } else { 454.0 };
             c.text(
                 &self.view.small,
-                &format!("{number:02}"),
-                436.0,
-                y,
-                0.86,
-                INK,
+                self.tr([
+                    "Enter / A: confirm   Esc / B: back",
+                    "Entrée / A : valider   Échap / B : retour",
+                    "Intro / A: confirmar   Esc / B: volver",
+                    "Invio / A: conferma   Esc / B: indietro",
+                    "Enter / A: bestätigen   Esc / B: zurück",
+                ]),
+                left,
+                hint_y,
+                0.60,
+                dim,
             );
-            c.right(&self.clock, &race_time(*split), 599.0, y, 0.30, WHITE);
         }
-        let best = self.best.map_or(result.time, |best| best.min(result.time));
-        c.text(
-            &self.view.small,
-            &self.text.race[0x30],
-            436.0,
-            best_y,
-            0.79,
-            INK,
-        );
-        c.right(&self.clock, &race_time(best), 599.0, best_y, 0.30, accent);
-        let replay = ["Replay", "Replay", "Repetición", "Replay", "Wiederholung"][language];
-        let next = ["Continue", "Continuer", "Continuar", "Continua", "Weiter"][language];
-        for (rect, label) in [(replay_button, replay), (continue_button, next)] {
-            canvas.rect(rect, panel);
-            let tint = if rect.contains(canvas.pointer()) {
-                accent
+        let age = self.finish.age;
+        let alpha = if self.finish.holding() {
+            ((age - ARRIVAL_HOLD) / ARRIVAL_FADE).clamp(0.0, 1.0)
+        } else {
+            (1.0 - (age - ARRIVAL_HOLD - ARRIVAL_FADE) / REPLAY_FADE).clamp(0.0, 1.0)
+        };
+        if alpha > 0.0 {
+            draw_rectangle(
+                0.0,
+                0.0,
+                screen_width(),
+                screen_height(),
+                Color::new(0.0, 0.0, 0.0, alpha),
+            );
+        }
+        if let Some((exit, age)) = self.finish.exit {
+            let tint = if exit == FinishExit::Service {
+                color_u8!(153, 176, 167, 255)
             } else {
-                WHITE
+                BLACK
             };
-            canvas.centered(
-                &self.view.regular,
-                label,
-                rect.center().x,
-                rect.y + 13.0,
-                0.86,
-                tint,
+            draw_rectangle(
+                0.0,
+                0.0,
+                screen_width(),
+                screen_height(),
+                Color::new(tint.r, tint.g, tint.b, (age / EXIT_FADE).min(1.0)),
             );
         }
     }
@@ -537,6 +1446,23 @@ impl<'a> RaceOverlay<'a> {
         }
         if let Some(time) = data.last_split.filter(|time| self.elapsed() - time < 4.0) {
             c.centered(&self.clock, &race_time(time), 320.0, 31.0, 0.54, WHITE);
+            if let Some(idx) = data.last_split_index
+                && let Some(delta) = split_delta_seconds(&self.best_record_splits, idx, time)
+            {
+                let delta_color = if delta <= 0.0 {
+                    color_u8!(82, 232, 122, 255)
+                } else {
+                    color_u8!(245, 86, 72, 255)
+                };
+                c.centered(
+                    &self.view.regular,
+                    &format!("{delta:+.2}"),
+                    320.0,
+                    54.0,
+                    0.56,
+                    delta_color,
+                );
+            }
         }
         let width = 117.0;
         c.rect(
@@ -681,38 +1607,58 @@ impl<'a> RaceOverlay<'a> {
         );
         let game = &self.text.race;
         let menu = &self.text.menu;
-        let (title, labels, values) = match page {
+        let (title, labels, values): (String, Vec<&str>, Vec<String>) = match page {
             PauseMenu::Main => (
                 format!("{} {}", game[0x17], game[0x18]),
                 vec![
-                    &game[0x13],
-                    &game[0x09],
-                    &game[0x0b],
-                    &game[0x0d],
-                    &game[0x0f],
-                    &game[0x11],
+                    game[0x13].as_str(),
+                    game[0x09].as_str(),
+                    game[0x0b].as_str(),
+                    game[0x0d].as_str(),
+                    game[0x0f].as_str(),
+                    game[0x11].as_str(),
                 ],
                 Vec::new(),
             ),
             PauseMenu::Graphics => (
                 game[0x09].clone(),
-                vec![&menu[0x151], &game[0x39], &game[0x63]],
+                vec![
+                    menu[0x151].as_str(),
+                    game[0x39].as_str(),
+                    crate::drive::atmosphere::TimeOfDay::setting_label(self.config.language),
+                    super::menu::lens_effects_label(self.config.language),
+                    super::menu::cockpit_fov_label(self.config.language),
+                    super::menu::cockpit_head_motion_label(self.config.language),
+                    game[0x63].as_str(),
+                ],
                 vec![
                     menu[0x152 + self.dash].clone(),
                     game[0x9e + usize::from(self.miles)].clone(),
+                    self.time_of_day().label(self.config.language).to_owned(),
+                    menu[0x133 + usize::from(self.lens_effects)].clone(),
+                    format!("{}°", self.cockpit_fov_degrees()),
+                    format!("{} %", self.cockpit_head_motion_percent()),
                 ],
             ),
             PauseMenu::Sound => (
                 game[0x0b].clone(),
-                vec![&game[0x1a], &game[0x1b], &game[0x63]],
+                vec![game[0x1a].as_str(), game[0x1b].as_str(), game[0x63].as_str()],
                 vec![
                     format!("{:.0} %", self.effects * 100.0),
                     format!("{:.0} %", self.copilot * 100.0),
                 ],
             ),
-            PauseMenu::Controls => (game[0x0d].clone(), vec![&game[0x63]], Vec::new()),
-            PauseMenu::Quit => (game[0x76].clone(), vec![&menu[4], &menu[5]], Vec::new()),
-            PauseMenu::Restart => (menu[0x89].clone(), vec![&menu[4], &menu[5]], Vec::new()),
+            PauseMenu::Controls => (game[0x0d].clone(), vec![game[0x63].as_str()], Vec::new()),
+            PauseMenu::Quit => (
+                game[0x76].clone(),
+                vec![menu[4].as_str(), menu[5].as_str()],
+                Vec::new(),
+            ),
+            PauseMenu::Restart => (
+                menu[0x89].clone(),
+                vec![menu[4].as_str(), menu[5].as_str()],
+                Vec::new(),
+            ),
         };
         let title = title.to_lowercase();
         c.text(
@@ -771,7 +1717,161 @@ fn next_volume(value: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::RaceClock;
+    use super::*;
+
+    #[test]
+    fn section_durations_include_the_finish_and_preserve_the_measured_total() {
+        let durations = [
+            23.734, 17.864, 18.144, 17.374, 21.834, 20.574, 22.044, 36.904,
+        ];
+        let mut total = 0.0;
+        let splits = durations
+            .iter()
+            .map(|duration| {
+                total += duration;
+                total
+            })
+            .collect();
+        let result = RaceResult {
+            time: total,
+            splits,
+            exit: FinishExit::Service,
+            car_state: Default::default(),
+        };
+        let sections = result.section_times();
+        assert_eq!(sections.len(), 8);
+        for (actual, expected) in sections.iter().zip(durations) {
+            assert!((actual - expected).abs() < 0.00002);
+        }
+        assert!((sections.iter().sum::<f32>() - result.time).abs() < 0.00002);
+        // Formatting each duration independently need not preserve the rounded total.
+        let displayed_sum: i32 = sections
+            .iter()
+            .map(|time| (time * 100.0).round() as i32)
+            .sum();
+        assert_ne!(displayed_sum, (result.time * 100.0).round() as i32);
+        assert!(
+            RaceResult {
+                time: 0.0,
+                splits: vec![],
+                exit: FinishExit::Quit,
+                car_state: Default::default(),
+            }
+            .section_times()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn finish_navigation_includes_only_the_applicable_record_branch() {
+        for new_record in [false, true] {
+            let mut flow = FinishFlow {
+                new_record,
+                ..Default::default()
+            };
+            assert!(flow.holding());
+            assert!(!flow.ready());
+            flow.age = ARRIVAL_HOLD + ARRIVAL_FADE + REPLAY_FADE;
+            assert!(!flow.holding());
+            assert!(flow.ready());
+            flow.next();
+            assert_eq!(flow.page, FinishPage::Times);
+            flow.next();
+            if new_record {
+                assert_eq!(flow.page, FinishPage::Record);
+                flow.next();
+            }
+            assert_eq!(flow.page, FinishPage::Classification);
+            flow.next();
+            assert_eq!(flow.page, FinishPage::Options);
+            flow.back();
+            flow.back();
+            assert_eq!(
+                flow.page,
+                if new_record {
+                    FinishPage::Record
+                } else {
+                    FinishPage::Times
+                }
+            );
+            if new_record {
+                flow.back();
+            }
+            flow.back();
+            assert_eq!(flow.page, FinishPage::Replay);
+            flow.exit = Some((FinishExit::Restart, 0.0));
+            assert!(!flow.ready());
+        }
+
+        // Single rally adds RallyClassification between Classification and Options,
+        // and maps Options to [Service (continue), Restart (restart rally), Quit].
+        let mut rally_flow = FinishFlow {
+            has_rally_classification: true,
+            ..Default::default()
+        };
+        rally_flow.next();
+        assert_eq!(rally_flow.page, FinishPage::Times);
+        rally_flow.next();
+        assert_eq!(rally_flow.page, FinishPage::Classification);
+        rally_flow.next();
+        assert_eq!(rally_flow.page, FinishPage::RallyClassification);
+        rally_flow.next();
+        assert_eq!(rally_flow.page, FinishPage::Options);
+        rally_flow.input(FinishControls {
+            confirm: true,
+            ..Default::default()
+        });
+        assert_eq!(rally_flow.exit, Some((FinishExit::Service, 0.0)));
+    }
+
+    #[test]
+    fn finish_options_support_navigation_and_the_same_click_rectangles_as_rendering() {
+        for (index, expected) in [FinishExit::Restart, FinishExit::Service, FinishExit::Quit]
+            .into_iter()
+            .enumerate()
+        {
+            let mut flow = FinishFlow {
+                page: FinishPage::Options,
+                ..Default::default()
+            };
+            flow.input(FinishControls {
+                direction: -1,
+                ..Default::default()
+            });
+            assert_eq!(flow.selection, 2);
+            flow.input(FinishControls {
+                direction: 1,
+                ..Default::default()
+            });
+            assert_eq!(flow.selection, 0);
+            for _ in 0..index {
+                flow.input(FinishControls {
+                    direction: 1,
+                    ..Default::default()
+                });
+            }
+            flow.input(FinishControls {
+                confirm: true,
+                ..Default::default()
+            });
+            assert_eq!(flow.exit, Some((expected, 0.0)));
+            for (portrait, left_edge) in [(false, 0.0), (false, 106.0), (true, 0.0)] {
+                let point = finish_option_rect(index, portrait, left_edge).center();
+                let option = (0..3)
+                    .find(|&i| finish_option_rect(i, portrait, left_edge).contains(point));
+                let mut flow = FinishFlow {
+                    page: FinishPage::Options,
+                    ..Default::default()
+                };
+                flow.input(FinishControls {
+                    click: true,
+                    option,
+                    ..Default::default()
+                });
+                assert_eq!(flow.exit, Some((expected, 0.0)));
+            }
+        }
+    }
 
     #[test]
     fn a_second_at_launch_rpm_starts_a_countdown_that_survives_lifting() {
@@ -800,5 +1900,48 @@ mod tests {
         assert!(!clock.stage(true, step));
         assert_eq!(clock.tick(0.25), None);
         assert_eq!(clock.elapsed, 0.5);
+    }
+
+    #[test]
+    fn ai_classification_sorts_competitors_and_scales_with_difficulty() {
+        let novice = generate_stage_classification(
+            crate::drive::Stage::Finland,
+            0,
+            "Player",
+            "Peugeot 206 WRC",
+            180.0,
+        );
+        let expert = generate_stage_classification(
+            crate::drive::Stage::Finland,
+            2,
+            "Player",
+            "Peugeot 206 WRC",
+            180.0,
+        );
+        assert_eq!(novice.len(), 8);
+        assert!(novice.windows(2).all(|w| w[0].time <= w[1].time));
+        assert_eq!(novice.iter().filter(|e| e.is_player).count(), 1);
+        let novice_ai_avg: f32 = novice
+            .iter()
+            .filter(|e| !e.is_player)
+            .map(|e| e.time)
+            .sum::<f32>()
+            / 7.0;
+        let expert_ai_avg: f32 = expert
+            .iter()
+            .filter(|e| !e.is_player)
+            .map(|e| e.time)
+            .sum::<f32>()
+            / 7.0;
+        assert!(novice_ai_avg > expert_ai_avg);
+    }
+
+    #[test]
+    fn split_delta_computes_signed_gap_against_cumulative_reference() {
+        let best_sections = [25.0, 30.0, 28.0];
+        assert!((split_delta_seconds(&best_sections, 0, 24.25).unwrap() - (-0.75)).abs() < 1e-4);
+        assert!((split_delta_seconds(&best_sections, 1, 56.5).unwrap() - 1.5).abs() < 1e-4);
+        assert_eq!(split_delta_seconds(&best_sections, 3, 90.0), None);
+        assert_eq!(split_delta_seconds(&[], 0, 25.0), None);
     }
 }

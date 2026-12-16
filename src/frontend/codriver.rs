@@ -119,3 +119,93 @@ impl Call {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack(
+        turn: u32,
+        direction: u32,
+        distance: u32,
+        turn_modifier: u32,
+        height_modifier: u32,
+        obstacle: u32,
+        severity: u32,
+        surface: u32,
+    ) -> u32 {
+        (turn & 15)
+            | ((direction & 3) << 4)
+            | ((distance & 15) << 6)
+            | ((turn_modifier & 7) << 12)
+            | ((height_modifier & 3) << 15)
+            | ((obstacle & 15) << 17)
+            | ((severity & 3) << 21)
+            | ((surface & 7) << 25)
+    }
+
+    #[test]
+    fn decodes_numbered_left_and_right_turns_with_sprites_and_direction() {
+        let left_four = Call::from_word(pack(3, 1, 0, 0, 0, 0, 0, 0));
+        assert_eq!(left_four.sprite, Some(4));
+        assert!(left_four.left);
+        assert!(!left_four.caution);
+        assert_eq!(left_four.words, vec!["four", "left"]);
+
+        let right_hairpin = Call::from_word(pack(8, 2, 0, 0, 0, 0, 0, 0));
+        assert_eq!(right_hairpin.sprite, Some(0));
+        assert!(!right_hairpin.left);
+        assert!(!right_hairpin.caution);
+        assert_eq!(right_hairpin.words, vec!["hairpin", "right"]);
+    }
+
+    #[test]
+    fn decodes_caution_from_severity_or_obstacle_without_direction() {
+        let severe = Call::from_word(pack(2, 1, 0, 0, 0, 0, 1, 0));
+        assert!(severe.caution);
+        assert_eq!(severe.sprite, Some(7));
+        assert!(!severe.left);
+
+        for (obstacle, expected) in [(1, "caution"), (2, "care"), (14, "jump_maybe")] {
+            let call = Call::from_word(pack(0, 0, 0, 0, 0, obstacle, 0, 0));
+            assert!(call.caution);
+            assert_eq!(call.sprite, Some(7));
+            assert_eq!(call.words, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn decodes_distances_and_connectors() {
+        assert_eq!(Call::from_word(pack(0, 0, 1, 0, 0, 0, 0, 0)).words, vec!["and"]);
+        assert_eq!(Call::from_word(pack(0, 0, 2, 0, 0, 0, 0, 0)).words, vec!["into"]);
+        assert_eq!(Call::from_word(pack(0, 0, 3, 0, 0, 0, 0, 0)).words, vec!["30"]);
+        assert_eq!(Call::from_word(pack(0, 0, 9, 0, 0, 0, 0, 0)).words, vec!["200"]);
+        assert_eq!(Call::from_word(pack(0, 0, 12, 0, 0, 0, 0, 0)).words, vec!["200"]);
+        assert!(Call::from_word(pack(0, 0, 13, 0, 0, 0, 0, 0)).words.is_empty());
+    }
+
+    #[test]
+    fn decodes_turn_height_obstacle_and_surface_modifiers() {
+        let call = Call::from_word(pack(4, 2, 6, 1, 1, 10, 0, 3));
+        assert_eq!(
+            call.words,
+            vec!["100", "three", "right", "tightens", "over", "crest", "onto_gravel"]
+        );
+        assert_eq!(call.sprite, Some(3));
+        assert!(!call.left);
+        assert!(!call.caution);
+    }
+
+    #[test]
+    fn decodes_straight_without_direction_and_empty_word() {
+        let empty = Call::from_word(0);
+        assert_eq!(empty.sprite, None);
+        assert!(!empty.left);
+        assert!(!empty.caution);
+        assert!(empty.words.is_empty());
+
+        let straight = Call::from_word(pack(9, 0, 0, 0, 0, 0, 0, 0));
+        assert_eq!(straight.sprite, None);
+        assert_eq!(straight.words, vec!["straight"]);
+    }
+}
