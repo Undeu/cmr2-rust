@@ -56,7 +56,10 @@ impl Adjustment {
     }
 
     pub fn index(self) -> usize {
-        Self::ALL.iter().position(|&item| item == self).unwrap()
+        Self::ALL
+            .iter()
+            .position(|&item| item == self)
+            .expect("CarSetup variant must exist in Self::ALL")
     }
 }
 

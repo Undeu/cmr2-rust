@@ -19,6 +19,8 @@ use crate::{Result, archive, car::texture_names, collision_mesh, decode};
 #[cfg(test)]
 pub(crate) use audit::check;
 pub(crate) use audit::check_with_options;
+#[allow(unused_imports)]
+pub(crate) use schema::MapSdkError;
 pub(crate) use loader::{MapSpawn, export_example};
 pub(in crate::drive) use loader::drive_data;
 pub(in crate::drive) use route_track::RouteTrack;

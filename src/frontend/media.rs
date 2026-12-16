@@ -242,7 +242,8 @@ impl Media {
             clear_background(BLACK);
             next_frame().await;
         }
-        let texture = Texture2D::from_rgba8(width, height, &first.unwrap());
+        let first_frame = first.ok_or("Flux vidéo vide")?;
+        let texture = Texture2D::from_rgba8(width, height, &first_frame);
         texture.set_filter(FilterMode::Linear);
         let start = get_time();
         let hz = f64::from(rate) / f64::from(denominator);

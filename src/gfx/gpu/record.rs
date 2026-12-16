@@ -92,7 +92,9 @@ impl GpuState {
                 draws: Vec::new(),
             });
         }
-        self.passes.last_mut().unwrap()
+        self.passes
+            .last_mut()
+            .expect("render pass list is non-empty")
     }
 
     pub fn clear_background(&mut self, color: Color) {

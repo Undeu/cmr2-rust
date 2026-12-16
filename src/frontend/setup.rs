@@ -546,7 +546,7 @@ fn setup_value(setup: CarSetup, item: Adjustment, text: &Strings) -> String {
             let index = crate::drive::Tires::ALL
                 .iter()
                 .position(|&tires| tires == setup.tires)
-                .unwrap();
+                .expect("setup wheel projection must have at least one sample");
             if index == 6 {
                 text.service[0x40].clone()
             } else {
@@ -753,8 +753,8 @@ impl SetupView {
                 }
                 c.rect(Rect::new(ax - 1.6, ay - 1.6, 3.2, 3.2), WHITE);
             } else if projected.len() > 1 {
-                let min_x = projected.first().unwrap().0;
-                let max_x = projected.last().unwrap().0;
+                let min_x = projected.first().expect("projected slice is non-empty").0;
+                let max_x = projected.last().expect("projected slice is non-empty").0;
                 for &(ax, ay) in &projected {
                     c.line(vec2(ax, ay), vec2(ax, 244.0), 0.35, WHITE);
                     c.rect(Rect::new(ax - 1.6, ay - 1.6, 3.2, 3.2), WHITE);

@@ -226,7 +226,7 @@ impl GpuState {
                         if alpha_test {
                             let tex_ptr = Arc::as_ptr(tex);
                             if last_tex_ptr != Some(tex_ptr) {
-                                let tex_bg = tex.bind_group.lock().unwrap();
+                                let tex_bg = tex.bind_group.lock().unwrap_or_else(|e| e.into_inner());
                                 rpass.set_bind_group(2, &*tex_bg, &[]);
                                 last_tex_ptr = Some(tex_ptr);
                             }
@@ -335,7 +335,7 @@ impl GpuState {
                         }
                         let tex_ptr = Arc::as_ptr(tex);
                         if last_tex_ptr != Some(tex_ptr) {
-                            let tex_bg = tex.bind_group.lock().unwrap();
+                            let tex_bg = tex.bind_group.lock().unwrap_or_else(|e| e.into_inner());
                             rpass.set_bind_group(1, &*tex_bg, &[]);
                             last_tex_ptr = Some(tex_ptr);
                         }
@@ -515,7 +515,10 @@ impl GpuState {
 
                             if last_pipeline != Some((pipeline, use_rt)) {
                                 if use_rt {
-                                    let rt_pipes = self.pipelines_main_rt.as_ref().unwrap();
+                                    let rt_pipes = self
+                    .pipelines_main_rt
+                    .as_ref()
+                    .expect("RT pipelines must exist when RT pass is active");
                                     rpass.set_pipeline(&rt_pipes[&pipeline]);
                                 } else {
                                     rpass.set_pipeline(&pipelines_3d[&pipeline]);
@@ -547,7 +550,7 @@ impl GpuState {
                                     }
                                     let tex_ptr = Arc::as_ptr(tex);
                                     if last_tex_ptr != Some(tex_ptr) {
-                                        let tex_bg = tex.bind_group.lock().unwrap();
+                                        let tex_bg = tex.bind_group.lock().unwrap_or_else(|e| e.into_inner());
                                         rpass.set_bind_group(2, &*tex_bg, &[]);
                                         last_tex_ptr = Some(tex_ptr);
                                     }
@@ -580,7 +583,7 @@ impl GpuState {
                                     }
                                     let tex_ptr = Arc::as_ptr(tex);
                                     if last_tex_ptr != Some(tex_ptr) {
-                                        let tex_bg = tex.bind_group.lock().unwrap();
+                                        let tex_bg = tex.bind_group.lock().unwrap_or_else(|e| e.into_inner());
                                         rpass.set_bind_group(1, &*tex_bg, &[]);
                                         last_tex_ptr = Some(tex_ptr);
                                     }
@@ -592,14 +595,14 @@ impl GpuState {
                                     }
                                     let tex_ptr = Arc::as_ptr(tex);
                                     if last_tex_ptr != Some(tex_ptr) {
-                                        let tex_bg = tex.bind_group.lock().unwrap();
+                                        let tex_bg = tex.bind_group.lock().unwrap_or_else(|e| e.into_inner());
                                         rpass.set_bind_group(1, &*tex_bg, &[]);
                                         last_tex_ptr = Some(tex_ptr);
                                     }
                                     let mask = mask_tex.as_ref().unwrap_or(&self.white_texture);
                                     let mask_ptr = Arc::as_ptr(mask);
                                     if last_mask_ptr != Some(mask_ptr) {
-                                        let mask_bg = mask.bind_group.lock().unwrap();
+                                        let mask_bg = mask.bind_group.lock().unwrap_or_else(|e| e.into_inner());
                                         rpass.set_bind_group(2, &*mask_bg, &[]);
                                         last_mask_ptr = Some(mask_ptr);
                                     }

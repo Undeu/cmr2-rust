@@ -215,7 +215,10 @@ struct Simulation {
 
 fn try_sources<T>(create: impl FnMut(usize) -> Result<T>) -> Result<[T; SOURCES]> {
     let items = (0..SOURCES).map(create).collect::<Result<Vec<_>>>()?;
-    Ok(items.try_into().ok().unwrap())
+    Ok(items
+            .try_into()
+            .ok()
+            .expect("fixed-size array conversion must match SOURCE_COUNT"))
 }
 
 fn simulation_threads() -> u32 {
@@ -379,16 +382,16 @@ impl Worker {
                 let mut logged = false;
                 while !stopped.load(Ordering::Relaxed) {
                     let start = Instant::now();
-                    let pose = *exchange.pose.lock().unwrap();
+                    let pose = *exchange.pose.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(pose) = pose.filter(|pose| pose.enabled) {
                         let reflect = last_reflection.is_none_or(|(cut, time): (u32, Instant)| {
                             cut != pose.cut || start.duration_since(time) >= 2 * TICK
                         });
                         match simulation.step(pose, reflect) {
                             Ok((bands, reflections)) => {
-                                *exchange.paths.lock().unwrap() = Some((pose.cut, bands));
+                                *exchange.paths.lock().unwrap_or_else(|e| e.into_inner()) = Some((pose.cut, bands));
                                 if let Some(reflections) = reflections {
-                                    *exchange.reflections.lock().unwrap() =
+                                    *exchange.reflections.lock().unwrap_or_else(|e| e.into_inner()) =
                                         Some((pose.cut, reflections));
                                     last_reflection = Some((pose.cut, start));
                                 }
@@ -959,12 +962,12 @@ impl AsyncWetBus {
                 let mut applied_reset = 0_u64;
                 loop {
                     let (job, params, reset_to) = {
-                        let mut state = lock.lock().unwrap();
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                         while !state.stop
                             && state.pending_job.is_none()
                             && state.reset_epoch == applied_reset
                         {
-                            state = cvar.wait(state).unwrap();
+                            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
                         }
                         if state.stop {
                             break;
@@ -996,7 +999,7 @@ impl AsyncWetBus {
                         if wet.render_block(job.listener).is_err() {
                             wet.speakers.fill(0.0);
                         }
-                        let mut state = lock.lock().unwrap();
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                         if state.reset_epoch == job.epoch {
                             state.completed = Some((job.epoch, wet.speakers.clone()));
                         }
@@ -1538,7 +1541,7 @@ impl Renderer {
                     .distance_squared(position)
                     .total_cmp(&pose.sources[b].distance_squared(position))
             })
-            .unwrap();
+            .expect("steam audio source buffer must be initialized");
         // Reuse a nearby, already computed IR so even a close hit can
         // reflect immediately. The dry sound still uses the actual contact.
         let reflection_gain = if spread > 0.0 { 0.6 } else { 0.0 };
@@ -1828,7 +1831,7 @@ mod tests {
             position.z += wheel as f32;
         }
         let (_, paths) = simulation.step(view, true)?;
-        *exchange.reflections.lock().unwrap() = Some((view.cut, paths.unwrap()));
+        *exchange.reflections.lock().unwrap_or_else(|e| e.into_inner()) = Some((view.cut, paths.unwrap()));
         renderer.update(&exchange, view);
         renderer.bands.fill([0.0; 3]);
 
@@ -2103,7 +2106,7 @@ mod tests {
         let mut renderer = Renderer::new(geometry(), exchange.clone(), &[1, 2], RATE, false)?;
         let measure = |renderer: &mut Renderer, view: Pose, late: bool| -> Result<[f32; 5]> {
             let (bands, paths) = simulation.step(view, true)?;
-            *exchange.reflections.lock().unwrap() = Some((view.cut, paths.unwrap()));
+            *exchange.reflections.lock().unwrap_or_else(|e| e.into_inner()) = Some((view.cut, paths.unwrap()));
             renderer.update(&exchange, view);
             renderer.bands = bands;
             if !late {

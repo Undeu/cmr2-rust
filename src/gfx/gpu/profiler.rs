@@ -196,7 +196,7 @@ impl GpuProfiler {
                         if let Ok(mapped) = slice.get_mapped_range() {
                             let ticks: Vec<u64> = mapped
                                 .chunks_exact(8)
-                                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                                .filter_map(|b| b.try_into().ok().map(u64::from_le_bytes))
                                 .collect();
                             accumulate_span_timings(&mut slot.stats, &slot.spans, &ticks, ns_to_ms);
                             slot.stats.has_gpu_timestamps = true;

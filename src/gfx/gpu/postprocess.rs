@@ -348,7 +348,9 @@ impl GpuState {
                 let curr_to_prev = if has_prev_vp {
                     let det = pass.camera_vp.determinant();
                     if det.is_finite() && det.abs() > 1e-8 {
-                        self.prev_camera_vp.unwrap() * pass.camera_vp.inverse()
+                        self.prev_camera_vp
+                .expect("prev_camera_vp checked via is_some")
+                * pass.camera_vp.inverse()
                     } else {
                         glam::Mat4::IDENTITY
                     }

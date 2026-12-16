@@ -183,7 +183,7 @@ impl GpuState {
                 },
             ],
         });
-        *tex.inner.bind_group.lock().unwrap() = bg;
+        *tex.inner.bind_group.lock().unwrap_or_else(|e| e.into_inner()) = bg;
     }
 
     pub fn update_texture_bytes(&self, tex: &Texture2D, width: u32, height: u32, bytes: &[u8]) {

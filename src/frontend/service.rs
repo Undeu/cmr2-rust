@@ -37,7 +37,10 @@ pub fn contains(page: Page) -> bool {
 }
 
 pub fn next(page: Page, direction: i32, setup_available: bool, championship: bool) -> Page {
-    let mut index = PAGES.iter().position(|&tab| tab == page).unwrap() as i32;
+    let mut index = PAGES
+        .iter()
+        .position(|&tab| tab == page)
+        .expect("service page must exist in PAGES") as i32;
     loop {
         index = (index + direction).rem_euclid(PAGES.len() as i32);
         let tab = PAGES[index as usize];

@@ -503,7 +503,10 @@ impl GpuState {
             a_cur_w = dst_w;
             a_cur_h = dst_h;
         }
-        let adapt_input_view = &adapt_mips.last().unwrap().view;
+        let adapt_input_view = &adapt_mips
+            .last()
+            .expect("eye adaptation mip chain is non-empty")
+            .view;
 
         let (exp_tex0, exp_view0) = make_exp_tex("eye-adapt-0");
         let (exp_tex1, exp_view1) = make_exp_tex("eye-adapt-1");

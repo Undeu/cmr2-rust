@@ -4,7 +4,7 @@ Le moteur utilise les ressources de l’édition PC. La démo embarque celles de
 
 ## Démo Windows
 
-Le dossier `release-demo/` contient l’exécutable à transmettre. Il cible Windows 10 et 11 x64 avec un pilote OpenGL compatible. Les données sont extraites au lancement et les préférences sont sauvegardées dans `%LOCALAPPDATA%\CMR2-Rust-Demo`. Les cinématiques sont omises dans cette édition.
+Le dossier `release-demo/` contient l’exécutable à transmettre. Il cible Windows 10 et 11 x64 avec un pilote DirectX 12 ou Vulkan compatible (`wgpu 31`, avec prise en charge HDR scRGB native sur écran compatible et reflets Ray Tracing matériels optionnels). Les données sont extraites au lancement et les préférences sont sauvegardées dans `%LOCALAPPDATA%\CMR2-Rust-Demo`. Les cinématiques sont omises dans cette édition.
 
 Pour reconstruire la démo depuis PowerShell 7, utiliser l’installation PC, Rust MSVC, les outils C++ de Visual Studio, CMake et un FFmpeg avec l’encodeur Vorbis. `-Game` et `-FFmpeg` permettent de préciser les chemins locaux.
 
@@ -15,13 +15,18 @@ Pour reconstruire la démo depuis PowerShell 7, utiliser l’installation PC, Ru
 ## Développement
 
 ```powershell
-cargo run --release -- --play
-cargo run --release -- --drive
-cargo test --locked --release
+$env:LIBCLANG_PATH = 'C:\Rust\cmr2-rust\target\acoustics-tools\clang\native'
+cargo build --release --locked --features acoustics
+cargo run --release --locked --features acoustics -- --play
+cargo run --release --locked --features acoustics -- --drive
+./tools/Check-Repo.ps1
 ```
 
+- **Rendu `wgpu 31` (DX12 / Vulkan), HDR & atmosphère 24 h** : scène 3D linéaire `Rgba16Float`, HDR scRGB natif (`CMR2_HDR=auto|1|0`, `Page::Hdr`), reflets Ray Tracing matériels optionnels, atmosphère physique Rayleigh+Mie+Ozone + astronomie WRC 2000 (`CMR2_TIME_OF_DAY`, `CMR2_DATETIME`, `CMR2_WEATHER`), fumées volumétriques et chaîne optique HDR / cinéma réglable en direct via `Home` (`CMR2_LENS_EFFECTS=0|1`, sauvegarde `target/lens-tuning.json`).
+- **Modes de revue automatisée** (sans modifier `target/frontend-settings.json` ni créer de CSV dans `target/drive-logs/`) : `CMR2_SERVICE_REVIEW`, `CMR2_FINISH_REVIEW`, `CMR2_COCKPIT_REVIEW`, `CMR2_SKY_REVIEW`, `CMR2_SMOKE_REVIEW`, `CMR2_LENS_REVIEW` et `CMR2_MAP_REVIEW` (tous vers un dossier sous `target/references/`).
+- **Contrôle qualité complet** : `./tools/Check-Repo.ps1` (option `-BuildRelease`) enchaîne `cargo test --workspace --features acoustics`, `cargo clippy --workspace --features acoustics`, la suite Python `python -m unittest discover -s tools/tests -p "test_*.py" -v`, la vérification SHA-256 des assets célestes (`tools/prepare_celestial_assets.py --verify-only`) et `--check-car` (`206`, `mini`, `stratos`). Le workspace Cargo sépare le binaire `cmr2-import` et la crate pure `crates/cmr2-formats` (CMPR, BFL, MS-ADPCM).
 - L’aire de service reprend les ressources PC : onglets **Info. → Réglage → Réparation → Exécuter → Fin**, cartes et prévisions, illustrations et listes à traits fins. **Entrée** ou un clic sur la carte zoome dans Info. ; **Fin** demande confirmation avec **Non** présélectionné. En développement, **F5** depuis Exécuter conserve l’accès au film du rallye. Le portrait conserve une disposition empilée.
-- Pour contrôler le rendu sans modifier les préférences, définir `CMR2_SERVICE_REVIEW` vers un dossier sous `target/references/`, puis lancer la build de développement avec `--play --skip-intro`. Elle capture les phases claire et sombre du clignotement pour Info. dézoomé/zoomé, Réglage, Réparation, Exécuter et Fin en 1920 × 1080, 1024 × 768, 480 × 800 et 800 × 480, puis se ferme. La comparaison visuelle porte actuellement sur Finlande 1 avec la 206 ; les références fournies utilisent une Focus. Les métadonnées détaillées de l’écran Info. sont renseignées pour Finlande 1. Les réparations restent un aperçu sans simulation de dommages.
+- Pour contrôler le rendu sans modifier les préférences, définir `CMR2_SERVICE_REVIEW` vers un dossier sous `target/references/`, puis lancer la build de développement avec `--play --skip-intro`. Elle capture les phases claire et sombre du clignotement pour Info. dézoomé/zoomé, Réglage, Réparation, Exécuter et Fin en 1920 × 1080, 1024 × 768, 480 × 800 et 800 × 480, puis se ferme. Les dégâts mécaniques, la déformation de coque, le bris de vitres et les ouvrants sont simulés en spéciale et réparables dans l’onglet **Réparation**.
 - `src/` contient les sources Rust et `tools/` les outils du projet.
 - `--drive` ouvre Finlande 1 en roulage libre avec le même HUD, les mêmes commandes et le même menu pause qu’une course. `F8` affiche la géométrie de suspension et la télémétrie des quatre roues, `F9` marque le journal. Le stick droit fait pivoter la caméra extérieure.
 - Dans la build de développement, **Rallye → Simple étape** ou **Course contre la montre**, puis **France → 01 France 1**, ouvre la première spéciale française du jeu PC à partir de `fra01hi.bfl` et `frahit.bfl`. Le terrain, les textures, le décor, les collisions, le départ, les huit passages chronométrés et les annonces viennent des fichiers installés. Les menus utilisent les cartes originales ; les records France PC utilisent la révision dédiée. Pour le roulage libre, lancer `target\release\cmr2-import.exe --drive --manual --stage france-1`.

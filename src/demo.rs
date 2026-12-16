@@ -39,7 +39,9 @@ pub fn run() -> Result<()> {
         if ready() {
             continue;
         }
-        fs::create_dir_all(path.parent().unwrap())?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         if let Err(error) = fs::write(&temporary, data).and_then(|()| fs::rename(&temporary, &path))
         {

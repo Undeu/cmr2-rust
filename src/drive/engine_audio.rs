@@ -386,14 +386,14 @@ impl EngineAudio {
             .backfire
             .each_ref()
             .map(|pcm| pcm.samples.len() as f32 / PLAYBACK_HZ);
-        let _ = self.target.retired_bank.lock().unwrap().take();
-        *self.target.pending_bank.lock().unwrap() = Some(Box::new(engine));
+        let _ = self.target.retired_bank.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *self.target.pending_bank.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(engine));
         Ok(durations)
     }
 
     #[cfg(feature = "acoustics")]
     pub(super) fn acoustic_pose(&self, pose: acoustics::Pose) {
-        *self.target.acoustics.pose.lock().unwrap() = Some(pose);
+        *self.target.acoustics.pose.lock().unwrap_or_else(|e| e.into_inner()) = Some(pose);
     }
 
     pub(super) fn update(
@@ -471,7 +471,9 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
             let frames = samples.len() / channels;
             let mut output = samples.iter_mut();
             renderer.render(frames, &target, |value| {
-                *output.next().unwrap() = T::from_sample(value);
+                if let Some(slot) = output.next() {
+                *slot = T::from_sample(value);
+            }
             });
         },
         |error| eprintln!("Sortie audio : {error}"),

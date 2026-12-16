@@ -442,7 +442,12 @@ impl Replay {
         let forward = car.forward();
         let forward = vec3(forward.x, 0.0, forward.y);
         let target = car.position + Vec3::Y * 0.65 + forward * 0.5;
-        let (eye, target, fov): (_, _, f32) = match self.shot.as_ref().unwrap().1 {
+        let (eye, target, fov): (_, _, f32) = match self
+            .shot
+            .as_ref()
+            .expect("replay shot must be selected before evaluating camera")
+            .1
+        {
             Shot::Trackside(eye) => {
                 let fov = (22.0 + eye.distance(target) * 0.55).clamp(28.0, 55.0);
                 (eye, target, fov)

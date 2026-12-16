@@ -32,7 +32,7 @@ struct Command {
 
 impl ImpactCommands {
     pub fn send(&self, hits: Impacts) {
-        let mut commands = self.0.lock().unwrap();
+        let mut commands = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for (command, (hit, minimum, heavy, max_gain)) in commands.iter_mut().zip([
             (hits.scenery, 0.45, 8.5, 0.85),
             (hits.scrape, 0.18, 2.7, 0.45),
@@ -59,7 +59,7 @@ impl ImpactCommands {
     }
 
     pub fn reset(&self) {
-        for command in self.0.lock().unwrap().iter_mut() {
+        for command in self.0.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
             *command = Command {
                 sequence: command.sequence.wrapping_add(1),
                 pending: true,

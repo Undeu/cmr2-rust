@@ -133,7 +133,7 @@ pub(super) fn generate_mip_chain_rgba8(
     while cur_w > 1 || cur_h > 1 {
         let next_w = (cur_w / 2).max(1);
         let next_h = (cur_h / 2).max(1);
-        let prev = &levels.last().unwrap().2;
+        let prev = &levels.last().expect("mipmap chain starts with level 0").2;
         let mut next = vec![0u8; (next_w * next_h * 4) as usize];
         for y in 0..next_h {
             let sy0 = (y * 2).min(cur_h - 1);

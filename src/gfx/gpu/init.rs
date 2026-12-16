@@ -103,7 +103,10 @@ impl GpuState {
                 }
             });
             if let Some(idx) = rt_hw {
-                hw_adapters.into_iter().nth(idx).unwrap()
+                hw_adapters
+            .into_iter()
+            .nth(idx)
+            .expect("selected hardware adapter index must be in bounds")
             } else if let Some(first) = hw_adapters.into_iter().next() {
                 first
             } else {
