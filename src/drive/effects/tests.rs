@@ -1,0 +1,641 @@
+use super::*;
+    use super::renderer::stamps;
+
+    use crate::{
+        archive, decode,
+        drive::{
+            obstacles::{BillboardBasis, CarCollider, Obstacles},
+            physics::Controls,
+            suspension::Axles,
+        },
+    };
+
+    fn strip(left: u16, right: u16) -> (Terrain, Car, Axles) {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-35.0, 0.0, -50.0),
+                vec3(0.0, 0.0, -50.0),
+                vec3(35.0, 0.0, -50.0),
+                vec3(-35.0, 0.0, 150.0),
+                vec3(0.0, 0.0, 150.0),
+                vec3(35.0, 0.0, 150.0),
+            ],
+            [
+                (left, vec![[1, 4, 2], [2, 4, 5]]),
+                (right, vec![[0, 3, 1], [1, 3, 4]]),
+            ],
+        );
+        let axles = Axles::new(
+            [
+                vec3(0.76, -0.323, 1.16),
+                vec3(-0.76, -0.323, 1.16),
+                vec3(0.76, -0.323, -1.29),
+                vec3(-0.76, -0.323, -1.29),
+            ],
+            [0.327; 4],
+        );
+        let ground = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+        let car = Car::at_start(Vec3::ZERO, 0.0, ground, axles);
+        (terrain, car, axles)
+    }
+
+    fn roll(left: u16, right: u16, weather: Weather) -> (Terrain, Car, Effects) {
+        let (terrain, mut car, axles) = strip(left, right);
+        car.set_rolling_velocity(vec2(0.0, 22.0), axles);
+        let mut effects = Effects::new(weather, None, false, None);
+        let obstacles = Obstacles::default();
+        let collider = CarCollider::single(Vec::new());
+        for _ in 0..60 {
+            assert!(car.step(
+                Controls::default(),
+                &terrain,
+                obstacles.at(BillboardBasis::new(Vec3::Z)),
+                &collider,
+                axles,
+            ));
+            effects.tick(&car, &terrain, car.position - Vec3::Z * 5.0, true, None);
+        }
+        (terrain, car, effects)
+    }
+
+    #[test]
+    fn sprays_both_water_depths_using_independent_physical_contacts() {
+        let (terrain, mut car, mut effects) = roll(SHALLOW_WATER, DEEP_WATER, Weather::Clear);
+        assert_eq!(
+            car.tire_contacts.map(|contact| contact.surface),
+            [SHALLOW_WATER, DEEP_WATER, SHALLOW_WATER, DEEP_WATER]
+        );
+        let shallow = effects
+            .particles
+            .iter()
+            .find(|p| p.texture == SPRAY)
+            .unwrap();
+        let deep = effects
+            .particles
+            .iter()
+            .find(|p| p.texture == SPLASH)
+            .unwrap();
+        assert!(shallow.position.x > 0.0 && deep.position.x < 0.0);
+        assert!(deep.size > shallow.size * 1.8);
+        assert!(effects.particles.iter().any(|p| p.motion == Motion::Drop));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::WaterMist));
+        assert!(effects.marks.is_empty());
+        effects.particles.clear();
+        effects.smoke.clear();
+        car.suspension_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.tire_load = 0.0);
+        for _ in 0..12 {
+            effects.tick(&car, &terrain, car.position, true, None);
+        }
+        assert!(effects.particles.is_empty());
+        assert!(effects.smoke.is_empty());
+    }
+
+    #[test]
+    fn distinguishes_dry_ground_mud_snow_and_rain() {
+        let (_, _, effects) = roll(13, 21, Weather::Clear);
+        assert!(
+            effects
+                .particles
+                .iter()
+                .any(|p| (GRAVEL..LEAF).contains(&p.texture))
+        );
+        assert!(
+            effects
+                .particles
+                .iter()
+                .any(|p| (LEAF..SPRAY).contains(&p.texture))
+        );
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::GravelDust));
+        let (_, _, effects) = roll(MUD, SNOW_BANK, Weather::Snow(0.8));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::MudMist));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::SnowPlume));
+        assert!(effects.particles.iter().any(|p| p.motion == Motion::Flake));
+        let (_, _, effects) = roll(ASPHALT, 26, Weather::Rain(0.8));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::WaterMist));
+        assert!(effects.particles.iter().any(|p| p.motion == Motion::Streak));
+        assert!(effects.particles.iter().any(|p| p.motion == Motion::Ground));
+        assert_eq!(Weather::from_menu(6, false), Weather::Rain(1.0));
+        assert_eq!(Weather::from_menu(8, false), Weather::Snow(0.72));
+    }
+
+    #[test]
+    fn wheel_particles_and_smoke_keep_the_uv_texture_color_of_their_contact() {
+        use crate::drive::{
+            ground_color::GroundColors,
+            stage_model::{GroundMaterial, StageVertex},
+        };
+        use image_dds::{ImageFormat, Surface};
+
+        let (mut terrain, mut car, mut effects) = roll(13, 13, Weather::Clear);
+        let materials: Vec<_> = [
+            (0.0, 35.0, [200, 80, 20, 255]),
+            (-35.0, 0.0, [30, 140, 60, 255]),
+        ]
+        .into_iter()
+        .map(|(left, right, pixel)| {
+            let mut texture = Cursor::new(Vec::new());
+            Surface {
+                width: 1,
+                height: 1,
+                depth: 1,
+                layers: 1,
+                mipmaps: 1,
+                image_format: ImageFormat::Rgba8Unorm,
+                data: pixel,
+            }
+            .to_dds()
+            .unwrap()
+            .write(&mut texture)
+            .unwrap();
+            let points = [
+                vec3(left, 0.0, -50.0),
+                vec3(right, 0.0, -50.0),
+                vec3(left, 0.0, 150.0),
+                vec3(right, 0.0, 150.0),
+            ];
+            GroundMaterial {
+                repeat: false,
+                texture: texture.into_inner(),
+                vertices: [0, 2, 1, 1, 2, 3]
+                    .map(|i| StageVertex {
+                        position: points[i],
+                        normal: Vec3::Y,
+                        uv: Vec2::ZERO,
+                    })
+                    .to_vec(),
+            }
+        })
+        .collect();
+        terrain.ground_colors = GroundColors::new(&materials).unwrap();
+        effects.reset();
+        for contact in &mut car.suspension_contacts {
+            contact.patch_velocity = contact.patch_forward * 20.0 + Vec3::X * 10.0;
+            contact.tire.tread_speed = 22.0;
+        }
+        for _ in 0..30 {
+            effects.wheel_effects(&car, &terrain);
+        }
+        assert!(effects.particles.iter().any(|p| p.motion == Motion::Chip));
+        assert!(effects.particles.iter().any(|p| p.motion == Motion::Bounce));
+        assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::GravelDust));
+        let mut sides = [0; 2];
+        for puff in &effects.smoke {
+            let expected = if puff.position.x > 0.0 {
+                sides[0] += 1;
+                [200, 80, 20]
+            } else {
+                sides[1] += 1;
+                [30, 140, 60]
+            };
+            for (actual, expected) in [puff.color.r, puff.color.g, puff.color.b]
+                .into_iter()
+                .zip(expected)
+            {
+                assert!((actual - expected as f32 / 255.0).abs() < 0.002);
+            }
+        }
+        assert!(sides.into_iter().all(|count| count > 0));
+    }
+
+    #[test]
+    fn smoke_s_curve_fades_in_smoothly_and_dissolves_with_zero_end_slope() {
+        let mut puff = SmokePuff {
+            position: Vec3::Y * 0.3,
+            previous: Vec3::Y * 0.3,
+            velocity: Vec3::ZERO,
+            r0: 0.22,
+            r_max: 2.2,
+            life: 4.0,
+            age: 0.0,
+            tile: 0,
+            color: Color::new(0.8, 0.7, 0.6, 0.36),
+            kind: SmokeKind::GravelDust,
+            angle: 0.0,
+            spin: 0.5,
+            turbulence: 1.0,
+            seed: 1.0,
+            ground_y: 0.0,
+        };
+        assert_eq!(puff.opacity(), 0.0);
+        puff.age = 0.07 * puff.life;
+        let peak = puff.opacity();
+        assert!(peak > 0.22);
+
+        // S-curve mid descent is steeper than the gentle tail near death (opposite of sqrt cliff!).
+        puff.age = 0.50 * puff.life;
+        let op_50 = puff.opacity();
+        puff.age = 0.60 * puff.life;
+        let op_60 = puff.opacity();
+        puff.age = 0.90 * puff.life;
+        let op_90 = puff.opacity();
+        puff.age = 0.99 * puff.life;
+        let op_99 = puff.opacity();
+        assert!(peak > op_50 && op_50 > op_60 && op_60 > op_90 && op_90 > op_99);
+        assert!((op_50 - op_60) > (op_90 - op_99) * 2.0);
+        assert!(op_99 < 0.002);
+        assert!(puff.dissolve() > 0.99);
+    }
+
+    #[test]
+    fn distinct_smoke_kinds_behave_physically_differently() {
+        let (terrain, car, _) = strip(13, 13);
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+        // Spawn radiator steam (hot buoyant, short life) vs turbo oil smoke (heavy, lingering).
+        effects.spawn_smoke(
+            Vec3::Y * 0.6,
+            Vec3::Y * 1.5,
+            SmokeKind::RadiatorSteam,
+            Color::new(0.95, 0.97, 0.99, 0.35),
+            0.10,
+            0.70,
+            0.75,
+            0.5,
+            0.0,
+        );
+        effects.spawn_smoke(
+            Vec3::Y * 0.6,
+            Vec3::ZERO,
+            SmokeKind::TurboOilSmoke,
+            Color::new(0.45, 0.48, 0.55, 0.35),
+            0.10,
+            1.20,
+            3.2,
+            0.5,
+            0.0,
+        );
+        for _ in 0..60 {
+            effects.tick(&car, &terrain, car.position, false, None);
+        }
+        // After 0.5s: radiator steam rose well above turbo oil smoke.
+        assert!(effects.smoke[0].position.y > effects.smoke[1].position.y + 0.6);
+        // After 1.0s total: radiator steam evaporated while turbo oil smoke still lingers!
+        for _ in 0..60 {
+            effects.tick(&car, &terrain, car.position, false, None);
+        }
+        assert_eq!(effects.smoke.len(), 1);
+        assert_eq!(effects.smoke[0].kind, SmokeKind::TurboOilSmoke);
+    }
+
+    #[test]
+    fn wake_trail_entrains_and_swirls_smoke_behind_moving_car() {
+        let (terrain, mut car, axles) = strip(SNOW_BANK, SNOW_BANK);
+        car.set_rolling_velocity(vec2(0.0, 26.0), axles);
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Sweden));
+        let obstacles = Obstacles::default();
+        let collider = CarCollider::single(Vec::new());
+        for _ in 0..40 {
+            assert!(car.step(
+                Controls::default(),
+                &terrain,
+                obstacles.at(BillboardBasis::new(Vec3::Z)),
+                &collider,
+                axles,
+            ));
+            effects.tick(&car, &terrain, car.position - Vec3::Z * 6.0, true, None);
+        }
+        assert!(!effects.wake_trail.nodes.is_empty());
+        let last_node = *effects.wake_trail.nodes.back().unwrap();
+        let (accel_center, boost, _) = effects.wake_trail.sample_force(last_node.position, 0.0);
+        assert!(boost > 0.3);
+        // Rear recirculation bubble pulls forward (+Z) and upward (+Y) at centerline.
+        assert!(accel_center.z > 1.0 && accel_center.y > 0.5);
+    }
+
+    #[test]
+    fn low_speed_driving_produces_no_floating_balloons_or_wake() {
+        for surface_id in [13_u16, SNOW_BANK] {
+            let (terrain, mut car, axles) = strip(surface_id, surface_id);
+            car.set_rolling_velocity(vec2(0.0, 4.2), axles); // ~15 km/h
+            let mut effects = Effects::new(Weather::Clear, None, false, None);
+            let obstacles = Obstacles::default();
+            let collider = CarCollider::single(Vec::new());
+            for _ in 0..120 {
+                assert!(car.step(
+                    Controls::default(),
+                    &terrain,
+                    obstacles.at(BillboardBasis::new(Vec3::Z)),
+                    &collider,
+                    axles,
+                ));
+                effects.tick(&car, &terrain, car.position - Vec3::Z * 5.0, true, None);
+            }
+            let (accel, boost, _) = effects
+                .wake_trail
+                .sample_force(car.position + vec3(0.0, 0.5, -1.8), 0.0);
+            assert_eq!(accel, Vec3::ZERO);
+            assert_eq!(boost, 0.0);
+            assert!(
+                effects.smoke.is_empty(),
+                "expected zero smoke at ~15 km/h without wheelspin on surface {surface_id}, got {}",
+                effects.smoke.len()
+            );
+        }
+    }
+
+    #[test]
+    fn high_speed_plumes_stay_low_continuous_and_translucent() {
+        let (terrain, mut car, axles) = strip(13, 13);
+        car.set_rolling_velocity(vec2(0.0, 28.0), axles); // ~100 km/h
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+        let obstacles = Obstacles::default();
+        let collider = CarCollider::single(Vec::new());
+        for _ in 0..240 {
+            assert!(car.step(
+                Controls::default(),
+                &terrain,
+                obstacles.at(BillboardBasis::new(Vec3::Z)),
+                &collider,
+                axles,
+            ));
+            effects.tick(&car, &terrain, car.position - Vec3::Z * 6.0, true, None);
+        }
+        assert!(
+            effects.smoke.len() > 40,
+            "expected continuous high-speed gravel plume, got {} puffs",
+            effects.smoke.len()
+        );
+        for puff in &effects.smoke {
+            let h = puff.position.y - puff.ground_y;
+            assert!(
+                h < 2.4,
+                "gravel dust puff rose too high ({h:.2} m above ground)"
+            );
+            assert!(
+                puff.color.a <= 0.32,
+                "expected soft translucent per-puff alpha, got {}",
+                puff.color.a
+            );
+        }
+    }
+
+    #[test]
+    fn finland_scales_both_wheel_gravel_emitters() {
+        for (stage, min_scale, max_scale) in [
+            (Some(Stage::Finland), 0.175, 0.525),
+            (Some(Stage::Sweden), 1.0, 1.0),
+            (None, 1.0, 1.0),
+        ] {
+            let mut effects = Effects::new(Weather::Clear, None, false, stage);
+            let mut min_chip = f32::INFINITY;
+            let mut max_chip = 0.0_f32;
+            let mut min_grain = f32::INFINITY;
+            let mut max_grain = 0.0_f32;
+            for _ in 0..256 {
+                effects.particles.clear();
+                effects.throw_chip(Surface::Gravel, 13, Vec3::ZERO, Vec3::Y, Vec3::Z, 8.0);
+                effects.project(
+                    Surface::Gravel,
+                    13,
+                    0.0,
+                    Vec3::ZERO,
+                    Vec3::Y,
+                    Vec3::Z * 20.0,
+                    Vec3::Z,
+                    2.0,
+                    WheelProjection::Wake(0),
+                );
+
+                let [chip, grains @ ..] = effects.particles.as_slice() else {
+                    panic!("Expected a chip and lifted gravel");
+                };
+                assert_eq!(chip.motion, Motion::Chip);
+                assert!((0.019 * min_scale..=0.073 * max_scale).contains(&chip.size));
+                assert_eq!(grains.len(), 4);
+                assert!(grains.iter().all(|grain| {
+                    grain.motion == Motion::Bounce
+                        && (0.022 * min_scale..=0.061 * max_scale).contains(&grain.size)
+                }));
+                min_chip = min_chip.min(chip.size);
+                max_chip = max_chip.max(chip.size);
+                for grain in grains {
+                    min_grain = min_grain.min(grain.size);
+                    max_grain = max_grain.max(grain.size);
+                }
+            }
+            if stage == Some(Stage::Finland) {
+                assert!(min_chip < 0.019 * FINLAND_GRAVEL_SIZE_SCALE);
+                assert!(max_chip > 0.073 * FINLAND_GRAVEL_SIZE_SCALE);
+                assert!(min_grain < 0.022 * FINLAND_GRAVEL_SIZE_SCALE);
+                assert!(max_grain > 0.061 * FINLAND_GRAVEL_SIZE_SCALE);
+            }
+        }
+    }
+
+    #[test]
+    fn sidewall_gravel_forms_a_fan_during_a_diagonal_slide() {
+        let lateral = 12.0;
+        let longitudinal = 10.0;
+        let blocked = sidewall_spray_rate(longitudinal, lateral, 0.0, 1.0);
+        assert!(blocked > 20.0);
+        assert!(sidewall_spray_rate(longitudinal, lateral, 18.0, 1.0) < blocked * 0.25);
+        assert_eq!(sidewall_spray_rate(20.0, 4.0, 0.0, 1.0), 0.0);
+
+        for direction in [Vec3::X, -Vec3::X] {
+            let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+            let outlet = direction * 0.24 + Vec3::Y * 0.12;
+            effects.sidewall_fan(outlet, Vec3::Y, direction, 10.0, GRAVEL, WHITE);
+            assert_eq!(effects.particles.len(), 4);
+            let across = Vec3::Y.cross(direction);
+            for (sector, grain) in effects.particles.iter().enumerate() {
+                let outward = grain.velocity.dot(direction);
+                let sideways = grain.velocity.dot(across);
+                let angle = sideways.atan2(outward).to_degrees();
+                let sector_start = -42.0 + sector as f32 * 21.0;
+                assert!((sector_start..sector_start + 21.0).contains(&angle));
+                assert!(grain.position.dot(direction) >= 0.24);
+                assert!(outward > 4.0 && grain.velocity.y > 3.5);
+            }
+        }
+    }
+
+    #[test]
+    fn a_thrown_chip_keeps_its_horizontal_velocity_until_it_hits_the_ground() {
+        let (terrain, mut car, _) = strip(SNOW_BANK, SNOW_BANK);
+        let mut effects = Effects::new(Weather::Clear, None, false, None);
+        let velocity = vec3(-18.0, 3.0, 0.5);
+        effects.spawn(
+            Vec3::Y * 0.15,
+            velocity,
+            FLAKE,
+            Motion::Chip,
+            WHITE,
+            0.04,
+            0.0,
+            1.85,
+        );
+        car.velocity = vec3(0.0, 0.0, 40.0);
+        let mut bounced = false;
+        for _ in 0..120 {
+            effects.tick(&car, &terrain, car.position, false, None);
+            let p = &effects.particles[0];
+            if p.velocity.xz() != velocity.xz() {
+                assert!(p.position.x < -10.0 && p.position.z < 0.5);
+                assert!((p.position.y - p.size).abs() < 1e-6);
+                assert!(p.velocity.y > 0.0 && p.velocity.x > velocity.x);
+                bounced = true;
+                break;
+            }
+        }
+        assert!(bounced);
+        for _ in 0..240 {
+            effects.tick(&car, &terrain, car.position, false, None);
+        }
+        assert!(effects.particles.is_empty());
+    }
+
+    #[test]
+    fn wheel_grains_rebound_from_the_first_polygon_along_their_step() {
+        let (terrain, mut car, _) = strip(SNOW_BANK, SNOW_BANK);
+        car.position = Vec3::ZERO;
+        let wall = |z| [vec3(-2.0, 0.0, z), vec3(2.0, 0.0, z), vec3(0.0, 3.0, z)];
+        let body = CarCollider::single(vec![wall(0.6)]);
+        let empty_body = CarCollider::single(Vec::new());
+        let mut obstacles = Obstacles::default();
+        obstacles.insert(wall(1.1), None);
+        let scenery = obstacles.at(BillboardBasis::new(Vec3::Z));
+
+        for (motion, collider, face) in [
+            (Motion::Chip, &body, 0.6),
+            (Motion::Chip, &empty_body, 1.1),
+            (Motion::Bounce, &empty_body, 1.1),
+        ] {
+            let mut effects = Effects::new(Weather::Clear, None, false, None);
+            effects.spawn(
+                Vec3::Y,
+                Vec3::Z * 180.0,
+                FLAKE,
+                motion,
+                WHITE,
+                0.03,
+                0.0,
+                1.0,
+            );
+            effects.tick(
+                &car,
+                &terrain,
+                car.position,
+                false,
+                Some(ParticleScene {
+                    previous_car: car.pose(),
+                    collider,
+                    scenery,
+                    props: &[],
+                }),
+            );
+            let grain = &effects.particles[0];
+            assert!((grain.position.z - (face - grain.size)).abs() < 1e-5);
+            assert!(grain.velocity.z < 0.0);
+        }
+    }
+
+    #[test]
+    fn traces_stop_across_a_gap_and_survive_until_restart() {
+        let (terrain, mut car, mut effects) = roll(ASPHALT, ASPHALT, Weather::Clear);
+        car.tire_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.slip_speed = 9.0);
+        effects.wheel_effects(&car, &terrain);
+        for contact in &mut car.suspension_contacts {
+            contact.patch_position.z += 0.23;
+        }
+        effects.wheel_effects(&car, &terrain);
+        assert_eq!(effects.marks.len(), 4);
+        for contact in &mut car.suspension_contacts {
+            contact.patch_position.z += 3.5;
+        }
+        effects.wheel_effects(&car, &terrain);
+        assert_eq!(effects.marks.len(), 4);
+        effects.reset();
+        assert!(effects.marks.is_empty());
+    }
+
+    #[test]
+    fn breaks_a_window_once_and_initializes_future_finale() {
+        let (terrain, car, _) = strip(ASPHALT, ASPHALT);
+        let mut effects = Effects::new(Weather::Clear, None, true, None);
+        let hit = Impact {
+            position: car.position + vec3(0.75, 1.2, 0.3),
+            strength: 18.0,
+            energy_j: 0.5 * crate::drive::damage::REF_MASS_KG * 18.0 * 18.0,
+            pan: -1.0,
+            normal: Vec3::ZERO,
+        };
+        for _ in 0..2 {
+            effects.impact(&car, &terrain, hit, 18.0, true);
+        }
+        assert_eq!(
+            effects
+                .particles
+                .iter()
+                .filter(|p| p.texture == GLASS)
+                .count(),
+            22
+        );
+        assert_eq!(effects.broken_windows(), [true, false, false, false]);
+        assert!(!effects.smoke.is_empty());
+        for _ in 0..192 {
+            effects.tick(&car, &terrain, car.position, false, None);
+        }
+        let sounds = effects.sounds().collect::<Vec<_>>();
+        assert!(
+            sounds
+                .iter()
+                .any(|sound| matches!(sound, FireworkSound::Launch))
+        );
+        assert!(
+            sounds
+                .iter()
+                .any(|sound| matches!(sound, FireworkSound::Burst))
+        );
+        assert!(
+            sounds
+                .iter()
+                .any(|sound| matches!(sound, FireworkSound::Falling))
+        );
+        assert!(
+            effects
+                .particles
+                .iter()
+                .any(|p| p.motion == Motion::Light && p.size >= 0.12)
+        );
+        effects.reset();
+        assert_eq!(effects.broken_windows(), [false; 4]);
+        assert!(effects.particles.is_empty());
+        assert!(effects.smoke.is_empty());
+        assert!(effects.rockets.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the installed PC archives"]
+    fn loads_installed_particle_and_firework_assets() -> Result<()> {
+        let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
+        let data = decode(&game.join("Game/Bigfiles/common.bfl"))?;
+        let entries = archive(&data)?;
+        let (pixels, uv) = stamps(&entries)?;
+        assert_eq!(uv.len(), FILES.len());
+        assert!(pixels.iter().any(|byte| *byte == 255));
+        let stride = COLUMNS * CELL;
+        for i in SPRAY..=DROP {
+            let x = (i % COLUMNS) * CELL + PADDING;
+            let y = (i / COLUMNS) * CELL + PADDING;
+            assert_eq!(pixels[(y * stride + x) * 4 + 3], 0);
+            assert!(
+                (y..y + 32).any(|row| {
+                    (x..x + 32).any(|col| pixels[(row * stride + col) * 4 + 3] >= 100)
+                })
+            );
+        }
+        let data = decode(&game.join("Game/Bigfiles/FireWork.bfl"))?;
+        let entries = archive(&data)?;
+        for (sound, count) in [("launch", 3), ("bang", 3), ("loud_bang", 3), ("falling", 2)] {
+            for i in 1..=count {
+                let name = format!("{sound}_{i}.wav");
+                let bytes = entries[name.as_str()];
+                let decoder = rodio::Decoder::new(Cursor::new(bytes.to_vec()))?;
+                assert!(decoder.count() > 1000);
+            }
+        }
+        Ok(())
+    }

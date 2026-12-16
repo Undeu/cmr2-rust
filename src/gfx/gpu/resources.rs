@@ -36,7 +36,6 @@ impl GpuState {
     }
 
     #[allow(clippy::too_many_arguments)]
-
     pub(super) fn create_texture_raw(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

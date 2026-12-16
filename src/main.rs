@@ -12,71 +12,38 @@ mod frontend;
 mod gamepad;
 mod gfx;
 
-pub(crate) use export::{CarMaterials, CollisionMesh, car_materials, collision_mesh};
+pub(crate) use export::{CarMaterials, CollisionMesh, collision_mesh};
+#[cfg(test)]
+pub(crate) use export::car_materials;
 
-use flate2::read::GzDecoder;
 use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
-    fs,
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
 };
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn field<const N: usize>(data: &[u8], offset: usize) -> io::Result<[u8; N]> {
-    data.get(offset..offset + N)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Champ binaire tronqué"))
+    cmr2_formats::field(data, offset)
 }
 
 pub(crate) fn u16_at(data: &[u8], offset: usize) -> io::Result<u16> {
-    Ok(u16::from_le_bytes(field(data, offset)?))
+    cmr2_formats::u16_at(data, offset)
 }
 
 pub(crate) fn u32_at(data: &[u8], offset: usize) -> io::Result<u32> {
-    Ok(u32::from_le_bytes(field(data, offset)?))
+    cmr2_formats::u32_at(data, offset)
 }
 
 pub(crate) fn decode(path: &Path) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    GzDecoder::new(fs::File::open(path)?)
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut data)?;
-    if data.len() > 64 * 1024 * 1024
-        || field::<4>(&data, 0)? != *b"CMPR"
-        || u32_at(&data, 4)? as usize != data.len() - 8
-    {
-        return Err(format!("Enveloppe CMPR invalide dans {}", path.display()).into());
-    }
-    Ok(data.split_off(8))
+    Ok(cmr2_formats::decode_cmpr_file(path)?)
 }
 
 pub(crate) fn archive(data: &[u8]) -> Result<BTreeMap<&str, &[u8]>> {
-    let end = data.len().checked_sub(4).ok_or("Archive tronquée")?;
-    let mut offset = u32_at(data, end)? as usize;
-    let directory = offset;
-    if directory > end {
-        return Err("Répertoire BFL hors de l’archive".into());
-    }
-    let mut entries = BTreeMap::new();
-    while offset < end {
-        let size = u32_at(data, offset)? as usize;
-        let start = u32_at(data, offset + 4)? as usize;
-        let name_size = u32_at(data, offset + 8)? as usize;
-        let name_start = offset + 12;
-        offset = name_start + name_size.next_multiple_of(4);
-        if name_size == 0 || offset > end || start + size > directory {
-            return Err("Entrée BFL invalide".into());
-        }
-        let name = std::str::from_utf8(&data[name_start..name_start + name_size])?;
-        if entries.insert(name, &data[start..start + size]).is_some() {
-            return Err(format!("Entrée BFL en double : {name}").into());
-        }
-    }
-    Ok(entries)
+    Ok(cmr2_formats::archive(data)?)
 }
 
 #[derive(Debug, PartialEq)]

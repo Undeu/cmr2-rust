@@ -362,11 +362,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmr2-formats"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+]
+
+[[package]]
 name = "cmr2-import"
 version = "0.1.0"
 dependencies = [
  "audionimbus",
  "bytemuck",
+ "cmr2-formats",
  "cpal",
  "flate2",
  "glam",

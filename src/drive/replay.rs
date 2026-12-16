@@ -241,9 +241,7 @@ pub(crate) fn ghost_replay_path(stage_id: &str, car_id: &str) -> PathBuf {
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     #[cfg(feature = "demo")]
-    let root = crate::demo::data_dir()
-        .map(|dir| dir.join("replays"))
-        .unwrap_or_else(|| PathBuf::from("target/replays"));
+    let root = crate::demo::data_dir().join("replays");
     #[cfg(not(feature = "demo"))]
     let root = PathBuf::from("target/replays");
     root.join(format!("{safe_stage}-{safe_car}-best.cmr2rep.gz"))

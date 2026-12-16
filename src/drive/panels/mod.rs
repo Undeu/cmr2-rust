@@ -6,7 +6,9 @@ mod panel_geometry;
 mod tests;
 
 use flying_debris::FlyingPanel;
-pub(super) use panel_flex::{PanelFlex, PanelMaterial};
+#[cfg(test)]
+pub(super) use panel_flex::PanelFlex;
+pub(super) use panel_flex::PanelMaterial;
 pub(super) use panel_geometry::PanelsSpec;
 use panel_geometry::{PanelGeometry, panel_box_corners, segment_hits_box};
 

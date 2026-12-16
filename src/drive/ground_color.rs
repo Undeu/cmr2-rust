@@ -161,9 +161,10 @@ fn cell(point: Vec2) -> IVec2 {
 }
 
 use crate::gfx::color_space::{
-    linear_to_srgb_f32 as linear_to_srgb, srgb_to_linear_f32 as srgb_to_linear,
-    srgb_u8_to_linear_f32 as srgb_u8_to_linear,
+    linear_to_srgb_f32 as linear_to_srgb, srgb_u8_to_linear_f32 as srgb_u8_to_linear,
 };
+#[cfg(test)]
+use crate::gfx::color_space::srgb_to_linear_f32 as srgb_to_linear;
 
 fn linear_to_srgb_color(rgb: [f32; 3]) -> Color {
     Color::new(

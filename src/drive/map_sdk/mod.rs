@@ -16,7 +16,9 @@ use serde::Serialize;
 use super::terrain::Terrain;
 use crate::{Result, archive, car::texture_names, collision_mesh, decode};
 
-pub(crate) use audit::{check, check_with_options};
+#[cfg(test)]
+pub(crate) use audit::check;
+pub(crate) use audit::check_with_options;
 pub(crate) use loader::{MapSpawn, export_example};
 pub(in crate::drive) use loader::drive_data;
 pub(in crate::drive) use route_track::RouteTrack;

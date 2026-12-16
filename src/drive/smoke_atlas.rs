@@ -92,7 +92,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 /// Evaluates an amorphous, feather-soft FBM smoke veil and erosion field for a single tile in [-1, 1]^2.
 /// No circular lobes or Worley cauliflower domes: overlapping sprites fuse into a continuous cloud.
 fn eval_puff(u: f32, v: f32, tile_idx: usize) -> (f32, f32) {
-    let seed = (tile_idx as u32 + 1).wrapping_mul(0x45d9_f3b);
+    let seed = (tile_idx as u32 + 1).wrapping_mul(0x045d_9f3b);
     let r2 = u * u + v * v;
     let r = r2.sqrt();
     if r >= 0.97 {

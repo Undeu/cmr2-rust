@@ -672,7 +672,6 @@ impl GpuState {
     }
 
     #[allow(clippy::too_many_arguments)]
-
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
