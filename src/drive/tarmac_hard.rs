@@ -1,5 +1,7 @@
 use glam::*;
 
+use super::Tires;
+
 // Assetto Corsa 1.16.4, ks_audi_sport_quattro_rally/data.acd, tyres.ini v10.
 // The two axles use the same compound coefficients. ANGULAR_INERTIA includes the brake disc.
 pub(super) const RADIUS: f32 = 0.320;
@@ -106,14 +108,72 @@ pub(super) fn rolling_pressure_gain(pressure: f32) -> f32 {
     1.0 + 0.55 * (IDEAL_PRESSURE / pressure - 1.0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Carcass {
+    pub reference_load: f32,
+    pub rate_scale: f32,
+    pub damping_scale: f32,
+}
+
+impl Carcass {
+    #[allow(dead_code)]
+    pub(super) const DEFAULT: Self = Self {
+        reference_load: REFERENCE_LOAD,
+        rate_scale: 1.0,
+        damping_scale: 1.0,
+    };
+
+    pub(super) fn for_tires(tires: Tires, vehicle_reference_load: f32) -> Self {
+        // Vertical stiffness and damping factors relative to the 206 WRC dry tarmac tire.
+        // Higher-sidewall gravel, mud, and snow tires flex more vertically.
+        let (tire_rate_scale, tire_damping_scale) = match tires {
+            Tires::DryTarmac => (1.00, 1.00),
+            Tires::WetTarmac => (0.94, 0.97),
+            Tires::DryGravel => (0.72, 0.85),
+            Tires::WetGravel => (0.70, 0.84),
+            Tires::DryMud => (0.68, 0.82),
+            Tires::WetMud => (0.66, 0.81),
+            Tires::Snow => (0.65, 0.80),
+        };
+        let ref_load = vehicle_reference_load.max(500.0);
+        let load_scale = (ref_load / REFERENCE_LOAD).clamp(0.45, 1.50);
+        Self {
+            reference_load: ref_load,
+            rate_scale: tire_rate_scale * load_scale,
+            damping_scale: tire_damping_scale * load_scale,
+        }
+    }
+
+    pub(super) fn vertical_rate(self, pressure: f32) -> f32 {
+        vertical_rate(pressure) * self.rate_scale
+    }
+
+    pub(super) fn vertical_damping(self) -> f32 {
+        DAMPING * self.damping_scale
+    }
+}
+
 // Pure force capacity at the reference friction setting, before dynamic losses.
 pub(super) fn load_grip(load: f32, dry_asphalt: bool) -> Vec2 {
-    load_grip_with_params(load, CompoundParams::for_dry_asphalt(dry_asphalt))
+    load_grip_for(load, REFERENCE_LOAD, dry_asphalt)
+}
+
+pub(super) fn load_grip_for(load: f32, reference_load: f32, dry_asphalt: bool) -> Vec2 {
+    load_grip_with_params_for(load, reference_load, CompoundParams::for_dry_asphalt(dry_asphalt))
 }
 
 pub(super) fn load_grip_with_params(load: f32, params: &CompoundParams) -> Vec2 {
-    let ratio = load / REFERENCE_LOAD;
-    1.44 * REFERENCE_LOAD * vec2(ratio.powf(0.7809), ratio.powf(params.lateral_load_exponent))
+    load_grip_with_params_for(load, REFERENCE_LOAD, params)
+}
+
+pub(super) fn load_grip_with_params_for(
+    load: f32,
+    reference_load: f32,
+    params: &CompoundParams,
+) -> Vec2 {
+    let ref_load = reference_load.max(1.0);
+    let ratio = load / ref_load;
+    1.44 * ref_load * vec2(ratio.powf(0.7809), ratio.powf(params.lateral_load_exponent))
 }
 
 pub(super) fn vertical_rate(pressure: f32) -> f32 {
@@ -123,6 +183,7 @@ pub(super) fn vertical_rate(pressure: f32) -> f32 {
 #[derive(Clone, Copy)]
 pub(super) struct Contact {
     pub load: f32,
+    pub reference_load: f32,
     pub speed: f32,
     pub camber: f32,
     pub friction: f32,
@@ -141,8 +202,16 @@ pub(super) struct Forces {
 }
 
 impl Contact {
+    fn effective_reference_load(&self) -> f32 {
+        if self.reference_load > 0.0 {
+            self.reference_load
+        } else {
+            REFERENCE_LOAD
+        }
+    }
+
     fn peak_slip(&self) -> f32 {
-        let load_ratio = self.load / REFERENCE_LOAD;
+        let load_ratio = self.load / self.effective_reference_load();
         // Kunos interpolates the tangent of the peak angles at zero and reference load.
         let peak_0 = FRICTION_LIMIT_ANGLE.tan();
         let peak_ref = ((1.0 + FLEX_GAIN) * FRICTION_LIMIT_ANGLE).tan();
@@ -196,7 +265,8 @@ impl Contact {
         let grip = self.friction / ((1.0 + sliding_speed * SPEED_SENSITIVITY) * blister_loss);
 
         // The reference load exponents give sublinear force versus load.
-        let reference_capacity = load_grip_with_params(self.load, params);
+        let reference_capacity =
+            load_grip_with_params_for(self.load, self.effective_reference_load(), params);
         let load_capacity = reference_capacity * grip;
         let peak = self.peak_slip();
         let (lateral_grip, lateral_falloff) = if params.adjust_lateral_scrub_speed {
@@ -303,6 +373,7 @@ mod tests {
     fn dry_asphalt_preserves_lateral_force_at_high_load_and_slip() {
         let nominal = Contact {
             load: REFERENCE_LOAD,
+            reference_load: REFERENCE_LOAD,
             speed: 25.0,
             camber: 0.0,
             friction: 1.0,
@@ -353,6 +424,7 @@ mod tests {
     fn lateral_stiffness_changes_the_slope_and_peak_angle() {
         let reference = Contact {
             load: REFERENCE_LOAD,
+            reference_load: REFERENCE_LOAD,
             speed: 0.0,
             camber: 0.0,
             friction: 1.0,
@@ -399,6 +471,7 @@ mod tests {
     fn dry_asphalt_retains_drive_force_beyond_the_same_longitudinal_peak() {
         let contact = Contact {
             load: REFERENCE_LOAD,
+            reference_load: REFERENCE_LOAD,
             speed: 15.0,
             camber: 0.0,
             friction: 1.0,
@@ -422,6 +495,7 @@ mod tests {
         // acs.exe / acs.pdb, SCTM::solve. Inputs use its native signed coordinates.
         let reference = Contact {
             load: 2843.0,
+            reference_load: REFERENCE_LOAD,
             speed: 20.0,
             camber: 0.0,
             friction: 1.0,
@@ -450,6 +524,7 @@ mod tests {
             (
                 &Contact {
                     load: 4800.0,
+                    reference_load: REFERENCE_LOAD,
                     speed: 35.0,
                     camber: -0.025,
                     friction: 0.75,
@@ -480,6 +555,7 @@ mod tests {
             (
                 &Contact {
                     load: 1200.0,
+                    reference_load: REFERENCE_LOAD,
                     speed: 2.0,
                     camber: -0.08,
                     friction: 0.95,
@@ -508,6 +584,7 @@ mod tests {
     fn locked_wheel_keeps_normalized_slip_bounded() {
         let contact = Contact {
             load: REFERENCE_LOAD,
+            reference_load: REFERENCE_LOAD,
             speed: 25.0,
             camber: 0.0,
             friction: 1.0,
@@ -527,6 +604,7 @@ mod tests {
     fn compound_params_matches_legacy_flags_and_supports_custom_compounds() {
         let contact = Contact {
             load: 1.5 * REFERENCE_LOAD,
+            reference_load: REFERENCE_LOAD,
             speed: 22.0,
             camber: -0.02,
             friction: 1.0,
@@ -553,5 +631,55 @@ mod tests {
         let base_slide = contact.solve_with_params(0.0, 0.45, &CompoundParams::BASE).force.y;
         let soft_slide = contact.solve_with_params(0.0, 0.45, &soft).force.y;
         assert!(soft_slide > base_slide);
+    }
+
+    #[test]
+    fn carcass_scales_with_tire_type_and_vehicle_reference_load() {
+        // 206 WRC dry tarmac matches the baseline exactly.
+        let wrc_dry = Carcass::for_tires(Tires::DryTarmac, REFERENCE_LOAD);
+        assert_eq!(wrc_dry.reference_load, REFERENCE_LOAD);
+        assert_eq!(wrc_dry.rate_scale, 1.0);
+        assert_eq!(wrc_dry.damping_scale, 1.0);
+        assert_eq!(wrc_dry.vertical_rate(IDEAL_PRESSURE), vertical_rate(IDEAL_PRESSURE));
+        assert_eq!(wrc_dry.vertical_damping(), DAMPING);
+
+        // Tire type hierarchy for the same vehicle load.
+        let ordered = [
+            Tires::DryTarmac,
+            Tires::WetTarmac,
+            Tires::DryGravel,
+            Tires::WetGravel,
+            Tires::DryMud,
+            Tires::WetMud,
+            Tires::Snow,
+        ];
+        for pair in ordered.windows(2) {
+            let a = Carcass::for_tires(pair[0], REFERENCE_LOAD);
+            let b = Carcass::for_tires(pair[1], REFERENCE_LOAD);
+            assert!(
+                a.vertical_rate(IDEAL_PRESSURE) > b.vertical_rate(IDEAL_PRESSURE),
+                "{:?} should be stiffer than {:?}",
+                pair[0],
+                pair[1]
+            );
+            assert!(
+                a.vertical_damping() > b.vertical_damping(),
+                "{:?} should have more damping than {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Vehicle mass / reference load hierarchy: 206 WRC > Stratos > Mini.
+        let wrc_ref = REFERENCE_LOAD;
+        let stratos_ref = REFERENCE_LOAD * (980.0 / 1230.0);
+        let mini_ref = REFERENCE_LOAD * (690.0 / 1230.0);
+        let wrc = Carcass::for_tires(Tires::DryGravel, wrc_ref);
+        let stratos = Carcass::for_tires(Tires::DryGravel, stratos_ref);
+        let mini = Carcass::for_tires(Tires::DryGravel, mini_ref);
+        assert!(wrc.vertical_rate(IDEAL_PRESSURE) > stratos.vertical_rate(IDEAL_PRESSURE));
+        assert!(stratos.vertical_rate(IDEAL_PRESSURE) > mini.vertical_rate(IDEAL_PRESSURE));
+        assert!(wrc.vertical_damping() > stratos.vertical_damping());
+        assert!(stratos.vertical_damping() > mini.vertical_damping());
     }
 }

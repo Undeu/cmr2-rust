@@ -156,6 +156,7 @@ use super::*;
                 vec3(right, 0.0, 150.0),
             ];
             GroundMaterial {
+                name: "test_ground".to_owned(),
                 repeat: false,
                 texture: texture.into_inner(),
                 vertices: [0, 2, 1, 1, 2, 3]
@@ -638,4 +639,150 @@ use super::*;
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn spark_dynamic_light_activates_with_sparks_and_stays_bounded() {
+        let mut effects = Effects::new(Weather::Clear, None, false, None);
+        let (_, _, _, off_i) = effects.spark_dynamic_light();
+        assert_eq!(off_i, 0.0);
+
+        let origin = vec3(10.0, 0.5, -4.0);
+        effects.emit_panel_sparks(origin, Vec3::Y, vec3(0.0, 0.0, 12.0), 1.0);
+        let (pos, radius, color, intensity) = effects.spark_dynamic_light();
+        assert!(intensity > 0.1 && intensity <= 0.75, "expected active spark light, got {intensity}");
+        assert!((2.2..=3.8).contains(&radius), "unexpected spark radius {radius}");
+        assert!(pos.distance(origin) < 1.0, "spark light should sit near impact, got {pos:?}");
+        assert!(color.x > color.y && color.y > color.z, "expected warm molten color, got {color:?}");
+    }
+
+    #[test]
+    fn sparks_are_pinpoint_and_never_invert_size() {
+        let (terrain, car, _) = strip(ASPHALT, ASPHALT);
+        let mut effects = Effects::new(Weather::Clear, None, false, None);
+        effects.emit_panel_sparks(vec3(0.0, 0.5, 0.0), Vec3::Y, vec3(0.0, 0.0, 12.0), 1.0);
+        let hit = Impact {
+            position: car.position + vec3(0.5, 0.4, 0.5),
+            strength: 12.0,
+            energy_j: 0.5 * crate::drive::damage::REF_MASS_KG * 12.0 * 12.0,
+            pan: 0.0,
+            normal: Vec3::Y,
+        };
+        effects.impact(&car, &terrain, hit, 12.0, false);
+
+        let sparks: Vec<_> = effects
+            .particles
+            .iter()
+            .filter(|p| p.texture == SPARK)
+            .collect();
+        assert!(!sparks.is_empty());
+        for p in sparks {
+            assert_eq!(p.motion, Motion::Spark);
+            assert!(p.size <= 0.025, "spark size too large: {}", p.size);
+            let mut end = Particle {
+                age: p.life,
+                position: p.position,
+                previous: p.previous,
+                velocity: p.velocity,
+                size: p.size,
+                growth: p.growth,
+                life: p.life,
+                texture: p.texture,
+                color: p.color,
+                ground_tint: p.ground_tint,
+                motion: p.motion,
+                spin: p.spin,
+            };
+            assert!(end.rendered_size() >= 0.0, "spark rendered_size inverted");
+            end.age = p.life * 0.5;
+            assert!(end.rendered_size() >= 0.0);
+        }
+    }
+
+    #[test]
+    fn marks_use_per_surface_style_and_continuous_arc_length() {
+        let (terrain, mut car, mut effects) = roll(ASPHALT, ASPHALT, Weather::Clear);
+        car.tire_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.slip_speed = 9.0);
+        effects.wheel_effects(&car, &terrain);
+        for contact in &mut car.suspension_contacts {
+            contact.patch_position.z += 0.35;
+        }
+        effects.wheel_effects(&car, &terrain);
+        for contact in &mut car.suspension_contacts {
+            contact.patch_position.z += 0.40;
+        }
+        effects.wheel_effects(&car, &terrain);
+        assert_eq!(effects.marks.len(), 8);
+        let first = &effects.marks[0];
+        let second = &effects.marks[4];
+        assert_eq!(first.start.style, MarkStyle::Asphalt);
+        assert_eq!(first.start.v, 0.0);
+        assert_eq!(first.start.opacity, 0.0, "first segment must fade in from 0");
+        assert!(first.end.opacity > 0.1);
+        assert!((second.start.v - first.end.v).abs() < 1e-4, "v must be continuous across segments");
+        assert!(second.end.v > second.start.v + 0.35);
+    }
+
+    #[test]
+    fn gravel_and_snow_marks_are_ground_tinted_and_not_black() {
+        let (terrain, mut car, mut effects) = roll(13, 13, Weather::Clear);
+        car.tire_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.slip_speed = 4.0);
+        effects.wheel_effects(&car, &terrain);
+        for contact in &mut car.suspension_contacts {
+            contact.patch_position.z += 0.30;
+        }
+        effects.wheel_effects(&car, &terrain);
+        assert_eq!(effects.marks.len(), 4);
+        let gm = &effects.marks[0].end;
+        assert_eq!(gm.style, MarkStyle::Gravel);
+        assert!(gm.color.r > gm.color.b, "gravel fallback tint should be warm brown/tan, got {:?}", gm.color);
+        assert!(gm.color.r > 0.25, "gravel mark must not be flat black, got {:?}", gm.color);
+
+        let (snow_terrain, mut snow_car, mut snow_effects) =
+            roll(PACKED_SNOW, PACKED_SNOW, Weather::Clear);
+        snow_effects.marks.clear();
+        snow_effects.wheels.iter_mut().for_each(|w| w.mark = None);
+        snow_car
+            .tire_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.slip_speed = 0.0);
+        snow_effects.wheel_effects(&snow_car, &snow_terrain);
+        for contact in &mut snow_car.suspension_contacts {
+            contact.patch_position.z += 0.30;
+        }
+        snow_effects.wheel_effects(&snow_car, &snow_terrain);
+        assert_eq!(snow_effects.marks.len(), 4, "rolling wheels should leave tracks on snow");
+        assert_eq!(snow_effects.marks[0].end.style, MarkStyle::Snow);
+        assert!(snow_effects.marks[0].end.color.b > snow_effects.marks[0].end.color.r);
+
+        let (mud_terrain, mut mud_car, mut mud_effects) = roll(MUD, MUD, Weather::Rain(0.6));
+        mud_effects.marks.clear();
+        mud_effects.wheels.iter_mut().for_each(|w| w.mark = None);
+        mud_car
+            .tire_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.slip_speed = 0.0);
+        mud_effects.wheel_effects(&mud_car, &mud_terrain);
+        for contact in &mut mud_car.suspension_contacts {
+            contact.patch_position.z += 0.30;
+        }
+        mud_effects.wheel_effects(&mud_car, &mud_terrain);
+        assert_eq!(mud_effects.marks.len(), 4, "rolling wheels should leave ruts in mud");
+        assert_eq!(mud_effects.marks[0].end.style, MarkStyle::Mud);
+
+        let (dry_terrain, mut dry_car, mut dry_effects) = roll(ASPHALT, ASPHALT, Weather::Clear);
+        dry_car
+            .tire_contacts
+            .iter_mut()
+            .for_each(|wheel| wheel.slip_speed = 0.5);
+        dry_effects.wheel_effects(&dry_car, &dry_terrain);
+        for contact in &mut dry_car.suspension_contacts {
+            contact.patch_position.z += 0.30;
+        }
+        dry_effects.wheel_effects(&dry_car, &dry_terrain);
+        assert!(dry_effects.marks.is_empty(), "dry asphalt rolling without slip should not leave marks");
     }

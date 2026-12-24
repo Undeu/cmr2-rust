@@ -195,8 +195,8 @@ impl Stage {
             | Self::Finland7
             | Self::Finland8
             | Self::Finland9
-            | Self::Finland10
-            | Self::Greece
+            | Self::Finland10 => CarSetup::stock(Tires::DryGravel, -20, 5, 15, -1, false),
+            Self::Greece
             | Self::Greece2
             | Self::Greece3
             | Self::Greece4
@@ -206,19 +206,103 @@ impl Stage {
             | Self::Greece8
             | Self::Greece9
             | Self::Greece10
-            | Self::Greece11
-            | Self::Australia
-            | Self::Kenya
-            | Self::Uk => CarSetup::default(),
-            Self::France | Self::Italy => CarSetup::france(),
-            Self::Sweden => CarSetup::sweden(),
+            | Self::Greece11 => CarSetup::stock(Tires::DryGravel, -25, 5, 15, -1, false),
+            Self::France => CarSetup::stock(Tires::DryTarmac, -35, 15, 15, -1, true),
+            Self::Sweden => CarSetup::stock(Tires::Snow, -25, 0, 10, -1, false),
+            Self::Australia => CarSetup::stock(Tires::DryGravel, -25, 0, 15, -1, false),
+            Self::Kenya => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
+            Self::Italy => CarSetup::stock(Tires::DryTarmac, -40, 15, 20, -1, true),
+            Self::Uk => CarSetup::stock(Tires::DryMud, -25, 5, 15, -1, false),
         }
     }
 
     pub(crate) fn default_car_setup(self, id: Option<&str>, tires: Tires) -> CarSetup {
         match id {
             None | Some(DEFAULT_CAR) => self.default_206_setup(),
-            Some("stratos") if self.is_tarmac_stage() => CarSetup::stratos_france(),
+            Some("stratos") => match self {
+                Self::France | Self::Italy => CarSetup::stock(Tires::DryTarmac, -25, 10, 20, -1, true),
+                Self::Sweden => CarSetup::stock(Tires::Snow, -15, 5, 15, -1, false),
+                Self::Uk => CarSetup::stock(Tires::DryMud, -25, 5, 20, -1, false),
+                Self::Finland
+                | Self::Finland2
+                | Self::Finland3
+                | Self::Finland4
+                | Self::Finland5
+                | Self::Finland6
+                | Self::Finland7
+                | Self::Finland8
+                | Self::Finland9
+                | Self::Finland10
+                | Self::Greece
+                | Self::Greece2
+                | Self::Greece3
+                | Self::Greece4
+                | Self::Greece5
+                | Self::Greece6
+                | Self::Greece7
+                | Self::Greece8
+                | Self::Greece9
+                | Self::Greece10
+                | Self::Greece11
+                | Self::Australia
+                | Self::Kenya => CarSetup::stock(Tires::DryGravel, -25, 5, 20, -1, false),
+            },
+            Some("impreza") => match self {
+                Self::France | Self::Italy => CarSetup::stock(Tires::DryTarmac, -15, 10, 20, -1, true),
+                Self::Sweden => CarSetup::stock(Tires::Snow, -15, 5, 15, -1, false),
+                Self::Uk => CarSetup::stock(Tires::DryMud, -15, 5, 15, -1, false),
+                Self::Finland
+                | Self::Finland2
+                | Self::Finland3
+                | Self::Finland4
+                | Self::Finland5
+                | Self::Finland6
+                | Self::Finland7
+                | Self::Finland8
+                | Self::Finland9
+                | Self::Finland10
+                | Self::Greece
+                | Self::Greece2
+                | Self::Greece3
+                | Self::Greece4
+                | Self::Greece5
+                | Self::Greece6
+                | Self::Greece7
+                | Self::Greece8
+                | Self::Greece9
+                | Self::Greece10
+                | Self::Greece11
+                | Self::Australia
+                | Self::Kenya => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
+            },
+            Some("mini") => match self {
+                Self::France | Self::Italy => CarSetup::stock(Tires::DryTarmac, -25, 5, 15, -1, false),
+                Self::Sweden => CarSetup::stock(Tires::Snow, -20, 10, 15, -1, false),
+                Self::Uk => CarSetup::stock(Tires::DryMud, -20, 10, 15, -1, false),
+                Self::Finland
+                | Self::Finland2
+                | Self::Finland3
+                | Self::Finland4
+                | Self::Finland5
+                | Self::Finland6
+                | Self::Finland7
+                | Self::Finland8
+                | Self::Finland9
+                | Self::Finland10
+                | Self::Greece
+                | Self::Greece2
+                | Self::Greece3
+                | Self::Greece4
+                | Self::Greece5
+                | Self::Greece6
+                | Self::Greece7
+                | Self::Greece8
+                | Self::Greece9
+                | Self::Greece10
+                | Self::Greece11
+                | Self::Australia
+                | Self::Kenya => CarSetup::stock(Tires::DryGravel, -20, 10, 15, -1, false),
+            },
             Some(_) => CarSetup::with_tires(tires),
         }
     }
@@ -322,7 +406,7 @@ impl DriveData {
                 .ok_or_else(|| format!("{name} absent de {archive_name}").into())
         };
         let textures = decode(&root.join(format!("{prefix}hit.bfl")))?;
-        let (mut stage, obstacles) = StageModel::load(&entries, &archive(&textures)?)?;
+        let (mut stage, mut obstacles) = StageModel::load(&entries, &archive(&textures)?)?;
         let mut collision = collision_mesh(entry("hpc")?)?;
         // Keep PC identifiers scoped to the stage that supplied them.
         let surfaces: &[(u16, u16)] = match selected {
@@ -447,6 +531,10 @@ impl DriveData {
         }
         let mut terrain = Terrain::new(collision);
         terrain.set_road_cables(std::mem::take(&mut stage.road_cables));
+        let uncovered = stage.add_uncovered_terrain_slopes(&terrain, &mut obstacles)?;
+        if std::env::var_os("CMR2_VERBOSE").is_some() {
+            eprintln!("Spéciale PC : {uncovered} faces de talus hors HPC ajoutées aux obstacles");
+        }
         let (mut position, mut heading) = start_pose(entry("bsp")?)?;
         let mut ground = terrain
             .ground(position.xz(), position.y)
@@ -562,6 +650,7 @@ impl DriveData {
             package.vehicle.cockpit_filter.as_ref(),
             package.vehicle.center_mirror_offset_m.map(Vec3::from_array),
             body_y_offset,
+            Some(&terrain),
         )?;
         Ok(drive(
             terrain,

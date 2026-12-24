@@ -3,7 +3,6 @@ use std::{path::Path, sync::Mutex};
 use glam::Vec3;
 
 use super::super::physics::Impacts;
-#[cfg(feature = "acoustics")]
 use super::acoustics::{ImpactReflections, ImpactRoute};
 use super::{Pcm, ramp};
 use crate::{Result, archive, decode};
@@ -167,16 +166,6 @@ impl ImpactMixer {
         }
     }
 
-    pub fn sample(&mut self, rate: f32) -> [f32; 2] {
-        let mut stereo = [0.0; 2];
-        self.sample_voices(rate, false, |_, _, value, pan| {
-            stereo[0] += value * (0.67 - 0.30 * pan);
-            stereo[1] += value * (0.67 + 0.30 * pan);
-        });
-        stereo
-    }
-
-    #[cfg(feature = "acoustics")]
     pub fn routes(
         &self,
         route: impl Fn(Vec3) -> ImpactRoute,
@@ -192,7 +181,6 @@ impl ImpactMixer {
         })
     }
 
-    #[cfg(feature = "acoustics")]
     pub fn mix_spatial(
         &mut self,
         rate: f32,
@@ -283,30 +271,6 @@ mod tests {
 
     #[test]
     #[ignore = "requiert les données de l’installation PC"]
-    fn plays_installed_collision_bank_and_clears_its_voices_on_restart() -> Result<()> {
-        let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
-        let mut mixer = ImpactMixer::load(&game)?;
-        let commands = ImpactCommands::default();
-        let mut hits = Impacts::default();
-        hits.scenery.record(9.0, 0.8, Vec3::ZERO);
-        commands.send(hits);
-        mixer.receive(&commands, |_| 0.0);
-        let mut energy = [0.0; 2];
-        for _ in 0..12_000 {
-            let [left, right] = mixer.sample(48_000.0);
-            energy[0] += left * left;
-            energy[1] += right * right;
-        }
-        assert!(energy[0] > 0.1 && energy[0] > 3.0 * energy[1]);
-        commands.reset();
-        mixer.receive(&commands, |_| 0.0);
-        assert_eq!(mixer.sample(48_000.0), [0.0; 2]);
-        Ok(())
-    }
-
-    #[cfg(feature = "acoustics")]
-    #[test]
-    #[ignore = "requiert les données de l’installation PC"]
     fn distant_impact_waits_for_arrival_and_keeps_the_contact_position() -> Result<()> {
         let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
         let mut mixer = ImpactMixer::load(&game)?;
@@ -389,9 +353,16 @@ mod tests {
         first.scenery.record(6.0, -0.5, Vec3::ZERO);
         commands.send(first);
         mixer.receive(&commands, |_| 0.0);
+        let routes = mixer.routes(|_| ImpactRoute {
+            direct: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            diffuse: [0.0, 0.0],
+            tire: 0,
+            reflection_gain: 0.0,
+        });
         // Advance 50 ms so the first voice is still ringing and past the 40 ms debounce.
         for _ in 0..2_400 {
-            let _ = mixer.sample(48_000.0);
+            let mut out = [0.0; 8];
+            let _ = mixer.mix_spatial(48_000.0, &routes, &mut out);
         }
         let mut second = Impacts::default();
         second.scenery.record(6.0, 0.5, Vec3::ZERO);
@@ -399,12 +370,15 @@ mod tests {
         mixer.receive(&commands, |_| 0.0);
 
         assert!(mixer.voices[0][0].gain > 0.0 && mixer.voices[0][1].gain > 0.0);
-        let stereo = mixer.sample(48_000.0);
-        assert!(stereo[0].abs() > 0.0 && stereo[1].abs() > 0.0);
+        let mut frame = [0.0; 8];
+        let _ = mixer.mix_spatial(48_000.0, &routes, &mut frame);
+        assert!(frame[0].abs() > 0.0 && frame[1].abs() > 0.0);
 
         commands.reset();
         mixer.receive(&commands, |_| 0.0);
         assert!(mixer.voices.iter().flatten().all(|v| v.gain == 0.0));
-        assert_eq!(mixer.sample(48_000.0), [0.0; 2]);
+        let mut cleared = [0.0; 8];
+        let _ = mixer.mix_spatial(48_000.0, &routes, &mut cleared);
+        assert_eq!(cleared, [0.0; 8]);
     }
 }

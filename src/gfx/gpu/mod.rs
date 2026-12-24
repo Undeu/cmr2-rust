@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
@@ -17,7 +16,8 @@ pub(crate) const ENABLE_3D_MIPMAPS_AF16: bool = true;
 pub(crate) const ENABLE_TARGETED_DEPTH_WRITE_OFF: bool = true;
 /// CSM shadow map resolution (2 cascades, 2048x2048 Depth32Float).
 pub(crate) const SHADOW_MAP_SIZE: u32 = 2048;
-pub(crate) const SHADOW_CASCADES: u32 = 2;
+/// Layers 0-1: directional sun/moon CSM. Layer 2: projective headlight shadow fallback (non-RT).
+pub(crate) const SHADOW_CASCADES: u32 = 3;
 
 
 
@@ -52,6 +52,7 @@ struct TonemapUniforms {
 struct EyeAdaptUniforms {
     params0: [f32; 4],
     params1: [f32; 4],
+    params2: [f32; 4],
 }
 
 #[repr(C)]
@@ -85,6 +86,17 @@ struct LensUniforms {
     params0: [f32; 4],
     params1: [f32; 4],
     params2: [f32; 4],
+    inv_vp: [[f32; 4]; 4],
+    headlight_shadow_vp: [[f32; 4]; 4],
+    cam_pos_scatter: [f32; 4],
+    head_l_pos: [f32; 4],
+    head_l_dir: [f32; 4],
+    head_r_pos: [f32; 4],
+    head_r_dir: [f32; 4],
+    light_right: [f32; 4],
+    light_up: [f32; 4],
+    head_l_screen: [f32; 4],
+    head_r_screen: [f32; 4],
 }
 
 const BLOOM_MIP_COUNT: usize = 6;
@@ -172,9 +184,22 @@ struct PassUniforms {
     atmo_extra: [f32; 4],
     /// x = shadow_map_size, y = 1.0 / shadow_map_size, z = pass_viewport_w, w = pass_viewport_h
     shadow_params: [f32; 4],
-    car_headlight_pos: [f32; 4],
-    car_headlight_dir: [f32; 4],
-    car_taillight_pos: [f32; 4],
+    car_headlight_l_pos: [f32; 4],
+    car_headlight_l_dir: [f32; 4],
+    car_headlight_r_pos: [f32; 4],
+    car_headlight_r_dir: [f32; 4],
+    car_light_right: [f32; 4],
+    car_light_up: [f32; 4],
+    car_taillight_l_pos: [f32; 4],
+    car_taillight_r_pos: [f32; 4],
+    car_reverse_pos: [f32; 4],
+    headlight_shadow_vp: [[f32; 4]; 4],
+    car_bounce_pos: [f32; 4],
+    car_bounce_color: [f32; 4],
+    car_flame_light_pos: [f32; 4],
+    car_flame_light_color: [f32; 4],
+    car_spark_light_pos: [f32; 4],
+    car_spark_light_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -184,7 +209,7 @@ struct DrawUniforms {
     normal_mat_0: [f32; 4],
     normal_mat_1: [f32; 4],
     normal_mat_2: [f32; 4],
-    /// x = reserved (0.0), y = terrain_wetness, z = spec_strength, w = draw_flags
+    /// x = emissive_boost (1.0 default), y = terrain_wetness, z = spec_strength, w = draw_flags
     params: [f32; 4],
     /// x = alpha_flags (ALPHA_FLAG_*), y/z/w = reserved (0)
     flags: [u32; 4],
@@ -259,6 +284,14 @@ enum DrawCmd {
         mesh: Arc<GpuStaticMesh>,
         mask_tex: Option<Arc<GpuTexture>>,
     },
+    Cloth3D {
+        pipeline: PipelineKind,
+        pass_offset: u32,
+        draw_offset: u32,
+        tex: Arc<GpuTexture>,
+        first_index: u32,
+        index_count: u32,
+    },
     ShadowDynamic {
         alpha_test: bool,
         pass_offset: u32,
@@ -289,10 +322,12 @@ struct RecordedPass {
     viewport: Option<[f32; 4]>,
     scissor: Option<[u32; 4]>,
     camera_vp: glam::Mat4,
+    camera_pos: glam::Vec3,
     camera_fovy: f32,
     camera_z_near: f32,
     camera_z_far: f32,
     lens_params: LensFrameParams,
+    lighting: LightingParams,
     draws: Vec<DrawCmd>,
 }
 
@@ -316,9 +351,15 @@ struct AdaptMip {
     _down_ub: wgpu::Buffer,
 }
 
-struct OffscreenTargets {
+struct OutputTarget {
     width: u32,
     height: u32,
+    output_color: wgpu::Texture,
+    output_color_view: wgpu::TextureView,
+    output_blit_bg: wgpu::BindGroup,
+}
+
+struct Offscreen3dTargets {
     msaa_hdr_view: Option<wgpu::TextureView>,
     #[allow(dead_code)]
     resolved_hdr: wgpu::Texture,
@@ -340,11 +381,16 @@ struct OffscreenTargets {
     scene_post_bg: wgpu::BindGroup,
     hdr_tonemap_bgs: [wgpu::BindGroup; 2],
     post_tonemap_bgs: [wgpu::BindGroup; 2],
-    output_color: wgpu::Texture,
-    output_color_view: wgpu::TextureView,
-    output_blit_bg: wgpu::BindGroup,
 }
 
+pub(super) struct Deferred3dGpu {
+    pipelines: pipelines::Gpu3dPipelines,
+    _moon_texture: wgpu::Texture,
+    _milky_way_texture: wgpu::Texture,
+    sky_celestial_bg: wgpu::BindGroup,
+    _lens_dirt_texture: wgpu::Texture,
+    lens_dirt_view: wgpu::TextureView,
+}
 
 pub(crate) struct GpuState {
     adapter: wgpu::Adapter,
@@ -388,7 +434,6 @@ pub(crate) struct GpuState {
     scene_post_layout: wgpu::BindGroupLayout,
     tonemap_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
-    rt_layout: Option<wgpu::BindGroupLayout>,
 
     sampler_linear_clamp: wgpu::Sampler,
     sampler_nearest_clamp: wgpu::Sampler,
@@ -401,7 +446,7 @@ pub(crate) struct GpuState {
     #[allow(dead_code)]
     shadow_texture: wgpu::Texture,
     shadow_array_view: wgpu::TextureView,
-    shadow_layer_views: [wgpu::TextureView; 2],
+    shadow_layer_views: [wgpu::TextureView; SHADOW_CASCADES as usize],
 
     #[allow(dead_code)]
     sky_lut_texture: wgpu::Texture,
@@ -412,29 +457,10 @@ pub(crate) struct GpuState {
     sky_lut_gen_bg: wgpu::BindGroup,
     sky_lut_dirty: bool,
     celestial_uniform_buf: wgpu::Buffer,
-    _moon_texture: wgpu::Texture,
-    _milky_way_texture: wgpu::Texture,
-    sky_celestial_bg: wgpu::BindGroup,
-    _lens_dirt_texture: wgpu::Texture,
-    lens_dirt_view: wgpu::TextureView,
 
-    pipelines_main: HashMap<PipelineKind, wgpu::RenderPipeline>,
-    pipelines_main_rt: Option<HashMap<PipelineKind, wgpu::RenderPipeline>>,
-    pipelines_rt: HashMap<PipelineKind, wgpu::RenderPipeline>,
-    pipeline_shadow_opaque: wgpu::RenderPipeline,
-    pipeline_shadow_alpha: wgpu::RenderPipeline,
-    pipeline_depth_resolve: wgpu::RenderPipeline,
-    pipeline_eye_adapt: wgpu::RenderPipeline,
-    pipeline_bloom_down_first: wgpu::RenderPipeline,
-    pipeline_bloom_down: wgpu::RenderPipeline,
-    pipeline_bloom_up: wgpu::RenderPipeline,
-    pipeline_lens_flare: wgpu::RenderPipeline,
-    pipeline_scene_post: wgpu::RenderPipeline,
-    pipeline_sky_lut: wgpu::RenderPipeline,
-    pipeline_tonemap_sdr: wgpu::RenderPipeline,
-    pipeline_tonemap_hdr: wgpu::RenderPipeline,
-    pipeline_tonemap_overlay_sdr: wgpu::RenderPipeline,
-    pipeline_tonemap_overlay_hdr: wgpu::RenderPipeline,
+    gpu_3d: Option<Deferred3dGpu>,
+    gpu_3d_rx: Option<std::sync::mpsc::Receiver<Deferred3dGpu>>,
+
     pipeline_ui2d_sdr: wgpu::RenderPipeline,
     pipeline_ui2d_hdr: wgpu::RenderPipeline,
     pipeline_blit_sdr: wgpu::RenderPipeline,
@@ -444,7 +470,8 @@ pub(crate) struct GpuState {
     pub debug_font: DebugFontAtlas,
     debug_font_texture: Arc<GpuTexture>,
 
-    targets: OffscreenTargets,
+    output_target: OutputTarget,
+    targets_3d: Option<Offscreen3dTargets>,
     render_targets: Vec<GpuRenderTarget>,
 
     // Dynamic per-frame arenas (auto-grow as needed)
@@ -504,12 +531,24 @@ pub(crate) struct GpuState {
 
     // Opt-in GPU profiler (CMR2_PROFILE=1, non-demo only)
     profiler: Option<GpuProfiler>,
+
+    // CPU-simulated sponsor banners (dynamic vertex upload)
+    cloth: Option<BannerBuffers>,
+}
+
+struct BannerBuffers {
+    vertex_buf: wgpu::Buffer,
+    index_buf: wgpu::Buffer,
 }
 
 
 impl GpuState {
     pub fn rt_supported(&self) -> bool {
         self.rt_supported
+    }
+
+    pub fn rt_active(&self) -> bool {
+        self.rt_reflections_active() && self.rt_scene.is_some()
     }
 
     pub fn rt_reflections_active(&self) -> bool {
@@ -563,6 +602,42 @@ impl GpuState {
         {
             last.lens_params = params;
         }
+    }
+
+    pub fn init_cloth_buffers(&mut self, verts: &[GpuVertex], indices: &[u32]) {
+        use wgpu::util::DeviceExt;
+        if verts.is_empty() || indices.is_empty() {
+            self.cloth = None;
+            return;
+        }
+        let vertex_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("banner-vb"),
+            contents: bytemuck::cast_slice(verts),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        });
+        let index_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("banner-ib"),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        self.cloth = Some(BannerBuffers {
+            vertex_buf,
+            index_buf,
+        });
+    }
+
+    pub fn update_cloth_vertices(&mut self, vert_offset: u32, verts: &[GpuVertex]) {
+        if let Some(cloth) = &self.cloth
+            && !verts.is_empty()
+        {
+            let byte_offset = u64::from(vert_offset) * std::mem::size_of::<GpuVertex>() as u64;
+            self.queue
+                .write_buffer(&cloth.vertex_buf, byte_offset, bytemuck::cast_slice(verts));
+        }
+    }
+
+    pub fn clear_cloth_buffers(&mut self) {
+        self.cloth = None;
     }
 
 }

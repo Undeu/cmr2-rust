@@ -2,7 +2,7 @@
 .SYNOPSIS
     Enchaîne les contrôles qualité du dépôt cmr2-rust (Rust, Clippy, Python, assets célestes, SDK voitures).
 .PARAMETER BuildRelease
-    Recompile aussi l'exécutable release (--locked --features acoustics) avant les vérifications --check-car.
+    Recompile aussi l'exécutable release (--locked) avant les vérifications --check-car.
 .PARAMETER StrictClippy
     Active -D warnings sur cargo clippy.
 #>
@@ -37,15 +37,15 @@ function Invoke-Step {
 }
 
 try {
-    Invoke-Step '1. Tests Rust (workspace + acoustics)' {
-        cargo test --workspace --features acoustics
+    Invoke-Step '1. Tests Rust (workspace)' {
+        cargo test --workspace
     }
 
-    Invoke-Step '2. Cargo Clippy (workspace + acoustics)' {
+    Invoke-Step '2. Cargo Clippy (workspace)' {
         if ($StrictClippy) {
-            cargo clippy --workspace --features acoustics -- -D warnings
+            cargo clippy --workspace -- -D warnings
         } else {
-            cargo clippy --workspace --features acoustics
+            cargo clippy --workspace
         }
     }
 
@@ -58,8 +58,8 @@ try {
     }
 
     if ($BuildRelease) {
-        Invoke-Step '5. Build release (--locked --features acoustics)' {
-            cargo build --release --locked --features acoustics
+        Invoke-Step '5. Build release (--locked)' {
+            cargo build --release --locked
         }
     }
 

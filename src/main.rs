@@ -11,6 +11,7 @@ mod export;
 mod frontend;
 mod gamepad;
 mod gfx;
+mod storage;
 
 pub(crate) use export::{CarMaterials, CollisionMesh, collision_mesh};
 #[cfg(test)]

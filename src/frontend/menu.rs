@@ -222,6 +222,7 @@ pub enum Setting {
     Resolution,
     Units,
     Dash,
+    GhostCar,
     View,
     HdrMode,
     HdrPeak,
@@ -655,6 +656,8 @@ pub struct Settings {
     pub resolution: usize,
     pub miles: bool,
     pub dash: usize,
+    #[serde(default = "default_true")]
+    pub ghost_car: bool,
     pub view: usize,
     #[serde(default)]
     pub hdr_mode: usize,
@@ -743,6 +746,7 @@ impl Default for Settings {
             resolution: 0,
             miles: false,
             dash: 0,
+            ghost_car: true,
             view: VIEW_DISTANCES.len() - 1,
             hdr_mode: 0,
             hdr_peak: 0,
@@ -920,11 +924,6 @@ impl Settings {
                     .then(|| lookup(DriveStage::Greece))
                     .flatten()
             })
-            .or_else(|| {
-                (id.is_some() && id != Some(crate::drive::DEFAULT_CAR) && id != Some("stratos"))
-                    .then(|| lookup(DriveStage::Finland))
-                    .flatten()
-            })
             .or_else(|| match id {
                 Some("stratos") => self
                     .stratos_setups
@@ -968,10 +967,9 @@ impl Settings {
                 let stock = stage.default_206_setup();
                 Some(found.unwrap_or(stock).fit_range(stock))
             }
-            Some("stratos") => {
+            Some(_) => {
                 found.map(|setup| setup.fit_range(stage.default_car_setup(id, Default::default())))
             }
-            Some(_) => found.map(|setup| setup.fit_range(CarSetup::default())),
         }
     }
 
@@ -990,16 +988,22 @@ impl Settings {
         self.setups.insert((car_key, target_stage), setup);
     }
     pub(super) fn path() -> PathBuf {
-        #[cfg(feature = "demo")]
-        return crate::demo::data_dir().join("frontend-settings.json");
-        #[cfg(not(feature = "demo"))]
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/frontend-settings.json")
+        crate::storage::settings_path()
     }
 
     pub fn load() -> Self {
         let path = Self::path();
-        let mut settings: Self = fs::read(&path)
-            .ok()
+        let mut migrated_from_legacy = false;
+        let mut bytes = fs::read(&path).ok();
+        #[cfg(not(feature = "demo"))]
+        if bytes.is_none() && std::env::var_os("CMR2_USER_DATA_DIR").is_none() {
+            let legacy = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/frontend-settings.json");
+            if let Ok(legacy_bytes) = fs::read(&legacy) {
+                bytes = Some(legacy_bytes);
+                migrated_from_legacy = true;
+            }
+        }
+        let mut settings: Self = bytes
             .and_then(|bytes| {
                 Self::from_json_bytes(&bytes)
                     .inspect_err(|error| eprintln!("{} : {error}", path.display()))
@@ -1035,12 +1039,19 @@ impl Settings {
         settings
             .best
             .retain(|record| record.time.is_finite() && record.time > 0.0);
+        #[cfg(not(feature = "demo"))]
+        if migrated_from_legacy && !crate::storage::is_automated_review_env() {
+            let _ = settings.save();
+        }
         settings
     }
 
     pub fn save(&self) -> io::Result<()> {
         use std::io::Write;
         let path = Self::path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
         let mut file = fs::File::create(&temporary)?;
         file.write_all(&serde_json::to_vec_pretty(self)?)?;
@@ -1192,6 +1203,10 @@ impl Selection {
         self.mode == 0x0c
     }
 
+    pub fn is_time_trial(&self) -> bool {
+        self.mode == 0x10
+    }
+
     pub fn is_multi_stage(&self) -> bool {
         self.is_single_rally() || self.is_championship()
     }
@@ -1204,7 +1219,7 @@ impl Selection {
             (1, 0) => &[0, 1, 2, 3],
             (1, 1) => &[0, 1, 2, 3, 4, 5, 6, 7],
             (1, _) => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-            _ if self.is_championship() => &[0],
+            _ if self.is_multi_stage() => &[0],
             _ => &[],
         }
     }
@@ -1242,6 +1257,7 @@ impl Selection {
         match CARS.get(self.car)?.0 {
             "strts" => Some("stratos"),
             "mini" => Some("mini"),
+            "sub" => Some("impreza"),
             _ => None,
         }
     }
@@ -1341,7 +1357,9 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
         P::Name => vec![row(0x67, Some(SaveName)), row(0x11a, Some(Back))],
         P::ProfileDelete => vec![row(4, Some(Back)), row(5, Some(DeleteProfile))],
         P::Rally if cfg!(feature = "demo") => vec![
-            row(0x0f, Some(Mode(0x0f, P::Cars))),
+            row(0x0c, Some(Mode(0x0c, P::NewChampionship))),
+            row(0x0d, Some(Mode(0x0d, P::Difficulty))),
+            row(0x0f, Some(Mode(0x0f, P::Difficulty))),
             row(0x10, Some(Mode(0x10, P::Cars))),
             super::service::resume_row(settings),
             back(),
@@ -1384,7 +1402,7 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
             .map(|i| row(0xc5 + i, Some(Players(i + 1))))
             .collect(),
         P::Class => vec![row(0xe8, Some(Class(0))), row(0xe9, Some(Class(1)))],
-        P::Cars if cfg!(feature = "demo") => [5, 9, 11]
+        P::Cars if cfg!(feature = "demo") => [4, 5, 9, 11]
             .into_iter()
             .map(|index| row(CARS[index].2[0], Some(Car(index))))
             .collect(),
@@ -1403,10 +1421,6 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
         P::Transmission => [0x131, 0x132]
             .into_iter()
             .map(|id| row(id, Some(Change(S::Transmission, 2))))
-            .collect(),
-        P::Country if cfg!(feature = "demo") => [0, 2, 3]
-            .into_iter()
-            .map(|i| row(0x27 + i, Some(Country(i))))
             .collect(),
         P::Country => COUNTRIES
             .iter()
@@ -1481,6 +1495,11 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
                 2,
             ),
             change(0x151, labels[0x152 + settings.dash].clone(), S::Dash, 3),
+            Row {
+                label: ghost_car_label(settings.language).to_owned(),
+                value: Some(toggle(settings.ghost_car)),
+                action: Some(Change(S::GhostCar, 2)),
+            },
             dim(0x93),
             open(0x8e, P::GraphicsAdvanced),
             back(),
@@ -1728,6 +1747,16 @@ pub fn cockpit_head_motion_label(language: usize) -> &'static str {
         3 => "Movimento testa",
         4 => "Kopfbewegung",
         _ => "Head Motion",
+    }
+}
+
+pub fn ghost_car_label(language: usize) -> &'static str {
+    match language {
+        1 => "Voiture fantôme",
+        2 => "Coche fantasma",
+        3 => "Auto fantasma",
+        4 => "Geisterwagen",
+        _ => "Ghost Car",
     }
 }
 

@@ -16,6 +16,7 @@ pub(crate) enum PipelineKind {
     Stars,
     Effects,
     Smoke,
+    SkidMarks,
     MirrorMask,
 }
 
@@ -25,6 +26,7 @@ pub(crate) struct MaterialState {
     pub alpha_mode: f32,
     pub terrain_wetness: f32,
     pub spec_strength: f32,
+    pub emissive_boost: f32,
     pub draw_flags: f32,
     pub fog_range: [f32; 2],
     pub billboard_right: Vec3,
@@ -45,6 +47,7 @@ impl Material {
                 alpha_mode: 0.0,
                 terrain_wetness: 0.0,
                 spec_strength: 0.0,
+                emissive_boost: 1.0,
                 draw_flags: 0.0,
                 fog_range: [0.0, 0.0],
                 billboard_right: Vec3::ZERO,
@@ -90,6 +93,10 @@ impl Material {
         Self::new(PipelineKind::Smoke)
     }
 
+    pub fn skidmarks() -> Self {
+        Self::new(PipelineKind::SkidMarks)
+    }
+
     pub fn mirror_mask() -> Self {
         Self::new(PipelineKind::MirrorMask)
     }
@@ -104,6 +111,10 @@ impl Material {
 
     pub fn set_spec_strength(&self, strength: f32) {
         self.state.borrow_mut().spec_strength = strength;
+    }
+
+    pub fn set_emissive_boost(&self, boost: f32) {
+        self.state.borrow_mut().emissive_boost = boost;
     }
 
     pub fn set_draw_flags(&self, flags: f32) {

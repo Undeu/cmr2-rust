@@ -104,39 +104,160 @@ fn sample_smoke_shadow(
     return mix(1.0, shadow, u_pass.sun_color.w);
 }
 
-// Dynamic car lights (headlights cone + rear taillights / brake lights Mie scatter in smoke).
+// Dynamic car lights (independent L/R headlights + rear taillights/brake + reverse Mie scatter in smoke).
+fn eval_smoke_headlight(
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    scatter_g: f32,
+    lamp_pos: vec3<f32>,
+    lamp_dir: vec3<f32>,
+    intensity: f32,
+    range: f32,
+    high_beam: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - lamp_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(range, 1.0);
+    if (dist_sq <= 0.01 || dist_sq >= max_r * max_r) {
+        return vec3<f32>(0.0);
+    }
+    let dist = sqrt(dist_sq);
+    let L = to_p / dist;
+    let cone_min = mix(0.76, 0.68, high_beam);
+    let cone = smoothstep(cone_min, 0.94, dot(L, lamp_dir));
+    if (cone <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let atten = clamp(1.0 - dist / max_r, 0.0, 1.0);
+    let falloff = (atten * atten) / (1.0 + 0.03 * dist_sq);
+    let phase = mix(0.35, min(hg_phase(dot(view_dir, L), scatter_g) * 6.0, 2.5), 0.55);
+    let wrap = 0.5 + 0.5 * dot(normal, -L);
+    let tint = mix(vec3<f32>(1.0, 0.90, 0.72), vec3<f32>(1.0, 0.95, 0.85), high_beam * 0.6);
+    return tint * (intensity * cone * falloff * phase * wrap * 0.55);
+}
+
+fn eval_smoke_rear_lamp(
+    world_pos: vec3<f32>,
+    lamp_pos: vec3<f32>,
+    rear_dir: vec3<f32>,
+    color: vec3<f32>,
+    intensity: f32,
+    range: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - lamp_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(range, 1.0);
+    if (dist_sq <= 0.0025 || dist_sq >= max_r * max_r) {
+        return vec3<f32>(0.0);
+    }
+    let dist = sqrt(dist_sq);
+    let dir = to_p / dist;
+    let rear_cone = smoothstep(-0.08, 0.48, dot(dir, rear_dir));
+    let atten = clamp(1.0 - dist / max_r, 0.0, 1.0);
+    let falloff = (atten * atten) / (1.0 + 0.55 * dist_sq);
+    return color * (intensity * rear_cone * falloff);
+}
+
+fn eval_smoke_point_light(
+    world_pos: vec3<f32>,
+    light_pos: vec3<f32>,
+    radius: f32,
+    color: vec3<f32>,
+    intensity: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - light_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(radius, 1.0);
+    if (dist_sq >= max_r * max_r) {
+        return vec3<f32>(0.0);
+    }
+    let r_norm = clamp(sqrt(dist_sq) / max_r, 0.0, 1.0);
+    let win = 1.0 - r_norm * r_norm;
+    let atten = (win * win) / (0.45 + 1.10 * dist_sq);
+    return color * (intensity * 0.65 * atten);
+}
+
 fn eval_dynamic_car_lights(
     world_pos: vec3<f32>,
     normal: vec3<f32>,
     view_dir: vec3<f32>,
     scatter_g: f32,
 ) -> vec3<f32> {
+    let range = u_pass.car_headlight_l_dir.w;
+    let high_beam = u_pass.car_headlight_r_dir.w;
     var contrib = vec3<f32>(0.0);
-    let head_i = u_pass.car_headlight_pos.w;
-    if (head_i > 0.001) {
-        let to_p = world_pos - u_pass.car_headlight_pos.xyz;
-        let dist = length(to_p);
-        let range = max(u_pass.car_headlight_dir.w, 1.0);
-        if (dist > 0.1 && dist < range) {
-            let L = to_p / dist;
-            let cone = smoothstep(0.74, 0.93, dot(L, u_pass.car_headlight_dir.xyz));
-            let atten = clamp(1.0 - dist / range, 0.0, 1.0);
-            let falloff = (atten * atten) / (1.0 + 0.035 * dist * dist);
-            let phase = mix(0.35, min(hg_phase(dot(view_dir, L), scatter_g) * 6.0, 2.5), 0.55);
-            let wrap = 0.5 + 0.5 * dot(normal, -L);
-            contrib += vec3<f32>(1.0, 0.92, 0.78) * (head_i * cone * falloff * phase * wrap);
-        }
-    }
-    let tail_i = u_pass.car_taillight_pos.w;
-    if (tail_i > 0.001) {
-        let to_p = world_pos - u_pass.car_taillight_pos.xyz;
-        let dist = length(to_p);
-        if (dist < 16.0) {
-            let atten = clamp(1.0 - dist / 16.0, 0.0, 1.0);
-            let falloff = (atten * atten) / (1.0 + 0.22 * dist * dist);
-            contrib += vec3<f32>(1.0, 0.08, 0.04) * (tail_i * falloff);
-        }
-    }
+    contrib += eval_smoke_headlight(
+        world_pos,
+        normal,
+        view_dir,
+        scatter_g,
+        u_pass.car_headlight_l_pos.xyz,
+        u_pass.car_headlight_l_dir.xyz,
+        u_pass.car_headlight_l_pos.w,
+        range,
+        high_beam,
+    );
+    contrib += eval_smoke_headlight(
+        world_pos,
+        normal,
+        view_dir,
+        scatter_g,
+        u_pass.car_headlight_r_pos.xyz,
+        u_pass.car_headlight_r_dir.xyz,
+        u_pass.car_headlight_r_pos.w,
+        range,
+        high_beam,
+    );
+    let rear_dir = normalize(-(u_pass.car_headlight_l_dir.xyz + u_pass.car_headlight_r_dir.xyz));
+    let tail_color = vec3<f32>(1.0, 0.08, 0.04);
+    contrib += eval_smoke_rear_lamp(
+        world_pos,
+        u_pass.car_taillight_l_pos.xyz,
+        rear_dir,
+        tail_color,
+        u_pass.car_taillight_l_pos.w,
+        8.5,
+    );
+    contrib += eval_smoke_rear_lamp(
+        world_pos,
+        u_pass.car_taillight_r_pos.xyz,
+        rear_dir,
+        tail_color,
+        u_pass.car_taillight_r_pos.w,
+        8.5,
+    );
+    contrib += eval_smoke_rear_lamp(
+        world_pos,
+        u_pass.car_reverse_pos.xyz,
+        rear_dir,
+        vec3<f32>(0.95, 0.97, 1.0),
+        u_pass.car_reverse_pos.w,
+        10.0,
+    );
+    contrib += eval_smoke_point_light(
+        world_pos,
+        u_pass.car_flame_light_pos.xyz,
+        u_pass.car_flame_light_pos.w,
+        u_pass.car_flame_light_color.rgb,
+        u_pass.car_flame_light_color.w,
+    );
+    contrib += eval_smoke_point_light(
+        world_pos,
+        u_pass.car_spark_light_pos.xyz,
+        u_pass.car_spark_light_pos.w,
+        u_pass.car_spark_light_color.rgb,
+        u_pass.car_spark_light_color.w,
+    );
     return contrib;
 }
 
@@ -196,36 +317,28 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let albedo = srgb_to_linear(in.tint.rgb);
     let L = u_pass.sun_dir.xyz;
-    var lit = albedo;
+    let shadow = sample_smoke_shadow(
+        in.world_pos,
+        radius,
+        in.distance_to_camera,
+        in.clip_position.xy,
+    );
+    let sun_wrap = clamp((dot(N_macro, L) + 0.75) / 1.75, 0.0, 1.0);
+    let height_shade = mix(0.76, 1.0, smoothstep(0.0, 1.0, cloud_h));
+    let wisp_relief = mix(0.93, 1.04, clamp(0.5 + 0.5 * dot(detail_offset, L) * 3.0, 0.0, 1.0));
 
-    if (u_pass.sky_ambient.w > 0.5) {
-        let ndotl = max(dot(N_macro, L), 0.0);
-        let intensity = 0.69 + 0.31 * ndotl;
-        lit = albedo * pow(intensity, 2.2);
-    } else {
-        let shadow = sample_smoke_shadow(
-            in.world_pos,
-            radius,
-            in.distance_to_camera,
-            in.clip_position.xy,
-        );
-        let sun_wrap = clamp((dot(N_macro, L) + 0.75) / 1.75, 0.0, 1.0);
-        let height_shade = mix(0.76, 1.0, smoothstep(0.0, 1.0, cloud_h));
-        let wisp_relief = mix(0.93, 1.04, clamp(0.5 + 0.5 * dot(detail_offset, L) * 3.0, 0.0, 1.0));
+    // Measured Henyey-Greenstein forward scattering without blowing out individual sprites.
+    let cos_theta = clamp(dot(-V, L), -1.0, 1.0);
+    let phase = min(hg_phase(cos_theta, scatter_g), 1.6);
+    let forward_scatter = phase * (0.25 + 0.35 * (1.0 - density * 0.55));
+    let direct_factor = (0.58 + 0.42 * sun_wrap) * height_shade * wisp_relief + forward_scatter * 0.45;
 
-        // Measured Henyey-Greenstein forward scattering without blowing out individual sprites.
-        let cos_theta = clamp(dot(-V, L), -1.0, 1.0);
-        let phase = min(hg_phase(cos_theta, scatter_g), 1.6);
-        let forward_scatter = phase * (0.25 + 0.35 * (1.0 - density * 0.55));
-        let direct_factor = (0.58 + 0.42 * sun_wrap) * height_shade * wisp_relief + forward_scatter * 0.45;
+    let hemi_t = clamp(0.35 + 0.55 * cloud_h + 0.08 * ny, 0.0, 1.0);
+    let hemi = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, hemi_t);
+    let ao = mix(0.84, 1.0, height_shade) * mix(0.90, 1.0, ground_soft);
+    let car_lights = eval_dynamic_car_lights(in.world_pos, N_macro, V, scatter_g);
 
-        let hemi_t = clamp(0.35 + 0.55 * cloud_h + 0.08 * ny, 0.0, 1.0);
-        let hemi = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, hemi_t);
-        let ao = mix(0.84, 1.0, height_shade) * mix(0.90, 1.0, ground_soft);
-        let car_lights = eval_dynamic_car_lights(in.world_pos, N_macro, V, scatter_g);
-
-        lit = albedo * (hemi * ao + u_pass.sun_color.rgb * (u_pass.sun_dir.w * direct_factor * shadow) + car_lights);
-    }
+    let lit = albedo * (hemi * ao + u_pass.sun_color.rgb * (u_pass.sun_dir.w * direct_factor * shadow) + car_lights);
 
     let color = apply_aerial_perspective(
         lit,

@@ -88,7 +88,7 @@ impl Car {
         let magnitude = -approach / chassis.inverse_mass_at(rotation, arm, normal);
         let normal_impulse = normal * magnitude;
         let speed = speed
-            + chassis.inverse_mass() * normal_impulse
+            + chassis.inverse_mass(rotation, normal_impulse)
             + chassis
                 .inverse_inertia(rotation, arm.cross(normal_impulse))
                 .cross(arm);
@@ -103,7 +103,7 @@ impl Car {
         };
         let impulse = normal_impulse + friction;
         let local_x = (rotation.conjugate() * arm).x;
-        let shock = (normal_impulse * chassis.inverse_mass()).length();
+        let shock = chassis.inverse_mass(rotation, normal_impulse).length();
         // Exact kinetic energy dissipated in the inelastic normal collision:
         // E_n = 0.5 * m_eff * v_n^2 = 0.5 * J_n * v_n, plus frictional grinding work.
         let normal_energy_j = 0.5 * magnitude * (-approach);
@@ -125,7 +125,7 @@ impl Car {
                 normal,
             );
         }
-        let change = chassis.inverse_mass() * impulse;
+        let change = chassis.inverse_mass(rotation, impulse);
         self.velocity += change;
         self.angular_speed +=
             (rotation.conjugate() * arm.cross(impulse)) / Vec3::from_array(chassis.inertia_kg_m2);
@@ -324,7 +324,13 @@ impl Car {
             let pose = self.pose_at_fraction(previous, fraction, axles);
             obstacles.overlaps(collider, pose.pose())
         });
-        let clear_pose = self.pose_at_fraction(previous, fraction, axles);
+        let mut clear_pose = self.pose_at_fraction(previous, fraction, axles);
+        if obstacles.overlaps(collider, clear_pose.pose())
+            && !obstacles.overlaps(collider, previous.pose())
+        {
+            clear_pose.position = previous.position;
+            clear_pose = clear_pose.pose_at_fraction(previous, 0.0, axles);
+        }
         let rotational_contact =
             if fraction < 1.0 && delta_angle > 1e-4 && self.angular_speed.y.abs() > 1.5 {
             let blocked_fraction = (fraction + 1.0 / (1 << POSE_SEARCH_ITERATIONS) as f32).min(1.0);
@@ -360,7 +366,13 @@ impl Car {
 
     fn pose_at_fraction(self, previous: Self, fraction: f32, axles: Axles) -> Self {
         let mut pose = self;
-        pose.set_rotation(previous.rotation().slerp(self.rotation(), fraction));
+        if fraction == 0.0 {
+            pose.heading = previous.heading;
+            pose.pitch = previous.pitch;
+            pose.roll = previous.roll;
+        } else {
+            pose.set_rotation(previous.rotation().slerp(self.rotation(), fraction));
+        }
         pose.steering = previous.steering + fraction * (self.steering - previous.steering);
         for (wheel, old) in pose.wheels.iter_mut().zip(previous.wheels) {
             wheel.travel = old.travel + fraction * (wheel.travel - old.travel);

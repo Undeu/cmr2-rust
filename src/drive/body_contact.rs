@@ -54,7 +54,6 @@ pub(super) fn solve_body_contact(
 ) -> (BodyContact, f32) {
     let pose = car.pose();
     let chassis = axles.chassis;
-    let inverse_mass = chassis.inverse_mass();
     let rotation = pose.rotation;
     let center = pose.position + rotation * axles.center_of_mass;
     let mut contacts = [None::<Contact>; 4];
@@ -119,7 +118,7 @@ pub(super) fn solve_body_contact(
             .max(0.0);
             let impulse = normal * (next - contact.normal_impulse);
             contact.normal_impulse = next;
-            velocity += inverse_mass * impulse;
+            velocity += chassis.inverse_mass(rotation, impulse);
             omega += chassis.inverse_inertia(rotation, arm.cross(impulse));
 
             let speed = velocity + omega.cross(arm);
@@ -132,7 +131,7 @@ pub(super) fn solve_body_contact(
             friction = friction.clamp_length_max(contact.friction * contact.normal_impulse);
             let impulse = friction - contact.friction_impulse;
             contact.friction_impulse = friction;
-            velocity += inverse_mass * impulse;
+            velocity += chassis.inverse_mass(rotation, impulse);
             omega += chassis.inverse_inertia(rotation, arm.cross(impulse));
         }
     }
@@ -154,7 +153,7 @@ pub(super) fn solve_body_contact(
         .max_by(|a, b| a.normal_impulse.total_cmp(&b.normal_impulse))
     {
         car.impacts.ground.record_with_energy(
-            sum * (inverse_mass * contact.normal).length(),
+            sum * chassis.inverse_mass(rotation, contact.normal).length(),
             normal_energy_j,
             (rotation.conjugate() * contact.arm).x,
             center + contact.arm,

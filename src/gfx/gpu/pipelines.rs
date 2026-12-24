@@ -7,7 +7,14 @@ use super::layouts::GpuLayouts;
 use super::shader_preproc::preprocess_wgsl;
 use super::{ENABLE_TARGETED_DEPTH_WRITE_OFF, GpuVertex};
 
-pub(super) struct GpuPipelines {
+pub(super) struct Gpu2dPipelines {
+    pub(super) pipeline_ui2d_sdr: wgpu::RenderPipeline,
+    pub(super) pipeline_ui2d_hdr: wgpu::RenderPipeline,
+    pub(super) pipeline_blit_sdr: wgpu::RenderPipeline,
+    pub(super) pipeline_blit_hdr: wgpu::RenderPipeline,
+}
+
+pub(super) struct Gpu3dPipelines {
     pub(super) pipelines_main: HashMap<PipelineKind, wgpu::RenderPipeline>,
     pub(super) pipelines_rt: HashMap<PipelineKind, wgpu::RenderPipeline>,
     pub(super) rt_layout: Option<wgpu::BindGroupLayout>,
@@ -26,19 +33,113 @@ pub(super) struct GpuPipelines {
     pub(super) pipeline_tonemap_hdr: wgpu::RenderPipeline,
     pub(super) pipeline_tonemap_overlay_sdr: wgpu::RenderPipeline,
     pub(super) pipeline_tonemap_overlay_hdr: wgpu::RenderPipeline,
-    pub(super) pipeline_ui2d_sdr: wgpu::RenderPipeline,
-    pub(super) pipeline_ui2d_hdr: wgpu::RenderPipeline,
-    pub(super) pipeline_blit_sdr: wgpu::RenderPipeline,
-    pub(super) pipeline_blit_hdr: wgpu::RenderPipeline,
 }
 
-pub(super) fn create_pipelines(
+pub(super) fn create_2d_pipelines(
+    device: &wgpu::Device,
+    layouts: &GpuLayouts,
+    sdr_swapchain_format: wgpu::TextureFormat,
+) -> Gpu2dPipelines {
+    let shader_ui2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ui2d.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/ui2d.wgsl")).into()),
+    });
+    let shader_blit = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("blit.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/blit.wgsl")).into()),
+    });
+    let layout_ui2d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ui2d-layout"),
+        bind_group_layouts: &[Some(&layouts.ui_uniform_layout), Some(&layouts.texture_layout)],
+        immediate_size: 0,
+    });
+    let layout_blit = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("blit-layout"),
+        bind_group_layouts: &[Some(&layouts.blit_layout)],
+        immediate_size: 0,
+    });
+
+    let make_ui2d = |label: &str, format: wgpu::TextureFormat| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout_ui2d),
+            vertex: wgpu::VertexState {
+                module: &shader_ui2d,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(GpuVertex::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader_ui2d,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline_ui2d_sdr = make_ui2d("ui2d-sdr", wgpu::TextureFormat::Rgba8Unorm);
+    let pipeline_ui2d_hdr = make_ui2d("ui2d-hdr", wgpu::TextureFormat::Rgba16Float);
+
+    let make_blit = |label: &str, entry: &str, format: wgpu::TextureFormat| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout_blit),
+            vertex: wgpu::VertexState {
+                module: &shader_blit,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader_blit,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline_blit_sdr = make_blit("blit-sdr", "fs_main", sdr_swapchain_format);
+    let pipeline_blit_hdr =
+        make_blit("blit-hdr", "fs_main_hdr", wgpu::TextureFormat::Rgba16Float);
+
+    Gpu2dPipelines {
+        pipeline_ui2d_sdr,
+        pipeline_ui2d_hdr,
+        pipeline_blit_sdr,
+        pipeline_blit_hdr,
+    }
+}
+
+pub(super) fn create_3d_pipelines(
     device: &wgpu::Device,
     layouts: &GpuLayouts,
     hdr_msaa_samples: u32,
     rt_supported: bool,
-    sdr_swapchain_format: wgpu::TextureFormat,
-) -> GpuPipelines {
+) -> Gpu3dPipelines {
     let shader_scene3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("scene3d.wgsl"),
         source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/scene3d.wgsl")).into()),
@@ -58,6 +159,10 @@ pub(super) fn create_pipelines(
     let shader_smoke = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("smoke.wgsl"),
         source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/smoke.wgsl")).into()),
+    });
+    let shader_skidmarks = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("skidmarks.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/skidmarks.wgsl")).into()),
     });
     let shader_mirror = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mirror_mask.wgsl"),
@@ -105,14 +210,6 @@ pub(super) fn create_pipelines(
     let shader_shadow = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow.wgsl"),
         source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/shadow.wgsl")).into()),
-    });
-    let shader_ui2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("ui2d.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/ui2d.wgsl")).into()),
-    });
-    let shader_blit = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("blit.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/blit.wgsl")).into()),
     });
 
     let layout_scene = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -193,16 +290,6 @@ pub(super) fn create_pipelines(
             ],
             immediate_size: 0,
         });
-    let layout_ui2d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("ui2d-layout"),
-        bind_group_layouts: &[Some(&layouts.ui_uniform_layout), Some(&layouts.texture_layout)],
-        immediate_size: 0,
-    });
-    let layout_blit = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("blit-layout"),
-        bind_group_layouts: &[Some(&layouts.blit_layout)],
-        immediate_size: 0,
-    });
 
     let build_3d_pipelines = |sample_count: u32| -> HashMap<PipelineKind, wgpu::RenderPipeline> {
         let mut map = HashMap::new();
@@ -232,12 +319,13 @@ pub(super) fn create_pipelines(
             },
         };
 
-        let make = |label: &str,
-                    layout: &wgpu::PipelineLayout,
-                    shader: &wgpu::ShaderModule,
-                    cull_mode: Option<wgpu::Face>,
-                    blend: Option<wgpu::BlendState>,
-                    depth_write: bool| {
+        let make_biased = |label: &str,
+                           layout: &wgpu::PipelineLayout,
+                           shader: &wgpu::ShaderModule,
+                           cull_mode: Option<wgpu::Face>,
+                           blend: Option<wgpu::BlendState>,
+                           depth_write: bool,
+                           bias: wgpu::DepthBiasState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -271,7 +359,7 @@ pub(super) fn create_pipelines(
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    bias,
                 }),
                 multisample: wgpu::MultisampleState {
                     count: sample_count,
@@ -281,6 +369,22 @@ pub(super) fn create_pipelines(
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let make = |label: &str,
+                    layout: &wgpu::PipelineLayout,
+                    shader: &wgpu::ShaderModule,
+                    cull_mode: Option<wgpu::Face>,
+                    blend: Option<wgpu::BlendState>,
+                    depth_write: bool| {
+            make_biased(
+                label,
+                layout,
+                shader,
+                cull_mode,
+                blend,
+                depth_write,
+                wgpu::DepthBiasState::default(),
+            )
         };
 
         let dw_off = !ENABLE_TARGETED_DEPTH_WRITE_OFF;
@@ -379,6 +483,22 @@ pub(super) fn create_pipelines(
                 None,
                 Some(premul_blend),
                 dw_off,
+            ),
+        );
+        map.insert(
+            PipelineKind::SkidMarks,
+            make_biased(
+                "skidmarks",
+                &layout_effects,
+                &shader_skidmarks,
+                None,
+                Some(premul_blend),
+                dw_off,
+                wgpu::DepthBiasState {
+                    constant: -2,
+                    slope_scale: -1.5,
+                    clamp: 0.0,
+                },
             ),
         );
         map.insert(
@@ -789,75 +909,7 @@ pub(super) fn create_pipelines(
         Some(wgpu::BlendState::ALPHA_BLENDING),
     );
 
-    let make_ui2d = |label: &str, format: wgpu::TextureFormat| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&layout_ui2d),
-            vertex: wgpu::VertexState {
-                module: &shader_ui2d,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(GpuVertex::layout())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_ui2d,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    let pipeline_ui2d_sdr = make_ui2d("ui2d-sdr", wgpu::TextureFormat::Rgba8Unorm);
-    let pipeline_ui2d_hdr = make_ui2d("ui2d-hdr", wgpu::TextureFormat::Rgba16Float);
-
-    let make_blit = |label: &str, entry: &str, format: wgpu::TextureFormat| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&layout_blit),
-            vertex: wgpu::VertexState {
-                module: &shader_blit,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_blit,
-                entry_point: Some(entry),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    let pipeline_blit_sdr = make_blit("blit-sdr", "fs_main", sdr_swapchain_format);
-    let pipeline_blit_hdr =
-        make_blit("blit-hdr", "fs_main_hdr", wgpu::TextureFormat::Rgba16Float);
-
-
-    GpuPipelines {
+    Gpu3dPipelines {
         pipelines_main,
         pipelines_rt,
         rt_layout,
@@ -876,9 +928,5 @@ pub(super) fn create_pipelines(
         pipeline_tonemap_hdr,
         pipeline_tonemap_overlay_sdr,
         pipeline_tonemap_overlay_hdr,
-        pipeline_ui2d_sdr,
-        pipeline_ui2d_hdr,
-        pipeline_blit_sdr,
-        pipeline_blit_hdr,
     }
 }

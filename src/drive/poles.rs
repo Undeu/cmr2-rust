@@ -160,7 +160,7 @@ impl Pole {
         let break_impulse = self.profile.break_impulse;
         let reaction_mag = impulse.min(break_impulse);
         let reaction = normal * reaction_mag;
-        let velocity_change = chassis.inverse_mass() * reaction;
+        let velocity_change = chassis.inverse_mass(rotation, reaction);
         car.velocity += velocity_change;
         car.angular_speed +=
             rotation.conjugate() * chassis.inverse_inertia(rotation, arm.cross(reaction));

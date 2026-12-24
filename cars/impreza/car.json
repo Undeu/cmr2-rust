@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "name": "Subaru Impreza WRC 2000",
+  "model": {
+    "type": "installed",
+    "stem": "suba1",
+    "wheels": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "hidden_nodes": [
+      13
+    ]
+  },
+  "wheel_variants": {
+    "texture_stem": "suba1",
+    "nodes": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "models": [
+      "suba1L",
+      "suba1S"
+    ]
+  },
+  "installed_sound": "subaru",
+  "installed_exhaust": "sub",
+  "wheel_centers_m": [
+    [0.739, -0.321, 1.260],
+    [-0.739, -0.321, 1.260],
+    [0.739, -0.321, -1.260],
+    [-0.739, -0.321, -1.260]
+  ],
+  "body_offset_m": 0.06,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "chassis": {
+    "mass_kg": 1230,
+    "front_weight_share": 0.56,
+    "unsprung_kg": [
+      36,
+      34
+    ],
+    "center_height_m": 0.43,
+    "inertia_kg_m2": [
+      1650,
+      1950,
+      560
+    ],
+    "wheel_radius_m": [
+      0.322,
+      0.322
+    ],
+    "aero_n_at_150_kmh": [
+      240,
+      340
+    ],
+    "drag_area_m2": 0.72,
+    "wheel_inertia_kg_m2": [
+      1.22,
+      1.22
+    ],
+    "steering_compliance_scale": 0.80
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 114.0,
+      "droop_mm": 56.0,
+      "spring_n_per_mm": 47.0,
+      "compression_n_s_per_m": 4550.0,
+      "rebound_n_s_per_m": 6650.0,
+      "bar_diameter_mm": 15.8,
+      "camber_offset_deg": 0.55,
+      "toe_in_offset_deg": 0.15,
+      "damper": {
+        "compression_knee_mps": 0.25,
+        "rebound_knee_mps": 0.65,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 22000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 4.0,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 4.0
+      }
+    },
+    {
+      "bump_mm": 116.0,
+      "droop_mm": 56.0,
+      "spring_n_per_mm": 44.0,
+      "compression_n_s_per_m": 4300.0,
+      "rebound_n_s_per_m": 6950.0,
+      "bar_diameter_mm": 15.2,
+      "camber_offset_deg": 1.1,
+      "toe_in_offset_deg": 0.0,
+      "damper": {
+        "compression_knee_mps": 0.42,
+        "rebound_knee_mps": 0.85,
+        "hydraulic_window_mm": 28.0,
+        "hydraulic_n_s_per_m": 29000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 16.0,
+        "bump_rubber_n_per_mm2": 3.0,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 3.4
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1100,
+    "redline_rpm": 7500,
+    "inertia_kg_m2": 0.23,
+    "turbo": true,
+    "torque_nm": [
+      [0, 0],
+      [1100, 140],
+      [1800, 245],
+      [2600, 380],
+      [3500, 490],
+      [4000, 485],
+      [4600, 452],
+      [5300, 400],
+      [6200, 338],
+      [7500, 255]
+    ]
+  },
+  "transmission": {
+    "layout": "awd",
+    "gears": [
+      3.077,
+      2.188,
+      1.737,
+      1.450,
+      1.227,
+      1.043
+    ],
+    "gear_count": 6,
+    "reverse_ratio": -3.20,
+    "primary_ratio": 1.0,
+    "final_drive": 5.65,
+    "clutch_capacity_nm": 760,
+    "differential": [
+      [20, 0.22, 0.06],
+      [38, 0.28, 0.10]
+    ]
+  },
+  "tarmac_transmission": {
+    "gears": [
+      2.923,
+      2.125,
+      1.737,
+      1.450,
+      1.227,
+      1.043
+    ],
+    "final_drive": 6.55
+  },
+  "tarmac_front_differential": [
+    18.0,
+    0.26,
+    0.03
+  ],
+  "tarmac_rear_differential": [
+    42.0,
+    0.32,
+    0.08
+  ],
+  "brake_torque_nm": 3200,
+  "front_brake_share": 0.62,
+  "underbody_clearance_m": 0.21,
+  "exhaust_m": [-0.327, -0.440, -2.115]
+}

@@ -97,17 +97,17 @@ pub(super) fn apply_step_impacts(
 
 pub(super) fn chase_camera(car: &Car, terrain: &Terrain) -> Vec3 {
     let forward = car.forward();
-    let offset = vec3(-forward.x * 6.9, 2.85, -forward.y * 6.9);
+    let offset = vec3(-forward.x * 6.9, 2.10, -forward.y * 6.9);
     let mut eye = car.position + offset;
     if let Some(ground) = terrain.ground(eye.xz(), car.position.y) {
-        eye.y = eye.y.max(ground.height + 1.1);
+        eye.y = eye.y.max(ground.height + 0.80);
     }
     eye
 }
 
 pub(super) fn camera_target(car: &Car) -> Vec3 {
     let forward = car.forward();
-    car.position + vec3(forward.x * 4.1, 0.95, forward.y * 4.1)
+    car.position + vec3(forward.x * 4.1, 0.35, forward.y * 4.1)
 }
 
 pub(super) struct DriveSession {
@@ -156,15 +156,10 @@ pub(super) struct DriveSession {
     pub(super) harnesses: review::ReviewHarnesses,
     #[cfg(not(feature = "demo"))]
     pub(super) map_review: Option<map_sdk::MapReview>,
-    #[cfg(feature = "acoustics")]
     pub(super) acoustic_enabled: bool,
-    #[cfg(feature = "acoustics")]
     pub(super) trackside: bool,
-    #[cfg(feature = "acoustics")]
     pub(super) audio_cut: u32,
-    #[cfg(feature = "acoustics")]
     pub(super) previous_view: Option<(usize, bool, bool, bool, bool)>,
-    #[cfg(feature = "acoustics")]
     pub(super) trackside_eye: Vec3,
     pub(super) initial_car: Option<PersistentCarState>,
     pub(super) stage_label: String,
@@ -267,6 +262,7 @@ pub(super) fn reset_replay_effects(
     scene.reset_exhaust();
     scene.panels_mut().reset();
     scene.sync_panel_collider();
+    scene.reset_cloth();
     firework_sinks.clear();
     *exhaust_elapsed = 0.0;
     if let Some(audio) = audio {
@@ -309,7 +305,6 @@ pub(super) fn play_fireworks(
     }
 }
 
-#[cfg(feature = "acoustics")]
 pub(super) fn acoustic_camera(
     car: &Car,
     scene: &Scene,

@@ -54,7 +54,9 @@ pub(super) const MESH_SIZE: usize = 0x120;
 pub(super) const TRIANGLE_SIZE: usize = 0x4c;
 pub(super) const VERTEX_SIZE: usize = 0x30;
 pub(super) const EXHAUST_MATERIAL: &str = "echappement_origine";
+pub(super) const IMPREZA_ENGINE_BAY_MATERIAL: &str = "impreza_engine_bay";
 const EXHAUST: usize = usize::MAX;
+const IMPREZA_ENGINE_BAY: usize = usize::MAX - 1;
 
 #[derive(Debug)]
 pub(super) struct Export {
@@ -289,6 +291,155 @@ fn trim_undertray(vertices: &mut Vec<Vertex>, faces: &mut Vec<[usize; 3]>) -> Re
     Ok(())
 }
 
+fn trim_impreza_undertray(
+    vertices: &mut Vec<Vertex>,
+    faces: &mut Vec<[usize; 3]>,
+    materials: &mut Vec<usize>,
+) -> Result<()> {
+    let floor = [
+        [120, 119, 118],
+        [119, 121, 118],
+        [122, 119, 120],
+        [120, 123, 122],
+        [126, 125, 124],
+        [127, 125, 126],
+    ];
+    if vertices.len() != 146 || faces.len() != 137 || faces.get(109..115) != Some(&floor) {
+        return Err("Fond plat de l'Impreza différent du modèle attendu".into());
+    }
+    let floor_material = materials[109];
+    if materials[109..115].iter().any(|&id| id != floor_material) {
+        return Err("Matériaux du fond plat Impreza incohérents".into());
+    }
+
+    // Reference anchors from v118, v120, v123, v124 in C3D Z-up space:
+    // (x, z, v) where raw UV v runs along X on the dark chassis silhouette of asidbodf.
+    let anchors: [(f64, f64, f64); 4] = [
+        (-1.9762, -0.3629, 0.3327),
+        (-0.8553, -0.5552, 0.4577),
+        (0.8613, -0.5584, 0.6492),
+        (2.1475, -0.5582, 0.7927),
+    ];
+    let cross_sections: [(f64, f64); 14] = [
+        (-1.9762, 0.68),
+        (-1.74, 0.80),
+        (-1.64, 0.55), // Rear wheel recess (tire inner edge ~0.59).
+        (-1.26, 0.55),
+        (-0.865, 0.55),
+        (-0.8553, 0.874),
+        (0.0, 0.859),
+        (0.8613, 0.844),
+        (0.865, 0.52), // Front wheel and steering clearance.
+        (1.26, 0.52),
+        (1.64, 0.52),
+        (1.72, 0.80),
+        (2.00, 0.76),
+        (2.1475, 0.60),
+    ];
+
+    // Remove the 6 flat floor faces without shifting vertex indices used by 0..109 and 115..137.
+    faces.drain(109..115);
+    materials.drain(109..115);
+
+    // Map u strictly inside the dark opaque chassis band of asidbodf (avoiding the white alpha border).
+    let u_min = 0.045;
+    let u_max = 0.165;
+    let max_half_width = 0.874;
+    for (section, (x, half_width)) in cross_sections.into_iter().enumerate() {
+        let (a, b) = if x <= anchors[1].0 {
+            (anchors[0], anchors[1])
+        } else if x <= anchors[2].0 {
+            (anchors[1], anchors[2])
+        } else {
+            (anchors[2], anchors[3])
+        };
+        let run = b.0 - a.0;
+        let slope = (b.1 - a.1) / run;
+        let fraction = (x - a.0) / run;
+        let z = a.1 + slope * (x - a.0);
+        let v = a.2 + fraction * (b.2 - a.2);
+        let length = slope.hypot(1.0);
+        let index = vertices.len();
+        for y in [-half_width, half_width] {
+            let u = u_min + (u_max - u_min) * ((y / max_half_width + 1.0) * 0.5);
+            vertices.push(Vertex {
+                position: [x, y, z],
+                normal: [slope / length, 0.0, -1.0 / length],
+                uv: [u, v],
+            });
+        }
+        if section > 0 {
+            faces.extend([[index - 2, index - 1, index], [index - 1, index + 1, index]]);
+            materials.extend([floor_material, floor_material]);
+        }
+    }
+    Ok(())
+}
+
+fn remove_impreza_rear_inner_glass(
+    vertices: &[Vertex],
+    faces: &mut Vec<[usize; 3]>,
+    materials: &mut Vec<usize>,
+    textures: &[String],
+) -> Result<()> {
+    let mut removed = 0usize;
+    let mut write = 0usize;
+    for read in 0..faces.len() {
+        let face = faces[read];
+        let is_inner_glass = textures
+            .get(materials[read])
+            .is_some_and(|name| name == "asiglidf");
+        let max_x = face
+            .iter()
+            .map(|&i| vertices[i].position[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_z = face
+            .iter()
+            .map(|&i| vertices[i].position[2])
+            .fold(f64::INFINITY, f64::min);
+        if is_inner_glass && max_x < -0.90 && min_z > 0.25 {
+            removed += 1;
+            continue;
+        }
+        faces[write] = face;
+        materials[write] = materials[read];
+        write += 1;
+    }
+    if removed != 5 {
+        return Err("Vitre arrière interne de l'Impreza différente du modèle attendu".into());
+    }
+    faces.truncate(write);
+    materials.truncate(write);
+    Ok(())
+}
+
+fn remap_impreza_engine_bay(
+    vertices: &mut Vec<Vertex>,
+    faces: &mut [[usize; 3]],
+    materials: &mut [usize],
+) -> Result<()> {
+    if faces.get(4..6) != Some(&[[30, 29, 28], [29, 30, 31]]) {
+        return Err("Baie moteur de l'Impreza différente du modèle attendu".into());
+    }
+    // parse_car_model writes (1.0 - v.uv[1]) as raw_v, so uv.y=1.0 maps to top (front/radiator)
+    // and uv.y=0.0 maps to bottom (rear/firewall) of engine_bay.png.
+    let base = vertices.len();
+    let mut v30 = vertices[30];
+    let mut v29 = vertices[29];
+    let mut v28 = vertices[28];
+    let mut v31 = vertices[31];
+    v30.uv = [0.0, 0.0]; // rear, left (-Y in C3D)
+    v28.uv = [1.0, 0.0]; // rear, right (+Y in C3D)
+    v31.uv = [0.0, 1.0]; // front, left (-Y in C3D)
+    v29.uv = [1.0, 1.0]; // front, right (+Y in C3D)
+    vertices.extend([v30, v29, v28, v31]);
+    faces[4] = [base, base + 1, base + 2];
+    faces[5] = [base + 1, base, base + 3];
+    materials[4] = IMPREZA_ENGINE_BAY;
+    materials[5] = IMPREZA_ENGINE_BAY;
+    Ok(())
+}
+
 pub(super) fn records(data: &[u8], start: usize, count: usize, size: usize) -> Result<&[u8]> {
     data.get(start..)
         .and_then(|tail| tail.get(..count.checked_mul(size)?))
@@ -486,9 +637,11 @@ fn prepare_car_parts(
         Some("206a1") => Some(("ap2dbodf", 72, &[[110, 109, 108], [108, 111, 110]])),
         Some("mina1") => Some(("amcdbodf", 176, &[[208, 207, 206]])),
         Some("stra1") => Some(("alsdbodf", 145, &[[186, 185, 184], [189, 188, 187]])),
+        Some("suba1") => Some(("asidbodf", 81, &[[111, 110, 109]])),
         _ => None,
     };
     let is_road_206 = road && exhaust_model == Some("206a1");
+    let is_suba1 = exhaust_model == Some("suba1");
 
     let mut used_textures = BTreeSet::new();
     let mut exhaust_texture = None;
@@ -553,6 +706,20 @@ fn prepare_car_parts(
         if is_road_206 && index == 5 {
             adjust_headlamp_uvs(&mut mesh_vertices, &faces)?;
         }
+        if is_suba1 && index == 7 {
+            remove_impreza_rear_inner_glass(
+                &mesh_vertices,
+                &mut faces,
+                &mut materials,
+                &model.textures,
+            )?;
+        }
+        if is_suba1 && index == 8 {
+            trim_impreza_undertray(&mut mesh_vertices, &mut faces, &mut materials)?;
+        }
+        if is_suba1 && index == 14 {
+            remap_impreza_engine_bay(&mut mesh_vertices, &mut faces, &mut materials)?;
+        }
         if hidden_nodes.contains(&index) {
             // The body atlas already includes the unlit headlights, taillights
             // and repeaters. The separate light overlays are for lit states.
@@ -575,7 +742,7 @@ fn prepare_car_parts(
             exhaust_texture = Some(texture);
         }
         for &material in &materials {
-            if material != EXHAUST {
+            if material != EXHAUST && material != IMPREZA_ENGINE_BAY {
                 let texture = model
                     .textures
                     .get(material)
@@ -620,6 +787,10 @@ pub(super) fn parse_car_model(
                     exhaust_texture
                         .map(|t| format!("{t}.dds"))
                         .unwrap_or_default(),
+                ),
+                IMPREZA_ENGINE_BAY => (
+                    IMPREZA_ENGINE_BAY_MATERIAL.to_owned(),
+                    "engine_bay.png".to_owned(),
                 ),
                 idx => {
                     let tex = textures
@@ -737,6 +908,7 @@ pub(super) fn export_model(
             if active_material != Some(material) {
                 let name = match material {
                     EXHAUST => EXHAUST_MATERIAL,
+                    IMPREZA_ENGINE_BAY => IMPREZA_ENGINE_BAY_MATERIAL,
                     index => textures
                         .get(index)
                         .ok_or("Indice de matériau C3D hors limites")?

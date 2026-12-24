@@ -33,6 +33,7 @@ struct VertexOut {
     @location(4) world_pos: vec3<f32>,
     @location(5) world_normal: vec3<f32>,
     @location(6) distance_to_camera: f32,
+    @location(7) spark_core: f32,
 };
 
 // #include "common_effects_preamble.wgsl"
@@ -59,34 +60,149 @@ fn sample_shadow_fast(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
     return 1.0;
 }
 
-// Dynamic car lights (headlights cone + rear taillights / brake lights glow).
+// Dynamic car lights (independent L/R headlights + rear taillights/brake + reverse glow).
+fn eval_effects_headlight(
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    lamp_pos: vec3<f32>,
+    lamp_dir: vec3<f32>,
+    intensity: f32,
+    range: f32,
+    high_beam: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - lamp_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(range, 1.0);
+    if (dist_sq <= 0.01 || dist_sq >= max_r * max_r) {
+        return vec3<f32>(0.0);
+    }
+    let dist = sqrt(dist_sq);
+    let L = to_p / dist;
+    let cone_min = mix(0.76, 0.68, high_beam);
+    let cone = smoothstep(cone_min, 0.94, dot(L, lamp_dir));
+    if (cone <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let atten = clamp(1.0 - dist / max_r, 0.0, 1.0);
+    let falloff = (atten * atten) / (1.0 + 0.035 * dist_sq);
+    let ndl = max(dot(normal, -L), 0.35);
+    let tint = mix(vec3<f32>(1.0, 0.90, 0.72), vec3<f32>(1.0, 0.95, 0.85), high_beam * 0.6);
+    return tint * (intensity * cone * falloff * ndl * 0.55);
+}
+
+fn eval_effects_rear_lamp(
+    world_pos: vec3<f32>,
+    lamp_pos: vec3<f32>,
+    rear_dir: vec3<f32>,
+    color: vec3<f32>,
+    intensity: f32,
+    range: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - lamp_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(range, 1.0);
+    if (dist_sq <= 0.0025 || dist_sq >= max_r * max_r) {
+        return vec3<f32>(0.0);
+    }
+    let dist = sqrt(dist_sq);
+    let dir = to_p / dist;
+    let rear_cone = smoothstep(-0.08, 0.48, dot(dir, rear_dir));
+    let atten = clamp(1.0 - dist / max_r, 0.0, 1.0);
+    let falloff = (atten * atten) / (1.0 + 0.9 * dist_sq);
+    return color * (intensity * 0.45 * rear_cone * falloff);
+}
+
+fn eval_effects_point_light(
+    world_pos: vec3<f32>,
+    light_pos: vec3<f32>,
+    radius: f32,
+    color: vec3<f32>,
+    intensity: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - light_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(radius, 1.0);
+    if (dist_sq >= max_r * max_r) {
+        return vec3<f32>(0.0);
+    }
+    let r_norm = clamp(sqrt(dist_sq) / max_r, 0.0, 1.0);
+    let win = 1.0 - r_norm * r_norm;
+    let atten = (win * win) / (0.45 + 1.15 * dist_sq);
+    return color * (intensity * 0.55 * atten);
+}
+
 fn eval_dynamic_car_lights(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>) -> vec3<f32> {
     let _v = view_dir;
+    let range = u_pass.car_headlight_l_dir.w;
+    let high_beam = u_pass.car_headlight_r_dir.w;
     var contrib = vec3<f32>(0.0);
-    let head_i = u_pass.car_headlight_pos.w;
-    if (head_i > 0.001) {
-        let to_p = world_pos - u_pass.car_headlight_pos.xyz;
-        let dist = length(to_p);
-        let range = max(u_pass.car_headlight_dir.w, 1.0);
-        if (dist > 0.1 && dist < range) {
-            let L = to_p / dist;
-            let cone = smoothstep(0.76, 0.94, dot(L, u_pass.car_headlight_dir.xyz));
-            let atten = clamp(1.0 - dist / range, 0.0, 1.0);
-            let falloff = (atten * atten) / (1.0 + 0.04 * dist * dist);
-            let ndl = max(dot(normal, -L), 0.35);
-            contrib += vec3<f32>(1.0, 0.92, 0.78) * (head_i * cone * falloff * ndl);
-        }
-    }
-    let tail_i = u_pass.car_taillight_pos.w;
-    if (tail_i > 0.001) {
-        let to_p = world_pos - u_pass.car_taillight_pos.xyz;
-        let dist = length(to_p);
-        if (dist < 14.0) {
-            let atten = clamp(1.0 - dist / 14.0, 0.0, 1.0);
-            let falloff = (atten * atten) / (1.0 + 0.25 * dist * dist);
-            contrib += vec3<f32>(1.0, 0.08, 0.04) * (tail_i * falloff);
-        }
-    }
+    contrib += eval_effects_headlight(
+        world_pos,
+        normal,
+        u_pass.car_headlight_l_pos.xyz,
+        u_pass.car_headlight_l_dir.xyz,
+        u_pass.car_headlight_l_pos.w,
+        range,
+        high_beam,
+    );
+    contrib += eval_effects_headlight(
+        world_pos,
+        normal,
+        u_pass.car_headlight_r_pos.xyz,
+        u_pass.car_headlight_r_dir.xyz,
+        u_pass.car_headlight_r_pos.w,
+        range,
+        high_beam,
+    );
+    let rear_dir = normalize(-(u_pass.car_headlight_l_dir.xyz + u_pass.car_headlight_r_dir.xyz));
+    let tail_color = vec3<f32>(1.0, 0.08, 0.04);
+    contrib += eval_effects_rear_lamp(
+        world_pos,
+        u_pass.car_taillight_l_pos.xyz,
+        rear_dir,
+        tail_color,
+        u_pass.car_taillight_l_pos.w,
+        6.5,
+    );
+    contrib += eval_effects_rear_lamp(
+        world_pos,
+        u_pass.car_taillight_r_pos.xyz,
+        rear_dir,
+        tail_color,
+        u_pass.car_taillight_r_pos.w,
+        6.5,
+    );
+    contrib += eval_effects_rear_lamp(
+        world_pos,
+        u_pass.car_reverse_pos.xyz,
+        rear_dir,
+        vec3<f32>(0.95, 0.97, 1.0),
+        u_pass.car_reverse_pos.w,
+        8.0,
+    );
+    contrib += eval_effects_point_light(
+        world_pos,
+        u_pass.car_flame_light_pos.xyz,
+        u_pass.car_flame_light_pos.w,
+        u_pass.car_flame_light_color.rgb,
+        u_pass.car_flame_light_color.w,
+    );
+    contrib += eval_effects_point_light(
+        world_pos,
+        u_pass.car_spark_light_pos.xyz,
+        u_pass.car_spark_light_pos.w,
+        u_pass.car_spark_light_color.rgb,
+        u_pass.car_spark_light_color.w,
+    );
     return contrib;
 }
 
@@ -99,6 +215,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.tint = in.color;
     out.glow = in.aux.x;
     out.ground_tint = in.aux.y;
+    out.spark_core = in.aux.z;
     out.world_pos = in.position;
     out.world_normal = in.normal;
     out.distance_to_camera = clip.w;
@@ -116,7 +233,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let tint_lin = srgb_to_linear(in.tint.rgb);
     let alpha = in.tint.a * stamp.a;
     if (in.glow > 0.5) {
-        let light = stamp.rgb * tint_lin * alpha;
+        var sample_rgb = stamp.rgb;
+        var sample_a = alpha;
+        if (in.spark_core > 0.5) {
+            sample_rgb = stamp.rgb * stamp.rgb * stamp.rgb;
+            sample_a = in.tint.a * stamp.a * stamp.a;
+        }
+        let light = sample_rgb * tint_lin * (sample_a * in.glow);
         if (max(light.r, max(light.g, light.b)) < 0.004) {
             discard;
         }
@@ -135,23 +258,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         N = normalize(vec3<f32>(0.0, 0.85, 0.0) + L * 0.25);
     }
 
-    var lit = albedo;
-    if (u_pass.sky_ambient.w > 0.5) {
-        let ndotl = max(dot(N, L), 0.0);
-        let intensity = 0.69 + 0.31 * ndotl;
-        lit = albedo * pow(intensity, 2.2);
-    } else {
-        let shadow = select(
-            1.0,
-            sample_shadow_fast(in.world_pos, N),
-            in.distance_to_camera < 185.0,
-        );
-        let ndotl_wrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
-        let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
-        let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
-        let car_lights = eval_dynamic_car_lights(in.world_pos, N, V);
-        lit = albedo * (ambient + u_pass.sun_color.rgb * (u_pass.sun_dir.w * ndotl_wrap * shadow) + car_lights);
-    }
+    let shadow = select(
+        1.0,
+        sample_shadow_fast(in.world_pos, N),
+        in.distance_to_camera < 185.0,
+    );
+    let ndotl_wrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
+    let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
+    let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
+    let car_lights = eval_dynamic_car_lights(in.world_pos, N, V);
+    let lit = albedo * (ambient + u_pass.sun_color.rgb * (u_pass.sun_dir.w * ndotl_wrap * shadow) + car_lights);
 
     let color = apply_aerial_perspective(
         lit,

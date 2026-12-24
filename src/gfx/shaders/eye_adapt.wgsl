@@ -3,6 +3,8 @@ struct EyeAdaptUniforms {
     params0: vec4<f32>,
     // x = reset_flag (0 or 1), y = key_luma, z = speed_up, w = speed_down
     params1: vec4<f32>,
+    // x = night_factor (0..1), y/z/w = reserved
+    params2: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -68,13 +70,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     let avg_luma = exp(log_sum / max(w_sum, 1e-4));
 
-    // Preserve authentic 24h night darkness: smoothly disable upward lift in deep night.
+    // Preserve authentic 24h night darkness: smoothly disable upward lift in deep night
+    // and lower target key so headlights hitting road/banks don't pump the night sky.
+    let night_factor = clamp(u.params2.x, 0.0, 1.0);
+    let eff_key = mix(key_luma, 0.11, night_factor);
     let night_fade = smoothstep(0.015, 0.065, avg_luma);
-    let ratio = key_luma / max(avg_luma, 0.008);
+    let ratio = eff_key / max(avg_luma, 0.008);
     let raw_target = pow(ratio, adapt_strength * 0.55 * night_fade);
     let min_mult = exp2(-ev_range);
     let max_mult = exp2(ev_range);
-    let target_ev = clamp(raw_target, min_mult, max_mult);
+    let eff_max_mult = mix(max_mult, min(max_mult, 1.12), night_factor);
+    let target_ev = clamp(raw_target, min_mult, eff_max_mult);
 
     let prev_raw = textureLoad(t_prev, vec2<i32>(0, 0), 0).r;
     let prev_valid = (prev_raw >= 0.05 && prev_raw <= 20.0);

@@ -8,7 +8,7 @@ struct DrawUniforms {
     normal_mat_0: vec4<f32>,
     normal_mat_1: vec4<f32>,
     normal_mat_2: vec4<f32>,
-    // x = reserved, y = terrain_wetness, z = spec_strength, w = draw_flags
+    // x = emissive_boost, y = terrain_wetness, z = spec_strength, w = draw_flags
     params: vec4<f32>,
     // x = alpha_flags (ALPHA_FLAG_*), y/z/w = reserved
     flags: vec4<u32>,

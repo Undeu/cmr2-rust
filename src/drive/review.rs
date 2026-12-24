@@ -44,9 +44,27 @@ pub(super) struct ReviewHarnesses {
     #[cfg(not(feature = "demo"))]
     smoke_start_car: Option<physics::Car>,
     #[cfg(not(feature = "demo"))]
+    marks_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    marks_step: u32,
+    #[cfg(not(feature = "demo"))]
+    marks_start_car: Option<physics::Car>,
+    #[cfg(not(feature = "demo"))]
     lens_dir: Option<PathBuf>,
     #[cfg(not(feature = "demo"))]
     lens_step: u32,
+    #[cfg(not(feature = "demo"))]
+    cloth_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    cloth_step: u32,
+    #[cfg(not(feature = "demo"))]
+    lights_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    lights_step: u32,
+    #[cfg(not(feature = "demo"))]
+    retro_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    retro_step: u32,
     perf_bench_frames: Option<u32>,
     perf_bench_idx: u32,
     perf_frame_ms: Vec<f64>,
@@ -90,8 +108,44 @@ impl ReviewHarnesses {
             dir
         };
         #[cfg(not(feature = "demo"))]
+        let marks_dir = {
+            let dir = std::env::var_os("CMR2_MARKS_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
+        #[cfg(not(feature = "demo"))]
         let lens_dir = {
             let dir = std::env::var_os("CMR2_LENS_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
+        #[cfg(not(feature = "demo"))]
+        let cloth_dir = {
+            let dir = std::env::var_os("CMR2_CLOTH_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
+        #[cfg(not(feature = "demo"))]
+        let lights_dir = {
+            let dir = std::env::var_os("CMR2_LIGHTS_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
+        #[cfg(not(feature = "demo"))]
+        let retro_dir = {
+            let dir = std::env::var_os("CMR2_RETRO_REVIEW").map(PathBuf::from);
             if let Some(d) = &dir {
                 let _ = std::fs::create_dir_all(d);
                 request_new_screen_size(1280.0, 720.0);
@@ -131,9 +185,27 @@ impl ReviewHarnesses {
             #[cfg(not(feature = "demo"))]
             smoke_start_car: None,
             #[cfg(not(feature = "demo"))]
+            marks_dir,
+            #[cfg(not(feature = "demo"))]
+            marks_step: 0,
+            #[cfg(not(feature = "demo"))]
+            marks_start_car: None,
+            #[cfg(not(feature = "demo"))]
             lens_dir,
             #[cfg(not(feature = "demo"))]
             lens_step: 0,
+            #[cfg(not(feature = "demo"))]
+            cloth_dir,
+            #[cfg(not(feature = "demo"))]
+            cloth_step: 0,
+            #[cfg(not(feature = "demo"))]
+            lights_dir,
+            #[cfg(not(feature = "demo"))]
+            lights_step: 0,
+            #[cfg(not(feature = "demo"))]
+            retro_dir,
+            #[cfg(not(feature = "demo"))]
+            retro_step: 0,
             perf_bench_frames,
             perf_bench_idx: 0,
             perf_frame_ms: Vec::new(),
@@ -148,7 +220,13 @@ impl ReviewHarnesses {
         let base = self.cockpit_dir.is_some() || self.perf_bench_frames.is_some();
         #[cfg(not(feature = "demo"))]
         {
-            base || self.sky_dir.is_some() || self.smoke_dir.is_some() || self.lens_dir.is_some()
+            base || self.sky_dir.is_some()
+                || self.smoke_dir.is_some()
+                || self.marks_dir.is_some()
+                || self.lens_dir.is_some()
+                || self.cloth_dir.is_some()
+                || self.lights_dir.is_some()
+                || self.retro_dir.is_some()
         }
         #[cfg(feature = "demo")]
         {
@@ -158,6 +236,17 @@ impl ReviewHarnesses {
 
     pub(super) fn perf_bench_active(&self) -> bool {
         self.perf_bench_frames.is_some()
+    }
+
+    pub(super) fn cloth_review_active(&self) -> bool {
+        #[cfg(not(feature = "demo"))]
+        {
+            self.cloth_dir.is_some()
+        }
+        #[cfg(feature = "demo")]
+        {
+            false
+        }
     }
 
     pub(super) fn apply_cockpit_pose(&self, race_camera: &mut usize, render_car: &mut physics::Car) {
@@ -206,6 +295,38 @@ impl ReviewHarnesses {
     ) -> ReviewFrameOverrides {
         #[allow(unused_mut)]
         let mut overrides = ReviewFrameOverrides::default();
+        #[cfg(not(feature = "demo"))]
+        if self.cloth_dir.is_some() {
+            let f9_pos = vec3(-354.1291, 9.509617, 1017.35944);
+            let f9_heading = 4.1926928_f32;
+
+            render_car.position = f9_pos;
+            render_car.heading = f9_heading;
+            render_car.velocity = Vec3::ZERO;
+            if let Some(g) = terrain.ground(f9_pos.xz(), f9_pos.y + 1.5) {
+                render_car.position.y = g.height;
+            }
+            *car = render_car.clone();
+            previous_car.position = render_car.position;
+            previous_car.heading = f9_heading;
+
+            scene.set_time_of_day(atmosphere::TimeOfDay::Midday);
+            particles.set_weather(effects::Weather::Clear);
+            *cam.cockpit_view = false;
+            *cam.mirrors_enabled = false;
+            *cam.up = Vec3::Y;
+            *cam.z_near = 0.12;
+            *cam.camera_eye = vec3(-349.89685, 11.882737, 1020.61285);
+            *cam.target = vec3(-356.3925, 10.22303, 1016.0644);
+            *cam.fovy = camera::CHASE_FOVY;
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+
+            if self.cloth_step == 0 {
+                scene.reset_cloth();
+            } else {
+                scene.step_cloth(1.0 / 60.0, render_car.position);
+            }
+        }
         #[cfg(not(feature = "demo"))]
         if self.sky_dir.is_some() {
             let shot = self.sky_step / 2;
@@ -554,6 +675,234 @@ impl ReviewHarnesses {
             }
             *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
         }
+        #[cfg(not(feature = "demo"))]
+        if self.marks_dir.is_some() {
+            let shot = self.marks_step / 2;
+            if self.marks_step == 0 || self.marks_step == 6 {
+                if self.marks_start_car.is_none() {
+                    self.marks_start_car = Some(*car);
+                }
+                if let Some(start) = self.marks_start_car {
+                    *car = start;
+                }
+                particles.reset();
+                scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
+                if self.marks_step == 6 {
+                    particles.set_weather(effects::Weather::Rain(0.75));
+                } else {
+                    particles.set_weather(effects::Weather::Clear);
+                }
+                // Accelerate straight, do a brief handbrake flick + hard brake on-road so tracks are long and clear.
+                let total_ticks = 300_u32;
+                for tick in 0..total_ticks {
+                    let drive_ctrl = if tick < 180 {
+                        physics::Controls {
+                            accelerate: 1.0,
+                            ..Default::default()
+                        }
+                    } else if tick < 230 {
+                        physics::Controls {
+                            accelerate: 0.4,
+                            steer: 0.28,
+                            handbrake: true,
+                            ..Default::default()
+                        }
+                    } else if tick < 285 {
+                        physics::Controls {
+                            brake: 1.0,
+                            ..Default::default()
+                        }
+                    } else {
+                        physics::Controls {
+                            accelerate: 0.8,
+                            ..Default::default()
+                        }
+                    };
+                    let prev_pose = car.pose();
+                    let fwd = car.forward();
+                    let bb = obstacles::BillboardBasis::new(vec3(fwd.x, 0.0, fwd.y));
+                    car.step(drive_ctrl, terrain, obstacles.at(bb), &scene.collider, scene.axles);
+                    particles.tick(
+                        car,
+                        terrain,
+                        car.position - vec3(fwd.x, 0.0, fwd.y) * 6.0,
+                        true,
+                        Some(effects::ParticleScene {
+                            previous_car: prev_pose,
+                            collider: &scene.collider,
+                            scenery: obstacles.at(bb),
+                            props,
+                        }),
+                    );
+                }
+                *previous_car = *car;
+                *render_car = *car;
+            }
+            let pose = render_car.pose();
+            *cam.cockpit_view = false;
+            *cam.mirrors_enabled = false;
+            let (offset, look_offset, fov_deg) = match shot {
+                0 => (vec3(2.8, 3.2, -9.5), vec3(0.0, 0.15, -3.2), 54.0_f32),
+                1 => (vec3(1.1, 1.45, -5.2), vec3(-0.2, 0.05, -2.5), 48.0_f32),
+                2 => (vec3(-2.6, 5.8, -11.0), vec3(0.0, 0.0, -5.0), 56.0_f32),
+                _ => (vec3(1.2, 1.55, -5.6), vec3(-0.2, 0.05, -2.6), 48.0_f32),
+            };
+            *cam.camera_eye = pose.position + pose.rotation * offset;
+            if let Some(g) = terrain.ground(cam.camera_eye.xz(), cam.camera_eye.y + 4.0) {
+                cam.camera_eye.y = cam.camera_eye.y.max(g.height + 0.9);
+            }
+            *cam.target = pose.position + pose.rotation * look_offset;
+            *cam.up = Vec3::Y;
+            *cam.fovy = fov_deg.to_radians();
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+        }
+        #[cfg(not(feature = "demo"))]
+        if self.lights_dir.is_some() {
+            let shot = self.lights_step / 2;
+            render_car.cockpit.brake = 0.0;
+            render_car.powertrain.set_service_brake_pedal(0.0);
+            if shot == 5 && self.lights_step % 2 == 0 {
+                scene.apply_left_headlight_damage_for_review();
+            } else if shot != 5 {
+                scene.reset_shell_for_review();
+            }
+            match shot {
+                0 => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                    particles.set_weather(effects::Weather::Clear);
+                }
+                1 => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                    particles.set_weather(effects::Weather::Clear);
+                    render_car.cockpit.brake = 1.0;
+                    render_car.powertrain.set_service_brake_pedal(1.0);
+                }
+                2 => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                    particles.set_weather(effects::Weather::Clear);
+                }
+                3 => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                    particles.set_weather(effects::Weather::Clear);
+                }
+                4 => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Twilight);
+                    particles.set_weather(effects::Weather::Rain(0.7));
+                }
+                6 => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                    particles.set_weather(effects::Weather::Rain(0.85));
+                }
+                _ => {
+                    scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                    particles.set_weather(effects::Weather::Clear);
+                }
+            }
+            let pose = render_car.pose();
+            if shot == 3 {
+                *cam.cockpit_view = true;
+                *cam.mirrors_enabled = true;
+                let eye_local = scene.cockpit_eye();
+                *cam.camera_eye = pose.position + pose.rotation * eye_local;
+                *cam.target = *cam.camera_eye + pose.rotation * vec3(0.0, -0.06, 16.0);
+                *cam.up = pose.rotation * Vec3::Y;
+                *cam.fovy = 58.0_f32.to_radians();
+            } else {
+                *cam.cockpit_view = false;
+                *cam.mirrors_enabled = false;
+                let (offset, look_offset) = match shot {
+                    0 => (vec3(-2.6, 2.1, -6.2), vec3(0.0, 0.35, 10.0)),
+                    1 => (vec3(1.8, 1.45, -5.2), vec3(0.0, 0.55, 0.0)),
+                    2 => (vec3(2.8, 0.95, 4.6), vec3(0.0, 0.45, 0.8)),
+                    4 => (vec3(-2.8, 1.85, -5.8), vec3(0.0, 0.35, 8.0)),
+                    6 => (vec3(3.4, 1.15, 6.2), vec3(0.0, 0.40, 1.6)),
+                    _ => (vec3(2.6, 1.15, 5.2), vec3(0.0, 0.45, 1.2)),
+                };
+                *cam.camera_eye = pose.position + pose.rotation * offset;
+                if let Some(g) = terrain.ground(cam.camera_eye.xz(), cam.camera_eye.y + 4.0) {
+                    cam.camera_eye.y = cam.camera_eye.y.max(g.height + 0.55);
+                }
+                *cam.target = pose.position + pose.rotation * look_offset;
+                *cam.up = Vec3::Y;
+                *cam.fovy = 52.0_f32.to_radians();
+            }
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+        }
+        #[cfg(not(feature = "demo"))]
+        if self.retro_dir.is_some() {
+            // Finland 1 big chevron obj#20: center=(-169.63, 2.55, 503.31), front face normal=(+1, 0, 0).
+            let sign_pos = vec3(-169.63, 2.55, 503.31);
+            let sign_n = vec3(1.0, 0.0, 0.0);
+            let shot = self.retro_step / 2;
+
+            // Place the car along the sign's front normal facing the chevron directly (heading = -PI/2 -> fwd = (-1, 0, 0)).
+            let (dist_m, lateral_m, yaw_offset, tod, is_cockpit) = match shot {
+                0 => (45.0_f32, 0.0_f32, 0.0_f32, atmosphere::TimeOfDay::Night, true),
+                1 => (22.0, 0.0, 0.0, atmosphere::TimeOfDay::Night, true),
+                2 => (9.0, 0.0, 0.0, atmosphere::TimeOfDay::Night, true),
+                3 => (22.0, 0.0, 0.0, atmosphere::TimeOfDay::Night, false),
+                4 => (22.0, 0.0, 0.0, atmosphere::TimeOfDay::Twilight, true),
+                5 => (12.0, 0.0, 0.0, atmosphere::TimeOfDay::GoldenHour, true),
+                6 => (-16.0, 6.0, 0.35, atmosphere::TimeOfDay::Night, false),
+                _ => (14.0, 0.0, 0.0, atmosphere::TimeOfDay::Night, false),
+            };
+            let right_axis = Vec3::Y.cross(sign_n).normalize();
+            let mut car_pos = sign_pos + sign_n * dist_m + right_axis * lateral_m;
+            if let Some(g) = terrain.ground(car_pos.xz(), sign_pos.y + 8.0) {
+                car_pos.y = g.height;
+            } else {
+                car_pos.y = sign_pos.y - 1.2;
+            }
+            let fwd_to_sign = (sign_pos - car_pos).xz().normalize_or_zero();
+            let heading = fwd_to_sign.x.atan2(fwd_to_sign.y) + yaw_offset;
+            render_car.position = car_pos;
+            render_car.heading = heading;
+            render_car.velocity = Vec3::ZERO;
+            *car = render_car.clone();
+            previous_car.position = car_pos;
+            previous_car.heading = heading;
+
+            scene.set_time_of_day(tod);
+            particles.set_weather(effects::Weather::Clear);
+            *cam.z_near = 0.12;
+            if shot == 6 {
+                // Backface / grazing angle verification: camera behind the chevron looking back toward it.
+                *cam.cockpit_view = false;
+                *cam.mirrors_enabled = false;
+                *cam.camera_eye = sign_pos - sign_n * 7.5 + right_axis * 2.5 + Vec3::Y * 0.6;
+                *cam.target = sign_pos;
+                *cam.up = Vec3::Y;
+                *cam.fovy = 48.0_f32.to_radians();
+            } else if shot == 7 {
+                // Close-up honeycomb check: camera 4.5 m in front of the chevron while the car illuminates it from 14 m behind.
+                *cam.cockpit_view = false;
+                *cam.mirrors_enabled = false;
+                *cam.camera_eye = sign_pos + sign_n * 4.5 + right_axis * 0.35 - Vec3::Y * 0.05;
+                *cam.target = sign_pos;
+                *cam.up = Vec3::Y;
+                *cam.fovy = 40.0_f32.to_radians();
+            } else if is_cockpit {
+                *cam.cockpit_view = true;
+                *cam.mirrors_enabled = true;
+                let eye_local = scene.cockpit_eye();
+                *cam.camera_eye = car_pos + render_car.pose().rotation * eye_local;
+                *cam.target = sign_pos - Vec3::Y * 0.15;
+                *cam.up = render_car.pose().rotation * Vec3::Y;
+                *cam.fovy = 48.0_f32.to_radians();
+            } else {
+                *cam.cockpit_view = false;
+                *cam.mirrors_enabled = false;
+                let pose = render_car.pose();
+                *cam.camera_eye = pose.position + pose.rotation * vec3(0.0, 2.35, -6.5);
+                if let Some(g) = terrain.ground(cam.camera_eye.xz(), cam.camera_eye.y + 4.0) {
+                    cam.camera_eye.y = cam.camera_eye.y.max(g.height + 0.55);
+                }
+                *cam.target = sign_pos;
+                *cam.up = Vec3::Y;
+                *cam.fovy = 46.0_f32.to_radians();
+            }
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+        }
         overrides
     }
 
@@ -571,6 +920,23 @@ impl ReviewHarnesses {
             }
             self.cockpit_frame += 1;
             if self.cockpit_frame > 10 {
+                return true;
+            }
+        }
+        #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.cloth_dir {
+            let name = match self.cloth_step {
+                0 => Some("01_t0_rest.png"),
+                60 => Some("02_t10_calm_wind.png"),
+                145 => Some("03_t24_calm_wind.png"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                get_screen_data().export_png(&dir.join(name).to_string_lossy());
+                eprintln!("[CLOTH_REVIEW] captured {name} (step={})", self.cloth_step);
+            }
+            self.cloth_step += 1;
+            if self.cloth_step > 146 {
                 return true;
             }
         }
@@ -646,6 +1012,67 @@ impl ReviewHarnesses {
             if self.smoke_step >= 8 {
                 return true;
             }
+        }
+        #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.marks_dir {
+            if self.marks_step % 2 == 1 {
+                let shot = self.marks_step / 2;
+                let name = match shot {
+                    0 => "01_chase_tracks.png",
+                    1 => "02_closeup_tracks.png",
+                    2 => "03_top_angle_tracks.png",
+                    _ => "04_wet_closeup_tracks.png",
+                };
+                get_screen_data().export_png(&dir.join(name).to_string_lossy());
+            }
+            self.marks_step += 1;
+            if self.marks_step >= 8 {
+                return true;
+            }
+        }
+        #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.lights_dir {
+            if self.lights_step % 2 == 1 {
+                let shot = self.lights_step / 2;
+                let name = match shot {
+                    0 => "01_night_chase_road.png",
+                    1 => "02_night_brake_dust.png",
+                    2 => "03_night_front_optics.png",
+                    3 => "04_night_cockpit.png",
+                    4 => "05_twilight_rain_auto.png",
+                    5 => "06_night_damaged_left.png",
+                    _ => "07_night_rain_volumetric.png",
+                };
+                get_screen_data().export_png(&dir.join(name).to_string_lossy());
+                if shot >= 6 {
+                    return true;
+                }
+            }
+            self.lights_step += 1;
+            return false;
+        }
+        #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.retro_dir {
+            if self.retro_step % 2 == 1 {
+                let shot = self.retro_step / 2;
+                let name = match shot {
+                    0 => "01_night_far_cockpit.png",
+                    1 => "02_night_mid_cockpit.png",
+                    2 => "03_night_close_cockpit.png",
+                    3 => "04_night_mid_chase.png",
+                    4 => "05_twilight_low_beam.png",
+                    5 => "06_golden_sun_behind.png",
+                    6 => "07_night_backface_check.png",
+                    _ => "08_closeup_honeycomb_check.png",
+                };
+                get_screen_data().export_png(&dir.join(name).to_string_lossy());
+                eprintln!("[RETRO_REVIEW] captured {name} (shot={shot})");
+                if shot >= 7 {
+                    return true;
+                }
+            }
+            self.retro_step += 1;
+            return false;
         }
         let _ = installed_stage;
         false

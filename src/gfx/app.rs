@@ -31,6 +31,7 @@ pub(crate) struct App {
     conf: Conf,
     task: Option<Pin<Box<dyn Future<Output = ()>>>>,
     window: Option<Arc<Window>>,
+    window_revealed: bool,
     start_time: Instant,
     last_frame: Instant,
 }
@@ -44,11 +45,67 @@ impl App {
             conf,
             task: Some(task),
             window: None,
+            window_revealed: false,
             start_time: now,
             last_frame: now,
         };
         let _ = event_loop.run_app(&mut app);
         super::clear_state();
+    }
+
+    fn reveal_window(&mut self) {
+        if self.window_revealed {
+            return;
+        }
+        self.window_revealed = true;
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+            w.focus_window();
+            w.request_redraw();
+        }
+    }
+
+    fn run_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let (phys_w, phys_h) = with_state_mut(|s| (s.phys_width, s.phys_height));
+        if phys_w == 0 || phys_h == 0 {
+            if !self.window_revealed {
+                self.reveal_window();
+            }
+            return;
+        }
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0001, 0.25);
+        self.last_frame = now;
+        let elapsed = (now - self.start_time).as_secs_f64();
+        with_state_mut(|s| {
+            s.time = elapsed;
+            s.frame_time = dt;
+            s.frame_yielded = false;
+        });
+
+        // Poll the coroutine WITHOUT holding any RefCell borrow on GfxState.
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let finished = if let Some(task) = self.task.as_mut() {
+            matches!(task.as_mut().poll(&mut cx), Poll::Ready(()))
+        } else {
+            true
+        };
+
+        if finished {
+            self.task = None;
+            event_loop.exit();
+            return;
+        }
+
+        with_state_mut(|s| {
+            s.gpu.present();
+            s.input.end_frame();
+        });
+
+        if !self.window_revealed {
+            self.reveal_window();
+        }
     }
 }
 
@@ -57,13 +114,16 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        // Keep the window hidden until the first rendered frame is presented so
+        // DWM never shows an unpainted white rectangle during startup/fullscreen setup.
         let mut attrs = WindowAttributes::default()
             .with_title(self.conf.window_title.clone())
             .with_inner_size(LogicalSize::new(
                 self.conf.window_width.max(1) as f64,
                 self.conf.window_height.max(1) as f64,
             ))
-            .with_resizable(self.conf.window_resizable);
+            .with_resizable(self.conf.window_resizable)
+            .with_visible(false);
         if self.conf.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -76,10 +136,9 @@ impl ApplicationHandler for App {
         let phys = window.inner_size();
         let gpu = GpuState::new(window.clone(), self.conf.sample_count, self.conf.hdr);
         super::init_state(GfxState::new(window.clone(), gpu, phys.width, phys.height, scale));
-        self.window = Some(window.clone());
+        self.window = Some(window);
         self.start_time = Instant::now();
         self.last_frame = self.start_time;
-        window.request_redraw();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -148,45 +207,19 @@ impl ApplicationHandler for App {
                 with_state_mut(|s| s.input.on_mouse_wheel(dx, dy));
             }
             WindowEvent::RedrawRequested => {
-                let (phys_w, phys_h) = with_state_mut(|s| (s.phys_width, s.phys_height));
-                if phys_w == 0 || phys_h == 0 {
-                    return;
-                }
-                let now = Instant::now();
-                let dt = (now - self.last_frame).as_secs_f32().clamp(0.0001, 0.25);
-                self.last_frame = now;
-                let elapsed = (now - self.start_time).as_secs_f64();
-                with_state_mut(|s| {
-                    s.time = elapsed;
-                    s.frame_time = dt;
-                    s.frame_yielded = false;
-                });
-
-                // Poll the coroutine WITHOUT holding any RefCell borrow on GfxState.
-                let waker = noop_waker();
-                let mut cx = Context::from_waker(&waker);
-                let finished = if let Some(task) = self.task.as_mut() {
-                    matches!(task.as_mut().poll(&mut cx), Poll::Ready(()))
-                } else {
-                    true
-                };
-
-                if finished {
-                    self.task = None;
-                    event_loop.exit();
-                    return;
-                }
-
-                with_state_mut(|s| {
-                    s.gpu.present();
-                    s.input.end_frame();
-                });
+                self.run_frame(event_loop);
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.window_revealed && self.window.is_some() {
+            // Win32 never dispatches WM_PAINT to a hidden window, so drive frame 1
+            // directly here after initial Resized/ScaleFactorChanged events settle.
+            self.run_frame(event_loop);
+            return;
+        }
         if let Some(w) = &self.window {
             let (pw, ph) = with_state_mut(|s| (s.phys_width, s.phys_height));
             if pw > 0 && ph > 0 {

@@ -35,24 +35,46 @@ foreach ($file in @(
     'CountrySpecific/Europe/FEres1024E.bfl'
     'Game/Bigfiles/com1024.bfl'
     'Game/Bigfiles/common.bfl'
-    'Game/Tracks/Finland/fin01hi.bfl'
+    'Game/Tracks/Aus/aus01hi.bfl'
+    'Game/Tracks/Aus/aushit.bfl'
     'Game/Tracks/Finland/finhit.bfl'
     'Game/Tracks/France/fra01hi.bfl'
     'Game/Tracks/France/frahit.bfl'
+    'Game/Tracks/Greece/grehit.bfl'
+    'Game/Tracks/Italy/ita01hi.bfl'
+    'Game/Tracks/Italy/itahit.bfl'
+    'Game/Tracks/Kenya/ken01hi.bfl'
+    'Game/Tracks/Kenya/kenhit.bfl'
     'Game/Tracks/Sweden/swe01hi.bfl'
     'Game/Tracks/Sweden/swehit.bfl'
+    'Game/Tracks/Uk/uk01hi.bfl'
+    'Game/Tracks/Uk/ukhit.bfl'
     'SetupRep/1024/common.bfl'
-    'SetupRep/1024/finDay1.bfl'
-    'SetupRep/1024/fraDay1.bfl'
-    'SetupRep/1024/sweDay1.bfl'
     'SetupRep/640/common.bfl'
     'Sounds/surface.bfl'
 )) {
     $files[$file] = Join-Path $Game $file
 }
+for ($stage = 1; $stage -le 10; $stage++) {
+    $num = '{0:D2}' -f $stage
+    $entry = "Game/Tracks/Finland/fin${num}hi.bfl"
+    $files[$entry] = Join-Path $Game $entry
+}
+for ($stage = 1; $stage -le 11; $stage++) {
+    $num = '{0:D2}' -f $stage
+    $entry = "Game/Tracks/Greece/gre${num}hi.bfl"
+    $files[$entry] = Join-Path $Game $entry
+}
+foreach ($code in 'aus', 'fin', 'fra', 'gre', 'ita', 'ken', 'swe', 'uk') {
+    for ($day = 1; $day -le 3; $day++) {
+        $entry = "SetupRep/1024/${code}Day${day}.bfl"
+        $files[$entry] = Join-Path $Game $entry
+    }
+}
 
 $sdkCars = [ordered]@{
     '206'     = Join-Path $project 'target/exports/car-sdk/206'
+    'impreza' = Join-Path $project 'cars/impreza'
     'mini'    = Join-Path $project 'cars/mini'
     'stratos' = Join-Path $project 'cars/stratos'
 }
@@ -162,7 +184,7 @@ try {
             }
         }
     }
-    cargo build --locked --release --features "demo,acoustics" --target $target --target-dir $build --manifest-path (Join-Path $project 'Cargo.toml')
+    cargo build --locked --release --features demo --target $target --target-dir $build --manifest-path (Join-Path $project 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) {
         throw 'Compilation de la démo impossible.'
     }

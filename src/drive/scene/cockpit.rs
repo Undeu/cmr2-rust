@@ -42,7 +42,9 @@ pub(super) fn load_installed_cockpit(
             .iter()
             .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&filename))
         {
-            textures.insert(name.clone(), car_texture(bytes)?);
+            let img = car_image(bytes)?;
+            let tex = Texture2D::from_image_3d(&img, false);
+            textures.insert(name.clone(), tex);
         }
     }
 

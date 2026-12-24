@@ -21,6 +21,7 @@ use winit::window::{Fullscreen, Window};
 
 pub use crate::color_u8;
 pub use gpu::GpuProfileStats;
+pub(crate) use gpu::GpuVertex;
 pub use input::{KeyCode, MouseButton};
 pub use lens_types::*;
 pub use material::Material;
@@ -347,6 +348,22 @@ pub fn draw_static_mesh_with_model(mesh: &StaticMesh, model: Mat4) {
     with_state_mut(|s| s.gpu.draw_static_mesh_with_model(mesh, model));
 }
 
+pub(crate) fn init_cloth_buffers(verts: &[GpuVertex], indices: &[u32]) {
+    with_state_mut(|s| s.gpu.init_cloth_buffers(verts, indices));
+}
+
+pub(crate) fn update_cloth_vertices(vert_offset: u32, verts: &[GpuVertex]) {
+    with_state_mut(|s| s.gpu.update_cloth_vertices(vert_offset, verts));
+}
+
+pub(crate) fn clear_cloth_buffers() {
+    with_state_mut(|s| s.gpu.clear_cloth_buffers());
+}
+
+pub(crate) fn draw_cloth_banner(index_start: u32, index_count: u32, texture: &Texture2D) {
+    with_state_mut(|s| s.gpu.draw_cloth_banner(index_start, index_count, texture));
+}
+
 pub fn draw_plane(center: Vec3, size: Vec2, texture: Option<&Texture2D>, color: Color) {
     with_state_mut(|s| s.gpu.draw_plane(center, size, texture, color));
 }
@@ -415,6 +432,10 @@ pub fn set_hdr_config(config: HdrConfig) {
 
 pub fn rt_supported() -> bool {
     GFX.with(|cell| cell.borrow().as_ref().is_some_and(|s| s.gpu.rt_supported()))
+}
+
+pub fn rt_active() -> bool {
+    GFX.with(|cell| cell.borrow().as_ref().is_some_and(|s| s.gpu.rt_active()))
 }
 
 pub fn rt_supported_or_default() -> bool {

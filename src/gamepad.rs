@@ -214,33 +214,83 @@ fn deadzone(value: f32, threshold: f32) -> f32 {
 }
 
 #[derive(Default)]
-pub struct Gamepads(Option<Devices>);
+pub struct Gamepads {
+    devices: Option<Devices>,
+    initialized: bool,
+    skip_polls: u8,
+    pending_wheel_config: Option<WheelConfig>,
+}
 
 impl Gamepads {
     pub fn new() -> Self {
-        match Devices::new() {
-            Ok(devices) => Self(Some(devices)),
+        let devices = match Devices::new() {
+            Ok(devices) => Some(devices),
             Err(error) => {
                 eprintln!("Manettes indisponibles : {error}");
-                Self::default()
+                None
+            }
+        };
+        Self {
+            devices,
+            initialized: true,
+            skip_polls: 0,
+            pending_wheel_config: None,
+        }
+    }
+
+    /// Defers SDL3 controller enumeration until after the first rendered frame
+    /// so the startup window reveals immediately without blocking on HID probing.
+    pub fn new_deferred() -> Self {
+        Self {
+            devices: None,
+            initialized: false,
+            skip_polls: 1,
+            pending_wheel_config: None,
+        }
+    }
+
+    fn ensure_initialized(&mut self) {
+        if self.initialized {
+            return;
+        }
+        self.initialized = true;
+        match Devices::new() {
+            Ok(mut devices) => {
+                if let Some(cfg) = self.pending_wheel_config.take() {
+                    devices.wheel_config = cfg;
+                }
+                self.devices = Some(devices);
+            }
+            Err(error) => {
+                eprintln!("Manettes indisponibles : {error}");
+                self.devices = None;
             }
         }
     }
 
     pub fn poll(&mut self) -> PadInput {
-        self.0
+        if !self.initialized {
+            if self.skip_polls > 0 {
+                self.skip_polls -= 1;
+                return PadInput::default();
+            }
+            self.ensure_initialized();
+        }
+        self.devices
             .as_mut()
             .map_or_else(PadInput::default, |devices| devices.poll(focused()))
     }
 
     pub fn set_wheel_config(&mut self, config: WheelConfig) {
-        if let Some(devices) = &mut self.0 {
+        if let Some(devices) = &mut self.devices {
             devices.wheel_config = config;
+        } else {
+            self.pending_wheel_config = Some(config);
         }
     }
 
     pub fn set_rumble(&mut self, low: f32, high: f32, duration_ms: u32) {
-        if let Some(devices) = &mut self.0 {
+        if let Some(devices) = &mut self.devices {
             devices.set_rumble(low, high, duration_ms);
         }
     }
@@ -250,7 +300,7 @@ impl Gamepads {
     }
 
     pub fn set_ffb(&mut self, torque: f32) {
-        if let Some(devices) = &mut self.0 {
+        if let Some(devices) = &mut self.devices {
             devices.set_ffb(torque);
         }
     }

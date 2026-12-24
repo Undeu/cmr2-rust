@@ -160,29 +160,16 @@ impl GpuState {
             wgpu::SurfaceColorSpace::Srgb
         };
         self.surface.configure(&self.device, &self.surface_config);
-        self.targets = Self::create_offscreen_targets(
+        self.output_target = Self::create_output_target(
             &self.device,
-            &self.queue,
-            &self.depth_resolve_layout,
-            &self.depth_resolve_uniform_buf,
-            &self.eye_adapt_layout,
-            &self.eye_adapt_uniform_buf,
-            &self.bloom_layout,
-            &self.lens_flare_layout,
-            &self.lens_uniform_buf,
-            &self.lens_dirt_view,
-            &self.scene_post_layout,
-            &self.scene_post_uniform_buf,
-            &self.tonemap_layout,
-            &self.tonemap_uniform_buf,
             &self.blit_layout,
-            &self.sampler_linear_clamp,
             &self.sampler_nearest_clamp,
             self.surface_config.width,
             self.surface_config.height,
-            self.hdr_msaa_samples,
             self.output_format,
         );
+        // 3D targets are resolution-dependent and format-independent (always Rgba16Float);
+        // no need to recreate them here when HDR mode changes.
         self.prev_camera_vp = None;
         self.exposure_needs_reset = true;
         self.main_color_initialized = false;

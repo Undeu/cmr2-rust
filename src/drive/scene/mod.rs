@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io::Cursor, path::Path, sync::OnceLock};
+use std::{collections::HashMap, io::Cursor, path::Path};
 
 use image_dds::{ddsfile::Dds, image_from_dds};
 use crate::gfx::*;
@@ -21,13 +21,12 @@ use crate::drive::{
     championship_calendar::ChampionshipCalendar,
     damage::{ShellDeformation, ShellLayer, VehicleArchitecture},
     effects::{Effects, EffectsRenderer, Weather},
-    exhaust::EXHAUST_TICK,
     obstacles::{BillboardBasis, CarCollider, CarPose, PartMount},
     panels::{PANEL_COUNT, PanelId, PanelSystem, PanelTransform, StrutRole},
     physics::Car,
     props::{Prop, PropTransform},
     stage_model::{
-        GroundMaterial, HorizonMaterial, HorizonPalettes, SceneryMaterial, StageModel, StageSky,
+        GroundMaterial, HorizonMaterial, SceneryMaterial, StageModel, StageSky,
     },
     suspension::{Axles, STEERING_LOCK},
     terrain::Terrain,
@@ -41,6 +40,7 @@ mod exhaust_visuals;
 mod scenery;
 mod setup_car;
 mod sky_render;
+mod vehicle_lights;
 
 pub(crate) use setup_car::SetupCar;
 pub(in crate::drive) use car_mesh::{
@@ -55,26 +55,12 @@ use cockpit::*;
 use exhaust_visuals::*;
 use scenery::*;
 use sky_render::*;
+use vehicle_lights::*;
 pub(in crate::drive) const STAGE_HORIZON_COLOR: Color = Color::new(0.68, 0.75, 0.77, 1.0);
 
+#[cfg(test)]
 fn sun_dir() -> Vec3 {
     vec3(-0.38, 0.84, 0.36).normalize()
-}
-
-fn shadows_disabled_env() -> bool {
-    if cfg!(feature = "demo") {
-        return false;
-    }
-    static DISABLED: OnceLock<bool> = OnceLock::new();
-    *DISABLED.get_or_init(|| std::env::var("CMR2_SHADOWS").as_deref() == Ok("0"))
-}
-
-fn lighting_classic_env() -> bool {
-    if cfg!(feature = "demo") {
-        return false;
-    }
-    static CLASSIC: OnceLock<bool> = OnceLock::new();
-    *CLASSIC.get_or_init(|| std::env::var("CMR2_LIGHTING_CLASSIC").as_deref() == Ok("1"))
 }
 
 fn csm_cascade_vp(center: Vec3, half_extent: f32, sun: Vec3, map_size: u32) -> (Mat4, f32) {
@@ -120,6 +106,12 @@ fn aabb_casts_into_cascade(
         && min_z <= c_center.z + r
 }
 
+struct ClothBannerDraw {
+    texture: Texture2D,
+    index_start: u32,
+    index_count: u32,
+}
+
 pub(in crate::drive) struct Scene {
     pub axles: Axles,
     pub collider: CarCollider,
@@ -144,6 +136,8 @@ pub(in crate::drive) struct Scene {
     last_uploaded_medium_key: Option<MediumLutKey>,
     scenery_front: Vec<SceneryBatch>,
     scenery_double: Vec<SceneryBatch>,
+    cloth_banners: Vec<ClothBannerDraw>,
+    banner_sim: Option<crate::drive::cloth::BannerSim>,
     prop_transforms: Vec<Option<PropTransform>>,
     car: Vec<Part>,
     shadow: Mesh,
@@ -152,6 +146,8 @@ pub(in crate::drive) struct Scene {
     transparent: Material,
     shadow_material: Material,
     exhaust: Option<ExhaustVisuals>,
+    vehicle_lights: CarLightsVisuals,
+    auto_lights: AutoHeadlightController,
     effects: EffectsRenderer,
     glass_faces: Vec<(usize, Vec<([u16; 3], Option<usize>)>)>,
     broken_windows: [bool; 4],
@@ -164,6 +160,11 @@ pub(in crate::drive) struct Scene {
     bumper_eye_local: Vec3,
     csm_vp: [Mat4; 2],
     csm_texel: [f32; 2],
+    headlight_shadow_vp: Mat4,
+    headlight_shadow_active: bool,
+    last_car_velocity: Option<Vec3>,
+    last_local_accel: Vec3,
+    light_jolt_g: f32,
     _rt_scene: Option<RtSceneHandle>,
 }
 
@@ -198,6 +199,26 @@ fn shadow_mesh() -> Mesh {
     }
 }
 
+const BRAKE_LIGHT_DEADZONE: f32 = 0.04;
+
+fn brake_light_active(service_brake_pedal: f32) -> bool {
+    service_brake_pedal >= BRAKE_LIGHT_DEADZONE
+}
+
+fn compute_car_light_intensities(
+    headlight_level: f32,
+    high_beam_level: f32,
+    brake: f32,
+    reversing: bool,
+) -> (f32, f32, f32) {
+    let headlight_base = headlight_level.clamp(0.0, 1.0) * (2.6 + high_beam_level.clamp(0.0, 1.0) * 1.9);
+    let brake = brake.clamp(0.0, 1.0);
+    // Subtle position glow at dusk/night, punchy brake light day & night when braking.
+    let taillight_base = headlight_level.clamp(0.0, 1.0) * 0.22 + brake * (0.45 + headlight_level.clamp(0.0, 1.0) * 0.95);
+    let reverse_base = if reversing { 1.15 } else { 0.0 };
+    (headlight_base, taillight_base, reverse_base)
+}
+
 impl Scene {
     pub fn new(
         stage: StageModel,
@@ -209,12 +230,14 @@ impl Scene {
         cockpit_filter: Option<&crate::drive::vehicle::CockpitFilterSpec>,
         center_mirror_offset: Option<Vec3>,
         body_y_offset: f32,
+        _terrain_ref: Option<&Terrain>,
     ) -> Result<Self> {
         let mut textures = HashMap::new();
         let mut texture_images = HashMap::new();
         for (name, bytes) in materials.textures {
             let img = car_image(bytes)?;
-            textures.insert(name.clone(), Texture2D::from_image_3d(&img, false));
+            let tex = Texture2D::from_image_3d(&img, false);
+            textures.insert(name.clone(), tex);
             texture_images.insert(name, img);
         }
         let mut parts: Vec<_> = car
@@ -254,6 +277,14 @@ impl Scene {
                 ExhaustVisuals::load(game, &entries, position, car.installed_exhaust.as_deref())
             })
             .transpose()?;
+        let light_rig = CarLightRig::load(
+            game,
+            car.cin_stem.as_deref(),
+            body_y_offset,
+            shell.center(),
+            shell.half_extents(),
+        );
+        let vehicle_lights = CarLightsVisuals::new(light_rig, &parts, &texture_images);
         let rain_surfaces = body_rain_points(&parts);
         let beltline_y = shell.center().y;
         let glass_faces: Vec<_> = parts
@@ -384,6 +415,40 @@ impl Scene {
         let scenery = scenery_meshes(stage.scenery, rt_builder.as_mut())?;
         let (scenery_double, scenery_front): (Vec<_>, Vec<_>) =
             scenery.into_iter().partition(|b| b.double_sided);
+        let (cloth_banners, banner_sim) = if let Some(sim) =
+            crate::drive::cloth::BannerSim::build(&stage.cloth_banners)
+        {
+            if std::env::var_os("CMR2_VERBOSE").is_some() {
+                eprintln!(
+                    "Banderoles CPU : {} banderoles ({} sommets, {} indices)",
+                    sim.draw_ranges().len(),
+                    sim.gpu_verts().len(),
+                    sim.indices().len()
+                );
+            }
+            let mut tex_cache: HashMap<Vec<u8>, Texture2D> = HashMap::new();
+            let mut draws = Vec::with_capacity(sim.draw_ranges().len());
+            for b in sim.draw_ranges() {
+                let texture = if let Some(tex) = tex_cache.get(&b.texture) {
+                    tex.clone()
+                } else {
+                    let img = car_image(&b.texture)?;
+                    let tex = Texture2D::from_image_3d(&img, false);
+                    tex_cache.insert(b.texture.clone(), tex.clone());
+                    tex
+                };
+                draws.push(ClothBannerDraw {
+                    texture,
+                    index_start: b.index_start,
+                    index_count: b.index_count,
+                });
+            }
+            crate::gfx::init_cloth_buffers(sim.gpu_verts(), sim.indices());
+            (draws, Some(sim))
+        } else {
+            crate::gfx::clear_cloth_buffers();
+            (Vec::new(), None)
+        };
         let rt_scene = rt_builder.and_then(crate::gfx::set_rt_scene);
         let exhaust_direction = exhaust.as_ref().map_or(Vec3::NEG_Z, |e| e.direction);
         Ok(Self {
@@ -410,6 +475,8 @@ impl Scene {
             last_uploaded_medium_key: None,
             scenery_front,
             scenery_double,
+            cloth_banners,
+            banner_sim,
             prop_transforms: Vec::new(),
             car: parts,
             shadow: shadow_mesh(),
@@ -418,6 +485,8 @@ impl Scene {
             transparent: Material::scene_transparent(true),
             shadow_material: Material::scene_transparent(false),
             exhaust,
+            vehicle_lights,
+            auto_lights: AutoHeadlightController::default(),
             effects,
             glass_faces,
             broken_windows: [false; 4],
@@ -430,6 +499,11 @@ impl Scene {
             bumper_eye_local,
             csm_vp: [Mat4::IDENTITY; 2],
             csm_texel: [0.0; 2],
+            headlight_shadow_vp: Mat4::IDENTITY,
+            headlight_shadow_active: false,
+            last_car_velocity: None,
+            last_local_accel: Vec3::ZERO,
+            light_jolt_g: 0.0,
             _rt_scene: rt_scene,
         })
     }
@@ -481,10 +555,7 @@ impl Scene {
     }
 
     fn active_horizon_profile(&self) -> Option<&HorizonProfile> {
-        if horizon_meshes_enabled_env()
-            && self.override_stage.is_none()
-            && !self.sky.horizon_meshes.is_empty()
-        {
+        if self.override_stage.is_none() && !self.sky.horizon_meshes.is_empty() {
             Some(&self.sky.horizon_profile)
         } else {
             None
@@ -516,6 +587,7 @@ impl Scene {
         let clamped = dt.clamp(0.0, 0.1);
         self.cloud_time = (self.cloud_time + clamped) % 3600.0;
         self.stage_elapsed_s += f64::from(clamped) * f64::from(time_scale_env());
+        self.auto_lights.queue_dt(clamped);
     }
 
     fn ensure_atmosphere(&mut self, effects: &Effects) -> &ComputedAtmosphere {
@@ -532,8 +604,8 @@ impl Scene {
             effective_stage,
             self.time_of_day,
             effects.weather(),
-            clouds_enabled_env(),
-            volumetric_enabled_env(),
+            true,
+            true,
             dt.julian_day_utc(),
         );
         let needs_rebuild = self
@@ -566,53 +638,14 @@ impl Scene {
     }
 
     pub fn horizon_clear_color(&mut self, effects: &Effects) -> Color {
-        if lighting_classic_env() || atmosphere_classic_env() {
-            resolve_sky_palette(&self.sky.palettes, effects.weather()).clear_color
-        } else {
-            self.ensure_atmosphere(effects).clear_color
-        }
+        self.ensure_atmosphere(effects).clear_color
     }
 
     fn stage_lighting(&mut self, effects: &Effects) -> LightingParams {
-        let classic = lighting_classic_env();
-        let use_legacy_atmo = classic || atmosphere_classic_env();
-        let shadows_on = !shadows_disabled_env() && !classic;
-        if use_legacy_atmo {
-            let overcast = match effects.weather() {
-                Weather::Clear => 0.0,
-                Weather::Cloudy | Weather::Mist => 0.65,
-                Weather::Rain(intensity) | Weather::Snow(intensity) => intensity.clamp(0.0, 1.0),
-            };
-            let sky_clear = vec3(0.36, 0.41, 0.47);
-            let sky_overcast = vec3(0.42, 0.44, 0.46);
-            let ground_clear = vec3(0.24, 0.23, 0.20);
-            let ground_overcast = vec3(0.26, 0.26, 0.25);
-            let shadow_strength = if shadows_on {
-                1.0 + (0.35 - 1.0) * overcast
-            } else {
-                0.0
-            };
-            let sample = resolve_sky_palette(&self.sky.palettes, effects.weather());
-            return LightingParams {
-                sun_dir: sun_dir(),
-                sun_intensity: 0.72 + (0.22 - 0.72) * overcast,
-                sun_color: sample.sun_color_lin,
-                shadow_strength,
-                sky_ambient: sky_clear.lerp(sky_overcast, overcast),
-                ground_ambient: ground_clear.lerp(ground_overcast, overcast),
-                fog_color: sample.fog_lin,
-                sky_zenith: sample.zenith_lin,
-                sky_horizon: sample.horizon_lin,
-                sun_disc_alpha: sample.sun_vis,
-                lighting_classic: classic,
-                light_vp: self.csm_vp,
-                csm_texel_size: self.csm_texel,
-                terrain_wetness: effects.wetness(),
-                atmosphere_enabled: false,
-                ..Default::default()
-            };
-        }
+        self.stage_lighting_with_sun_elevation(effects).0
+    }
 
+    fn stage_lighting_with_sun_elevation(&mut self, effects: &Effects) -> (LightingParams, f32) {
         let base_altitude_y = self.base_altitude_y;
         let cloud_time = self.cloud_time;
         let csm_vp = self.csm_vp;
@@ -627,6 +660,7 @@ impl Scene {
             self.active_horizon_profile(),
         );
         let live_celestial = compute_celestial_state(dt, profile.location);
+        let sun_elevation_deg = live_celestial.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
         let (phys_w, phys_h) = screen_phys_size();
         let atmo = self.ensure_atmosphere(effects);
         set_celestial_uniforms(atmo.build_celestial_uniforms(
@@ -635,42 +669,40 @@ impl Scene {
             phys_w,
             phys_h,
         ));
-        let shadow_strength = if shadows_on {
-            atmo.shadow_strength_scale
-        } else {
-            0.0
-        };
-        LightingParams {
-            sun_dir: atmo.sun_dir,
-            sun_intensity: atmo.sun_intensity,
-            sun_color: atmo.sun_color,
-            shadow_strength,
-            sky_ambient: atmo.sky_ambient,
-            ground_ambient: atmo.ground_ambient,
-            fog_color: atmo.sky_horizon,
-            sky_zenith: atmo.sky_zenith,
-            sky_horizon: atmo.sky_horizon,
-            sun_disc_alpha: atmo.sun_vis,
-            lighting_classic: false,
-            light_vp: csm_vp,
-            csm_texel_size: csm_texel,
-            terrain_wetness: wetness,
-            atmosphere_enabled: true,
-            overcast: atmo.overcast,
-            aerial_rayleigh: atmo.aerial_rayleigh,
-            base_altitude_y,
-            aerial_mie: atmo.aerial_mie,
-            aerosol_falloff: atmo.aerosol_falloff,
-            mie_g: atmo.mie_g,
-            mie_sun_boost: atmo.mie_sun_boost,
-            sun_disc_radiance: atmo.sun_disc_radiance,
-            cloud_coverage: atmo.cloud_coverage,
-            cloud_time,
-            volumetric_strength: atmo.volumetric_strength,
-            aerial_mie_high: atmo.aerial_mie_high,
-            aerosol_falloff_high: atmo.aerosol_falloff_high,
-            ..Default::default()
-        }
+        let shadow_strength = atmo.shadow_strength_scale;
+        (
+            LightingParams {
+                sun_dir: atmo.sun_dir,
+                sun_intensity: atmo.sun_intensity,
+                sun_color: atmo.sun_color,
+                shadow_strength,
+                sky_ambient: atmo.sky_ambient,
+                ground_ambient: atmo.ground_ambient,
+                fog_color: atmo.sky_horizon,
+                sky_zenith: atmo.sky_zenith,
+                sky_horizon: atmo.sky_horizon,
+                sun_disc_alpha: atmo.sun_vis,
+                light_vp: csm_vp,
+                csm_texel_size: csm_texel,
+                terrain_wetness: wetness,
+                atmosphere_enabled: true,
+                overcast: atmo.overcast,
+                aerial_rayleigh: atmo.aerial_rayleigh,
+                base_altitude_y,
+                aerial_mie: atmo.aerial_mie,
+                aerosol_falloff: atmo.aerosol_falloff,
+                mie_g: atmo.mie_g,
+                mie_sun_boost: atmo.mie_sun_boost,
+                sun_disc_radiance: atmo.sun_disc_radiance,
+                cloud_coverage: atmo.cloud_coverage,
+                cloud_time,
+                volumetric_strength: atmo.volumetric_strength,
+                aerial_mie_high: atmo.aerial_mie_high,
+                aerosol_falloff_high: atmo.aerosol_falloff_high,
+                ..Default::default()
+            },
+            sun_elevation_deg,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -685,28 +717,6 @@ impl Scene {
         camera_cut: bool,
     ) -> LensFrameParams {
         let rain_intensity = effects.lens_rain_intensity();
-        if atmosphere_classic_env() {
-            let sun_vis = resolve_sky_palette(&self.sky.palettes, effects.weather()).sun_vis;
-            return LensFrameParams {
-                profile,
-                sun_dir: sun_dir(),
-                sun_radiance: vec3(10.0, 9.4, 8.2) * sun_vis,
-                sun_visibility: sun_vis,
-                cloud_coverage: match effects.weather() {
-                    Weather::Clear => 0.0,
-                    Weather::Cloudy | Weather::Mist => 0.75,
-                    Weather::Rain(_) | Weather::Snow(_) => 0.92,
-                },
-                dirt_intensity: (effects.wetness() * 0.7 + 0.25).clamp(0.0, 1.0),
-                sun_angular_radius: 0.00465,
-                rain_intensity,
-                focus_distance_m,
-                exhaust_world_pos,
-                exhaust_heat,
-                dt_sec,
-                camera_cut,
-            };
-        }
         let effective_stage = self.override_stage.or(self.stage);
         let (stage_profile, dt) = resolve_stage_datetime(
             effective_stage,
@@ -749,23 +759,14 @@ impl Scene {
         fraction: f32,
         effects: &Effects,
     ) {
-        if shadows_disabled_env() || lighting_classic_env() {
+        self.prepare_frame(effects);
+        let atmo = self.ensure_atmosphere(effects);
+        if atmo.shadow_strength_scale < 0.01 {
             self.csm_vp = [Mat4::IDENTITY; 2];
             self.csm_texel = [0.0; 2];
             return;
         }
-        self.prepare_frame(effects);
-        let sun = if atmosphere_classic_env() {
-            sun_dir()
-        } else {
-            let atmo = self.ensure_atmosphere(effects);
-            if atmo.shadow_strength_scale < 0.01 {
-                self.csm_vp = [Mat4::IDENTITY; 2];
-                self.csm_texel = [0.0; 2];
-                return;
-            }
-            atmo.sun_dir
-        };
+        let sun = atmo.sun_dir;
         let c0_center = if car.position.distance(camera_target) > 25.0 {
             camera_target
         } else {
@@ -875,19 +876,226 @@ impl Scene {
             gl_use_default_material();
             end_shadow_pass();
         }
+
+        // Layer 2: projective headlight shadow map used by volumetric beams (both RT and non-RT)
+        // and by surface shadows when RT ray queries are inactive.
+        let lights_on =
+            self.vehicle_lights.last_state.headlight_level > 0.01 || self.auto_lights.is_on();
+        if lights_on {
+            let left_pos = pose.position + pose.rotation * self.vehicle_lights.rig.left_beam_pos;
+            let right_pos = pose.position + pose.rotation * self.vehicle_lights.rig.right_beam_pos;
+            let head_dir = (pose.rotation * vec3(0.0, -0.055, 1.0)).normalize_or_zero();
+            let head_up = (pose.rotation * Vec3::Y).normalize_or_zero();
+            let range = 65.0 + self.vehicle_lights.last_state.high_beam_level * 45.0;
+            let hl_vp = compute_headlight_shadow_vp(left_pos, right_pos, head_dir, head_up, range);
+            self.headlight_shadow_vp = hl_vp;
+            self.headlight_shadow_active = true;
+
+            let hl_billboard = BillboardBasis::new(head_dir);
+            begin_shadow_pass(
+                2,
+                hl_vp,
+                hl_billboard.right(),
+                hl_billboard.forward(),
+            );
+            gl_use_material(&self.solid);
+            self.solid.set_alpha_mode(Alpha::Opaque as i32 as f32);
+            for mesh in &self.terrain {
+                draw_static_mesh(mesh);
+            }
+            self.solid.set_alpha_mode(Alpha::Mask as i32 as f32);
+            for mesh in &self.terrain_cutout {
+                draw_static_mesh(mesh);
+            }
+            let hl_frustum = Frustum::from_view_proj(hl_vp);
+            for batch in self.scenery_front.iter().chain(&self.scenery_double) {
+                let moved = batch.has_moved_prop(&self.prop_transforms);
+                let (bmin, bmax) = if moved {
+                    (batch.dynamic_min, batch.dynamic_max)
+                } else {
+                    (batch.min, batch.max)
+                };
+                if hl_frustum.intersects_aabb(bmin, bmax) {
+                    match &batch.mesh {
+                        SceneryMesh::Static(mesh) => draw_static_mesh(mesh),
+                        SceneryMesh::Dynamic { rest, mesh, .. } => {
+                            if moved {
+                                draw_mesh(mesh);
+                            } else {
+                                draw_static_mesh(rest);
+                            }
+                        }
+                    }
+                }
+            }
+            // Note: intentionally skip `self.car` so the bumper never self-shadows the road ahead.
+            gl_use_default_material();
+            end_shadow_pass();
+        } else {
+            self.headlight_shadow_active = false;
+        }
     }
 
-    fn stage_lighting_for_car(&mut self, effects: &Effects, car: &Car) -> LightingParams {
-        let mut lighting = self.stage_lighting(effects);
+    fn stage_lighting_for_car(
+        &mut self,
+        effects: &Effects,
+        car: &Car,
+        terrain: Option<&Terrain>,
+    ) -> LightingParams {
+        let (mut lighting, sun_elevation_deg) = self.stage_lighting_with_sun_elevation(effects);
+        let dt = self.auto_lights.take_dt();
+        let (headlight_level, high_beam_level) = self.auto_lights.update(
+            sun_elevation_deg,
+            lighting.sky_ambient,
+            effects.weather(),
+            lighting.overcast,
+            self.time_of_day,
+            dt,
+        );
         let pose = car.pose();
-        let night_factor = (1.0 - (lighting.sun_intensity / 0.35)).clamp(0.0, 1.0);
-        lighting.car_headlight_pos = pose.position + pose.rotation * vec3(0.0, 0.55, 1.85);
-        lighting.car_headlight_dir = (pose.rotation * vec3(0.0, -0.07, 1.0)).normalize_or_zero();
-        lighting.car_headlight_intensity = night_factor * 2.2;
-        lighting.car_headlight_range = 45.0;
-        lighting.car_taillight_pos = pose.position + pose.rotation * vec3(0.0, 0.62, -1.85);
-        lighting.car_taillight_intensity =
-            night_factor * 0.35 + car.cockpit.brake.clamp(0.0, 1.0) * 1.4;
+        let brake = if brake_light_active(car.powertrain.service_brake_pedal()) {
+            1.0
+        } else {
+            0.0
+        };
+        let reversing = car.powertrain.gear() < 0;
+        let clock_s = self.cloud_time;
+        if dt > 1e-4 {
+            if let Some(prev_vel) = self.last_car_velocity {
+                let dv = car.velocity - prev_vel;
+                if dv.length() < 40.0 {
+                    let local_accel = pose.rotation.inverse() * (dv / dt);
+                    let jerk = (local_accel - self.last_local_accel).length();
+                    let raw_g =
+                        (local_accel.y.abs() + local_accel.x.hypot(local_accel.z) * 0.55 + jerk * 0.45)
+                            / 9.81;
+                    self.last_local_accel = local_accel;
+                    let decay = (-dt / 0.08).exp();
+                    self.light_jolt_g = raw_g.max(self.light_jolt_g * decay);
+                } else {
+                    self.last_local_accel = Vec3::ZERO;
+                    self.light_jolt_g = 0.0;
+                }
+            }
+            self.last_car_velocity = Some(car.velocity);
+        }
+        let elec_damage = car.damage.electrical_damage;
+        let jolt_g = self.light_jolt_g;
+        let left_health = self.vehicle_lights.left_beam_flicker.step(
+            &self.shell,
+            self.vehicle_lights.rig.left_beam_pos,
+            elec_damage,
+            jolt_g,
+            dt,
+            0x11,
+        );
+        let right_health = self.vehicle_lights.right_beam_flicker.step(
+            &self.shell,
+            self.vehicle_lights.rig.right_beam_pos,
+            elec_damage,
+            jolt_g,
+            dt,
+            0x22,
+        );
+        let left_tail_health = self.vehicle_lights.left_tail_flicker.step(
+            &self.shell,
+            self.vehicle_lights.rig.left_tail_pos,
+            elec_damage,
+            jolt_g,
+            dt,
+            0x33,
+        );
+        let right_tail_health = self.vehicle_lights.right_tail_flicker.step(
+            &self.shell,
+            self.vehicle_lights.rig.right_tail_pos,
+            elec_damage,
+            jolt_g,
+            dt,
+            0x44,
+        );
+        self.vehicle_lights
+            .step_emitter_flickers(&self.shell, elec_damage, jolt_g, dt);
+
+        let (headlight_base, taillight_base, reverse_base) =
+            compute_car_light_intensities(headlight_level, high_beam_level, brake, reversing);
+
+        let base_dir_local = vec3(0.0, -0.055, 1.0);
+        let left_dir = (pose.rotation * (base_dir_local + left_health.aim_offset)).normalize_or_zero();
+        let right_dir = (pose.rotation * (base_dir_local + right_health.aim_offset)).normalize_or_zero();
+        // Engine coordinates: +X is left, +Y is up, +Z is forward.
+        let light_right = -(pose.rotation * Vec3::X).normalize_or_zero();
+        let light_up = (pose.rotation * Vec3::Y).normalize_or_zero();
+
+        lighting.car_headlight_l_pos = pose.position + pose.rotation * self.vehicle_lights.rig.left_beam_pos;
+        lighting.car_headlight_l_intensity = headlight_base * left_health.scale;
+        lighting.car_headlight_l_dir = left_dir;
+        lighting.car_headlight_range = 65.0 + high_beam_level * 45.0;
+        lighting.car_headlight_r_pos = pose.position + pose.rotation * self.vehicle_lights.rig.right_beam_pos;
+        lighting.car_headlight_r_intensity = headlight_base * right_health.scale;
+        lighting.car_headlight_r_dir = right_dir;
+        lighting.car_high_beam = high_beam_level;
+        lighting.car_light_right = light_right;
+        lighting.car_light_up = light_up;
+        lighting.car_taillight_l_pos = pose.position + pose.rotation * self.vehicle_lights.rig.left_tail_pos;
+        lighting.car_taillight_l_intensity = taillight_base * left_tail_health.scale;
+        lighting.car_taillight_r_pos = pose.position + pose.rotation * self.vehicle_lights.rig.right_tail_pos;
+        lighting.car_taillight_r_intensity = taillight_base * right_tail_health.scale;
+        lighting.car_reverse_pos = pose.position + pose.rotation * self.vehicle_lights.rig.reverse_pos;
+        lighting.car_reverse_intensity = reverse_base;
+        lighting.headlight_shadow_vp = self.headlight_shadow_vp;
+        lighting.headlight_shadow_active = self.headlight_shadow_active;
+        let (bounce_pos, bounce_radius, bounce_color, bounce_strength) = compute_bounce_vpl(
+            lighting.car_headlight_l_pos,
+            lighting.car_headlight_r_pos,
+            (left_dir + right_dir) * 0.5,
+            lighting.car_headlight_l_intensity,
+            lighting.car_headlight_r_intensity,
+            high_beam_level,
+            terrain,
+            lighting.terrain_wetness,
+        );
+        lighting.car_bounce_pos = bounce_pos;
+        lighting.car_bounce_radius = bounce_radius;
+        lighting.car_bounce_color = bounce_color;
+        lighting.car_bounce_strength = bounce_strength;
+        let (flame_pos, flame_radius, flame_color, flame_intensity) = self
+            .exhaust
+            .as_ref()
+            .map_or((Vec3::ZERO, 6.5, Vec3::ZERO, 0.0), |ex| ex.dynamic_light(pose));
+        lighting.car_flame_light_pos = flame_pos;
+        lighting.car_flame_light_radius = flame_radius;
+        lighting.car_flame_light_color = flame_color;
+        lighting.car_flame_light_intensity = flame_intensity;
+        let (spark_pos, spark_radius, spark_color, spark_intensity) = effects.spark_dynamic_light();
+        lighting.car_spark_light_pos = spark_pos;
+        lighting.car_spark_light_radius = spark_radius;
+        lighting.car_spark_light_color = spark_color;
+        lighting.car_spark_light_intensity = spark_intensity;
+        lighting.car_light_aux = compute_volumetric_scatter(
+            effects.weather(),
+            lighting.overcast,
+            lighting.aerial_mie,
+        );
+
+        let rear_fog_level = match effects.weather() {
+            Weather::Mist => 1.0,
+            Weather::Rain(a) | Weather::Snow(a) => (0.45 + 0.55 * a).clamp(0.0, 1.0),
+            Weather::Clear | Weather::Cloudy => 0.0,
+        };
+        self.vehicle_lights.last_state = VehicleLightFrameState {
+            headlight_level,
+            high_beam_level,
+            brake,
+            reversing,
+            rear_fog_level,
+            clock_s,
+            left_health,
+            right_health,
+            taillight_intensity_l: lighting.car_taillight_l_intensity,
+            taillight_intensity_r: lighting.car_taillight_r_intensity,
+            left_tail_health,
+            right_tail_health,
+        };
         lighting
     }
 
@@ -901,7 +1109,7 @@ impl Scene {
         view_distance: ViewDistance,
         include_center: bool,
     ) {
-        set_lighting(self.stage_lighting_for_car(effects, car));
+        set_lighting(self.stage_lighting_for_car(effects, car, None));
         let plans = self.mirrors.prepare_plans(
             viewer_eye,
             car.pose(),
@@ -1004,30 +1212,48 @@ impl Scene {
         self.shell_version = self.shell.version();
     }
 
-    pub fn advance_exhaust(&mut self, car: &Car, elapsed: &mut f32) {
-        *elapsed += STEP;
-        if *elapsed >= EXHAUST_TICK {
-            *elapsed -= EXHAUST_TICK;
-            if let Some(exhaust) = &mut self.exhaust {
-                exhaust.tick(car);
-            }
+    pub fn advance_exhaust(&mut self, car: &Car, _elapsed: &mut f32) {
+        if let Some(exhaust) = &mut self.exhaust {
+            exhaust.tick(car);
         }
     }
 
-    pub fn trigger_exhaust(&mut self, ticks: u8) {
-        if ticks > 0
+    pub fn trigger_exhaust(&mut self, car: &Car, flash: u8) {
+        if flash > 0
             && let Some(exhaust) = &mut self.exhaust
         {
-            exhaust.burst = ticks;
+            exhaust.trigger(car, flash);
         }
     }
 
     pub fn reset_exhaust(&mut self) {
         if let Some(exhaust) = &mut self.exhaust {
-            exhaust.burst = 0;
-            exhaust.glow = 0.0;
-            exhaust.particles.clear();
+            exhaust.reset();
         }
+        self.auto_lights.reset();
+        self.vehicle_lights.reset_flicker();
+        self.last_car_velocity = None;
+        self.last_local_accel = Vec3::ZERO;
+        self.light_jolt_g = 0.0;
+    }
+
+    #[cfg(not(feature = "demo"))]
+    pub fn apply_left_headlight_damage_for_review(&mut self) {
+        let pos = self.vehicle_lights.rig.left_beam_pos;
+        let _ = self
+            .shell
+            .apply_impact(pos, vec3(0.0, 0.0, -1.0), 85_000.0, 1230.0);
+        self.sync_shell();
+    }
+
+    #[cfg(not(feature = "demo"))]
+    pub fn reset_shell_for_review(&mut self) {
+        self.shell.reset();
+        self.sync_shell();
+        self.vehicle_lights.reset_flicker();
+        self.last_car_velocity = None;
+        self.last_local_accel = Vec3::ZERO;
+        self.light_jolt_g = 0.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1044,18 +1270,12 @@ impl Scene {
         marks_distance: f32,
         mirror_lod: bool,
     ) {
-        let lighting = self.stage_lighting(effects);
-        if lighting.atmosphere_enabled {
-            let sun_elev = self
-                .atmosphere_cache
-                .as_ref()
-                .map_or(0.5, |(_, a)| a.celestial.sun_dir.y);
-            self.sky
-                .draw_physical(eye, horizon_meshes_enabled_env(), sun_elev);
-        } else {
-            let sky_sample = resolve_sky_palette(&self.sky.palettes, effects.weather());
-            self.sky.draw_classic(eye, &sky_sample, lighting.ground_ambient);
-        }
+        let _lighting = self.stage_lighting(effects);
+        let sun_elev = self
+            .atmosphere_cache
+            .as_ref()
+            .map_or(0.5, |(_, a)| a.celestial.sun_dir.y);
+        self.sky.draw_physical(eye, sun_elev);
 
         self.set_fog_range(fog_range);
         self.solid.set_spec_strength(0.0_f32);
@@ -1064,10 +1284,9 @@ impl Scene {
         self.shadow_material.set_spec_strength(0.0_f32);
         self.solid
             .set_alpha_mode(Alpha::Opaque as i32 as f32);
-        self.solid.set_terrain_wetness(effects.wetness());
+        self.solid.set_terrain_wetness(effects.wetness().clamp(0.0, 1.0));
         gl_use_material(&self.solid);
-        let horizon_active = !self.sky.horizon_meshes.is_empty()
-            && (!lighting.atmosphere_enabled || horizon_meshes_enabled_env());
+        let horizon_active = !self.sky.horizon_meshes.is_empty();
         if !horizon_active {
             draw_plane(
                 self.backdrop_center,
@@ -1129,6 +1348,46 @@ impl Scene {
                 mirror_lod,
             );
         }
+        if !self.cloth_banners.is_empty()
+            && let Some(sim) = &self.banner_sim
+        {
+            for (idx, b) in self.cloth_banners.iter().enumerate() {
+                let (min_p, max_p) = sim.banner_bounds(idx);
+                let live_center = (min_p + max_p) * 0.5;
+                let live_radius = (max_p - min_p).length() * 0.5;
+                if let Some(limit) = scenery_distance
+                    && eye.xz().distance(live_center.xz()) - live_radius >= limit
+                {
+                    continue;
+                }
+                if !frustum.intersects_aabb(min_p, max_p) {
+                    continue;
+                }
+                crate::gfx::draw_cloth_banner(b.index_start, b.index_count, &b.texture);
+            }
+        }
+    }
+
+    pub fn step_cloth(&mut self, dt: f32, focus_pos: Vec3) {
+        let Some(sim) = &mut self.banner_sim else {
+            return;
+        };
+        let dirty = sim.step(dt, focus_pos);
+        let verts = sim.gpu_verts();
+        for (start, count) in dirty {
+            let s = start as usize;
+            let e = s + count as usize;
+            crate::gfx::update_cloth_vertices(start, &verts[s..e]);
+        }
+    }
+
+    pub fn reset_cloth(&mut self) {
+        if let Some(sim) = &mut self.banner_sim {
+            let (start, count) = sim.reset();
+            let s = start as usize;
+            let e = s + count as usize;
+            crate::gfx::update_cloth_vertices(start, &sim.gpu_verts()[s..e]);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1147,7 +1406,8 @@ impl Scene {
         cockpit_view: bool,
         view_distance: ViewDistance,
     ) -> usize {
-        set_lighting(self.stage_lighting_for_car(effects, car));
+        let lighting = self.stage_lighting_for_car(effects, car, Some(terrain));
+        set_lighting(lighting);
         let frustum = Frustum::from_view_proj(view_proj);
         self.draw_world_pass(
             eye,
@@ -1166,17 +1426,12 @@ impl Scene {
         let forward = car.forward();
         let left = -forward.perp();
         let center = car.position.xz();
-        let csm_active = !shadows_disabled_env() && !lighting_classic_env();
         let center_ground_h = terrain
             .ground(center, ground_height)
             .map_or(ground_height, |hit| hit.height);
-        let ao_scale = if csm_active {
-            let lift = (ground_height - center_ground_h).max(0.0);
-            let ground_fade = (1.0 - lift / 0.85).clamp(0.0, 1.0);
-            0.28 * ground_fade
-        } else {
-            1.0
-        };
+        let lift = (ground_height - center_ground_h).max(0.0);
+        let ground_fade = (1.0 - lift / 0.85).clamp(0.0, 1.0);
+        let ao_scale = 0.28 * ground_fade;
         for (i, vertex) in self.shadow.vertices.iter_mut().enumerate() {
             let segments = usize::from(SHADOW_SEGMENTS);
             let ring = i / segments;
@@ -1281,10 +1536,12 @@ impl Scene {
         } else {
             draw_scene_car_parts(&self.car, &models, &self.solid, &self.transparent);
             self.mirrors.draw_wing_mirrors(&self.solid);
+            self.vehicle_lights.draw(pose, eye, &self.shell);
         }
         if let Some(exhaust) = &mut self.exhaust {
             exhaust.draw(pose, eye, exhaust_fraction, &self.shadow_material);
         }
+        self.solid.set_terrain_wetness(0.0_f32);
         self.effects.draw(
             effects,
             pose,
@@ -1586,6 +1843,7 @@ fn backdrop_plane_stays_below_negative_terrain_and_covers_stage_bounds() {
     use crate::drive::stage_model::StageVertex;
 
     let ground = vec![GroundMaterial {
+        name: "test_ground".to_owned(),
         repeat: false,
         texture: Vec::new(),
         vertices: vec![
@@ -1776,28 +2034,6 @@ fn sync_shell_preserves_rest_normals_on_undented_and_glass_parts() {
 }
 
 #[test]
-fn sky_palette_resolution_matches_clear_rain_and_snow() {
-    let palettes = HorizonPalettes::default();
-    let clear = resolve_sky_palette(&palettes, Weather::Clear);
-    assert!(
-        clear.zenith_lin.z > clear.zenith_lin.x * 5.0 && clear.zenith_lin.z > 0.8,
-        "clear zenith should be vivid blue, got {:?}",
-        clear.zenith_lin
-    );
-    assert!(clear.sun_vis > 0.9);
-    assert_eq!(clear.horizon_mesh_tint, WHITE);
-
-    let rain = resolve_sky_palette(&palettes, Weather::Rain(1.0));
-    assert!(rain.horizon_lin.length() < clear.horizon_lin.length() * 0.5);
-    assert_eq!(rain.sun_vis, 0.0);
-    assert!(rain.horizon_mesh_tint.r < 0.6);
-
-    let snow = resolve_sky_palette(&palettes, Weather::Snow(1.0));
-    assert!(snow.horizon_lin.x > 0.6 && snow.horizon_lin.z > 0.6);
-    assert_eq!(snow.sun_vis, 0.0);
-}
-
-#[test]
 fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
     assert!(
         horizon_bowl_top_elev_deg(Some(Stage::Australia))
@@ -1972,6 +2208,69 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
             "{name}: sector seam mismatch: {p_end_s0:?} vs {p_start_s1:?}"
         );
     }
+}
+
+#[test]
+fn compute_car_light_intensities_scales_with_headlights_brake_and_reverse() {
+    let (head_day, tail_day, rev_day) = compute_car_light_intensities(0.0, 0.0, 0.0, false);
+    assert_eq!(head_day, 0.0);
+    assert_eq!(tail_day, 0.0);
+    assert_eq!(rev_day, 0.0);
+
+    // Braking during daytime turns on brake lamps without turning on headlights.
+    let (head_day_brake, tail_day_brake, _) = compute_car_light_intensities(0.0, 0.0, 1.0, false);
+    assert_eq!(head_day_brake, 0.0);
+    assert!(tail_day_brake > 0.4);
+
+    // Night high-beam + reverse.
+    let (head_night, tail_night, rev_night) = compute_car_light_intensities(1.0, 1.0, 0.0, true);
+    assert!(head_night > 4.0);
+    assert!(tail_night > 0.2);
+    assert!(rev_night > 1.0);
+}
+
+#[test]
+fn brake_light_deadzone_is_binary_on_off() {
+    assert!(!brake_light_active(0.0));
+    assert!(!brake_light_active(0.02));
+    assert!(!brake_light_active(BRAKE_LIGHT_DEADZONE - 0.001));
+    assert!(brake_light_active(BRAKE_LIGHT_DEADZONE));
+    assert!(brake_light_active(0.05));
+    assert!(brake_light_active(1.0));
+}
+
+#[test]
+fn exhaust_flame_dynamic_light_tracks_particles_and_glow() {
+    let outlet = vec3(0.3, 0.25, -2.14);
+    assert_eq!(
+        exhaust_visuals::compute_exhaust_flame_light(outlet, &[], 0.0).3,
+        0.0
+    );
+
+    let particles = [exhaust_visuals::ExhaustParticle {
+        prev_position: vec3(0.3, 0.25, -2.1),
+        position: vec3(0.3, 0.25, -2.1),
+        velocity: Vec3::NEG_Z * 12.0,
+        base_size: 0.15,
+        intensity: 0.9,
+        age_s: 0.0,
+        lifetime_s: 0.12,
+        roll: 0.0,
+        seed: 0.0,
+    }];
+    let weak_particles = [exhaust_visuals::ExhaustParticle {
+        intensity: 0.25,
+        ..particles[0]
+    }];
+    let (pos, radius, color, intensity) =
+        exhaust_visuals::compute_exhaust_flame_light(outlet, &particles, 0.8);
+    let weak_intensity =
+        exhaust_visuals::compute_exhaust_flame_light(outlet, &weak_particles, 0.2).3;
+    assert!(intensity > 1.0 && intensity <= 2.8, "unexpected flame intensity {intensity}");
+    assert!(intensity > weak_intensity * 2.5, "expected strong ({intensity}) >> weak ({weak_intensity})");
+    assert_eq!(radius, 6.5);
+    assert!(pos.z < -2.0, "flame light should sit just behind exhaust, got {pos:?}");
+    assert!(color.x > color.y && color.y > color.z);
 }
 
 }

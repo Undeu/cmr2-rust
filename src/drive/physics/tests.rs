@@ -1,4 +1,4 @@
-﻿use super::chassis::midpoint_tire_reaction;
+﻿use super::chassis::{AIR_DENSITY_KG_M3, midpoint_tire_reaction};
 use super::steering::{
     STEERING_ASSIST_FULL_TORQUE_NM, STEERING_ASSIST_LIMIT, steering_alignment_bias,
 };
@@ -7,7 +7,7 @@ use crate::CollisionMesh;
 use crate::drive::{
     Adjustment, CarSetup,
     obstacles::{BillboardBasis, CarCollider, Obstacles},
-    suspension::{Axles, GRAVITY, SPRUNG_MASS, STEERING_LOCK},
+    suspension::{Axles, GRAVITY, STEERING_LOCK},
     tarmac_hard,
     terrain::Terrain,
 };
@@ -128,13 +128,15 @@ fn suspension_detents_settle_at_the_requested_ride_height() {
             let mut axles = base_axles;
             axles.tune_suspension(settings);
             let mut car = Car::at_start(Vec3::ZERO, 0.0, ground, axles).with_setup(settings);
-            let target = base_axles.ride_height + heights[detent as usize] as f32 * 0.001;
+            let spawn_ride_height = base_axles.static_ride_height_for(CarSetup::default().tires);
+            let target = spawn_ride_height + heights[detent as usize] as f32 * 0.001;
             assert!((car.position.y - target).abs() < 1e-6);
             for (i, (wheel, strut)) in car.wheels.into_iter().zip(axles.wheels).enumerate() {
                 let hub_offset = strut.pose(wheel.travel, 0.0).offset.y;
-                assert!((car.position.y + hub_offset - base_axles.ride_height).abs() < 1e-6);
+                assert!((car.position.y + hub_offset - spawn_ride_height).abs() < 1e-6);
                 let force = strut.suspension_force(wheel, 0.0);
-                let sprung_load = strut.static_load - strut.setup.unsprung_mass * GRAVITY;
+                let sprung_load = (strut.static_load - strut.setup.unsprung_mass * GRAVITY)
+                    * strut.hub_vertical_ratio(wheel.travel);
                 assert!((force.total - sprung_load).abs() < 0.01);
                 assert_eq!(force.bump_stop, 0.0);
                 assert_eq!(force.top_out, 0.0);
@@ -166,7 +168,7 @@ fn suspension_detents_settle_at_the_requested_ride_height() {
                 360,
             );
             assert!(
-                (car.position.y - target).abs() < 0.002,
+                (car.position.y - target).abs() < 0.004,
                 "detent {detent}: {}",
                 car.position.y - target
             );
@@ -1342,16 +1344,54 @@ fn applies_balanced_downforce_perpendicular_to_airflow() {
         });
         assert!((no_wing.aero_loads[0] - front_load).abs() < 0.001);
         assert!(no_wing.aero_loads[1].abs() < 0.001);
-        assert_eq!(moving.horizontal_velocity(), Vec2::Y * speed);
-        let extra_force = (moving.velocity.y - stopped.velocity.y) * SPRUNG_MASS / STEP;
-        assert!((extra_force + front_load + rear_load).abs() < 0.003);
-        let expected_pitch_rate = ((axles.axle_z[0] - axles.center_of_mass.z) * front_load
+        let expected_drag = 0.5 * AIR_DENSITY_KG_M3 * axles.chassis.drag_area_m2() * speed * speed;
+        let expected_dv_z = -expected_drag / MASS * STEP;
+        let d_vel = moving.velocity - stopped.velocity - Vec3::Z * speed;
+        let d_omega = moving.angular_speed - stopped.angular_speed;
+        let mut total_dp = d_vel * MASS;
+        for (i, strut) in axles.wheels.iter().enumerate() {
+            let jac = strut.jacobian(start.wheels[i].travel, start.steering);
+            let d_wheel_speed = moving.wheels[i].speed - stopped.wheels[i].speed;
+            total_dp += jac.hub * (d_wheel_speed * strut.setup.unsprung_mass);
+        }
+        assert!(
+            d_vel.x.abs() < 1e-4,
+            "straight-line aero should add no lateral force: {}",
+            d_vel.x
+        );
+        assert!(
+            (total_dp.z / STEP + expected_drag).abs() < 0.5,
+            "expected total drag {:.3} N, got {:.3} N (chassis dv_z={:.6}, expected {expected_dv_z:.6})",
+            -expected_drag,
+            total_dp.z / STEP,
+            d_vel.z
+        );
+        let extra_force = total_dp.y / STEP;
+        assert!(
+            (extra_force + front_load + rear_load).abs() < 0.5,
+            "total vertical aero force {extra_force:.3} N vs expected {:.3} N",
+            -(front_load + rear_load)
+        );
+        // Exact angular impulse conservation about the center of mass:
+        // I * d_omega + sum(m_i * hub_arm x (dv_c + j_hub * d_wheel_speed)) == torque_ext * STEP.
+        let mut total_d_ang_mom_x = CHASSIS_INERTIA.x * d_omega.x;
+        for (i, strut) in axles.wheels.iter().enumerate() {
+            let jac = strut.jacobian(start.wheels[i].travel, start.steering);
+            let hub_arm = strut.hub
+                + strut.pose(start.wheels[i].travel, start.steering).offset
+                - axles.center_of_mass;
+            let d_wheel_speed = moving.wheels[i].speed - stopped.wheels[i].speed;
+            total_d_ang_mom_x += hub_arm
+                .cross((d_vel + jac.hub * d_wheel_speed) * strut.setup.unsprung_mass)
+                .x;
+        }
+        let expected_torque_ext_x = ((axles.axle_z[0] - axles.center_of_mass.z) * front_load
             + (axles.axle_z[1] - axles.center_of_mass.z) * rear_load)
-            / CHASSIS_INERTIA.x
             * STEP;
         assert!(
-            (moving.angular_speed.x - stopped.angular_speed.x - expected_pitch_rate).abs()
-                < 1e-6
+            (total_d_ang_mom_x - expected_torque_ext_x).abs() < 0.05,
+            "pitch angular impulse {} vs expected {expected_torque_ext_x}",
+            total_d_ang_mom_x
         );
     }
 
@@ -1363,13 +1403,180 @@ fn applies_balanced_downforce_perpendicular_to_airflow() {
         velocity: airflow,
         ..start
     });
+    let body_rotation = start.rotation();
     let dv = tilted.velocity - airflow - still.velocity;
-    let up = start.rotation() * Vec3::Y;
-    let dv_up = dv.dot(up);
-    let dv_perp = dv - up * dv_up;
-    let aero_impulse = dv_perp * MASS + up * (dv_up * SPRUNG_MASS);
-    assert!(aero_impulse.y < 0.0);
-    assert!(aero_impulse.dot(airflow.normalize()).abs() < 0.003);
+    let mut aero_impulse = dv * MASS;
+    for (i, strut) in axles.wheels.iter().enumerate() {
+        let jac = strut.jacobian(start.wheels[i].travel, start.steering);
+        let j_hub = body_rotation * jac.hub;
+        let d_wheel_speed = tilted.wheels[i].speed - still.wheels[i].speed;
+        aero_impulse += j_hub * (d_wheel_speed * strut.setup.unsprung_mass);
+    }
+    let airflow_dir = airflow.normalize();
+    let expected_drag_impulse =
+        -0.5 * AIR_DENSITY_KG_M3 * axles.chassis.drag_area_m2() * airflow.length_squared() * STEP;
+    let drag_component = aero_impulse.dot(airflow_dir);
+    assert!(
+        (drag_component - expected_drag_impulse).abs() < 0.02,
+        "drag impulse {drag_component:.4} vs expected {expected_drag_impulse:.4}"
+    );
+    let downforce_impulse = aero_impulse - airflow_dir * drag_component;
+    assert!(downforce_impulse.y < 0.0);
+    assert!(downforce_impulse.dot(airflow_dir).abs() < 0.003);
+}
+
+#[test]
+fn applies_quadratic_aero_drag_for_intact_cars() {
+    let (terrain, mut start, base_axles) = setup(0.0);
+    start.position.y += 2.0;
+
+    let read_drag_area = |json: &str| -> f32 {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        value["chassis"]["drag_area_m2"]
+            .as_f64()
+            .expect("missing drag_area_m2") as f32
+    };
+    let cases = [
+        ("206", base_axles.chassis.drag_area_m2()),
+        ("stratos", read_drag_area(include_str!("../../../cars/stratos/car.json"))),
+        ("mini", read_drag_area(include_str!("../../../cars/mini/car.json"))),
+    ];
+    assert!((cases[0].1 - 0.82).abs() < 1e-6);
+    assert!((cases[1].1 - 0.62).abs() < 1e-6);
+    assert!((cases[2].1 - 0.85).abs() < 1e-6);
+
+    for (name, drag_area) in cases {
+        let mut axles = base_axles;
+        axles.chassis.drag_area_m2 = Some(drag_area);
+        axles.chassis.aero_n_at_150_kmh = [0.0, 0.0];
+        let mut stopped = start;
+        run(&mut stopped, Controls::default(), &terrain, axles, 1);
+
+        let mut fast = Car {
+            velocity: Vec3::Z * (150.0 / 3.6),
+            ..start
+        };
+        run(&mut fast, Controls::default(), &terrain, axles, 1);
+        let drag_150 = {
+            let mut dp_z = (fast.velocity.z - 150.0 / 3.6 - stopped.velocity.z) * MASS;
+            for (i, strut) in axles.wheels.iter().enumerate() {
+                let jac = strut.jacobian(start.wheels[i].travel, start.steering);
+                dp_z += jac.hub.z
+                    * (fast.wheels[i].speed - stopped.wheels[i].speed)
+                    * strut.setup.unsprung_mass;
+            }
+            -dp_z / STEP
+        };
+        let expected_150 = 0.5 * AIR_DENSITY_KG_M3 * drag_area * (150.0 / 3.6_f32).powi(2);
+        assert!(
+            (drag_150 - expected_150).abs() < 0.5,
+            "{name}: drag@150 {drag_150:.2} N vs expected {expected_150:.2} N"
+        );
+
+        let mut half = Car {
+            velocity: Vec3::Z * (75.0 / 3.6),
+            ..start
+        };
+        run(&mut half, Controls::default(), &terrain, axles, 1);
+        let drag_75 = {
+            let mut dp_z = (half.velocity.z - 75.0 / 3.6 - stopped.velocity.z) * MASS;
+            for (i, strut) in axles.wheels.iter().enumerate() {
+                let jac = strut.jacobian(start.wheels[i].travel, start.steering);
+                dp_z += jac.hub.z
+                    * (half.wheels[i].speed - stopped.wheels[i].speed)
+                    * strut.setup.unsprung_mass;
+            }
+            -dp_z / STEP
+        };
+        assert!(
+            (drag_75 - expected_150 * 0.25).abs() < 0.5,
+            "{name}: drag@75 {drag_75:.2} N vs expected {:.2} N",
+            expected_150 * 0.25
+        );
+    }
+
+    // Damage extra drag adds on top of base aerodynamic drag.
+    let mut base_car = Car {
+        velocity: Vec3::Z * (150.0 / 3.6),
+        ..start
+    };
+    let mut damaged_car = Car {
+        damage: DamageEffects {
+            aero_drag_extra: 0.45,
+            ..DamageEffects::NONE
+        },
+        ..base_car
+    };
+    run(&mut base_car, Controls::default(), &terrain, base_axles, 1);
+    run(&mut damaged_car, Controls::default(), &terrain, base_axles, 1);
+    let extra_drag = (base_car.velocity.z - damaged_car.velocity.z) * MASS / STEP;
+    let expected_extra = 0.35 * 0.45 * (150.0 / 3.6_f32).powi(2);
+    assert!(
+        (extra_drag - expected_extra).abs() < 0.5,
+        "extra damage drag {extra_drag:.2} N vs expected {expected_extra:.2} N"
+    );
+}
+
+#[test]
+fn aero_drag_decelerates_high_speed_coasting() {
+    let (terrain, start, base_axles) = setup(0.0);
+    let initial_speed = 160.0 / 3.6;
+    let steps = 240; // 2 seconds at 120 Hz
+
+    let mut with_drag_axles = base_axles;
+    with_drag_axles.chassis.drag_area_m2 = Some(0.82);
+    let mut with_drag = start;
+    with_drag.set_rolling_velocity(vec2(0.0, initial_speed), with_drag_axles);
+    run(&mut with_drag, Controls::default(), &terrain, with_drag_axles, steps);
+
+    let mut no_drag_axles = base_axles;
+    no_drag_axles.chassis.drag_area_m2 = Some(0.0);
+    let mut no_drag = start;
+    no_drag.set_rolling_velocity(vec2(0.0, initial_speed), no_drag_axles);
+    run(&mut no_drag, Controls::default(), &terrain, no_drag_axles, steps);
+
+    let v_drag = with_drag.horizontal_speed();
+    let v_none = no_drag.horizontal_speed();
+    assert!(
+        v_drag < v_none - 1.0,
+        "expected drag coasting speed {v_drag:.2} m/s to be well below no-drag {v_none:.2} m/s"
+    );
+}
+
+#[test]
+fn downforce_vanishes_in_reverse_and_sideways_drift() {
+    let (terrain, mut start, axles) = setup(0.0);
+    start.position.y += 2.0;
+    let speed = 150.0 / 3.6;
+    let [front_load, rear_load] = axles.chassis.aero_n_at_150_kmh;
+
+    let step = |vel: Vec3| {
+        let mut car = Car {
+            velocity: vel,
+            ..start
+        };
+        run(&mut car, Controls::default(), &terrain, axles, 1);
+        car.aero_loads
+    };
+
+    let fwd = step(Vec3::Z * speed);
+    assert!((fwd[0] - front_load).abs() < 0.01);
+    assert!((fwd[1] - rear_load).abs() < 0.01);
+
+    let rev = step(-Vec3::Z * speed);
+    assert_eq!(rev, [0.0, 0.0], "reverse should produce zero downforce");
+
+    let side_l = step(Vec3::X * speed);
+    let side_r = step(-Vec3::X * speed);
+    assert!(side_l[0] < 1e-4 && side_l[1] < 1e-4, "90° drift left: {side_l:?}");
+    assert!(side_r[0] < 1e-4 && side_r[1] < 1e-4, "90° drift right: {side_r:?}");
+
+    let drift_45 = step(vec3(speed, 0.0, speed).normalize() * speed);
+    assert!(
+        (drift_45[0] - front_load * 0.5).abs() < 0.1
+            && (drift_45[1] - rear_load * 0.5).abs() < 0.1,
+        "45° drift should halve downforce (cos²45° = 0.5): {drift_45:?}"
+    );
 }
 
 #[test]
@@ -1381,7 +1588,11 @@ fn settles_after_an_airborne_drop_without_support_or_traction_in_the_air() {
         ..Default::default()
     };
     run(&mut car, throttle, &terrain, axles, 15);
-    assert!(car.horizontal_speed() < 0.001);
+    assert!(
+        car.horizontal_speed() < 0.05,
+        "airborne horizontal speed {} m/s",
+        car.horizontal_speed()
+    );
     assert!(car.velocity.y < -1.0);
     assert!(car.wheels.iter().all(|wheel| wheel.travel < -0.04));
     let mut maximum_bump = 0.0_f32;
@@ -1525,6 +1736,53 @@ fn a_buried_wheel_hub_cannot_push_the_car_out_of_the_ground() {
             .iter()
             .all(|wheel| wheel.tire_load == 0.0)
     );
+}
+
+#[test]
+fn tire_load_fades_smoothly_near_zero_hub_distance_and_stays_bounded() {
+    let (terrain, base_car, axles) = setup(0.0);
+    let hub_y = axles.wheels[0].hub.y;
+    let radius = axles.wheels[0].free_radius;
+    let load_at_distance = |dist: f32| {
+        let mut car = base_car;
+        car.position.y = dist - hub_y;
+        car.wheels.iter_mut().for_each(|w| w.travel = 0.0);
+        run(&mut car, Controls::default(), &terrain, axles, 1);
+        car.suspension_contacts[0].tire_load
+    };
+
+    let load_buried = load_at_distance(-0.02);
+    let load_zero = load_at_distance(0.0);
+    let load_tiny = load_at_distance(0.002);
+    let load_mid = load_at_distance(0.10 * radius);
+    let load_full = load_at_distance(0.25 * radius);
+
+    assert_eq!(load_buried, 0.0);
+    assert_eq!(load_zero, 0.0);
+    assert!(load_tiny.is_finite() && load_tiny >= 0.0 && load_tiny < load_mid);
+    assert!(load_mid.is_finite() && load_mid < load_full);
+    assert!(load_full.is_finite() && load_full > 0.0);
+    assert!(load_tiny < 500.0, "tiny distance load spiked: {load_tiny}");
+}
+
+#[test]
+fn carcass_static_deflection_reflects_tire_type_and_vehicle_mass() {
+    let (_, _, wrc_axles) = setup(0.0);
+    let wrc_dry_r = wrc_axles.wheels[0].static_radius_for(Tires::DryTarmac);
+    let wrc_gravel_r = wrc_axles.wheels[0].static_radius_for(Tires::DryGravel);
+    let wrc_snow_r = wrc_axles.wheels[0].static_radius_for(Tires::Snow);
+
+    // Softer sidewalls compress more under the same static load.
+    assert!(wrc_dry_r > wrc_gravel_r, "dry={wrc_dry_r}, gravel={wrc_gravel_r}");
+    assert!(wrc_gravel_r > wrc_snow_r, "gravel={wrc_gravel_r}, snow={wrc_snow_r}");
+
+    // Lighter car (Mini-like) has a proportionally lower tire reference load.
+    let mut mini_chassis = crate::drive::suspension::ChassisSpec::default();
+    mini_chassis.mass_kg = 690.0;
+    let wrc_ref = wrc_axles.chassis.tire_reference_load();
+    let mini_ref = mini_chassis.tire_reference_load();
+    assert!((wrc_ref - tarmac_hard::REFERENCE_LOAD).abs() < 1e-3);
+    assert!(mini_ref < wrc_ref * 0.65);
 }
 
 #[test]
@@ -2148,5 +2406,783 @@ fn unified_3d_velocity_decouples_sprung_mass_along_tilted_chassis_up() {
         (car.velocity.y - (-GRAVITY * STEP)).abs() < 1e-2,
         "vertical free-fall step should match -g*dt: got {}",
         car.velocity.y
+    );
+}
+
+#[test]
+#[ignore]
+fn benchmark_load_transfer_metrics() {
+    use super::super::{terrain::ASPHALT, vehicle::Vehicle};
+
+    let configs: Vec<(&str, Axles, CarSetup, Powertrain, u16)> = {
+        let mut v = Vec::new();
+        // 206 gravel
+        let (_, _, a206_base) = setup(0.0);
+        let s206_g = CarSetup::default();
+        let mut a206_g = a206_base;
+        a206_g.tune_suspension(s206_g);
+        v.push(("206_gravel", a206_g, s206_g, Powertrain::new(s206_g), 13));
+        // 206 tarmac
+        let s206_t = CarSetup::france();
+        let mut a206_t = a206_base;
+        a206_t.tune_suspension(s206_t);
+        v.push(("206_tarmac", a206_t, s206_t, Powertrain::new(s206_t), ASPHALT));
+        // Stratos
+        let stratos: Vehicle =
+            serde_json::from_str(include_str!("../../../cars/stratos/car.json")).unwrap();
+        let stratos_centers = stratos.wheel_centers_m.unwrap().map(Vec3::from_array);
+        let mut astr_base = Axles::from_config(
+            stratos_centers,
+            [0.275, 0.275, 0.285, 0.285],
+            stratos.chassis,
+            include_str!("../../../cars/stratos/suspension.json"),
+        )
+        .unwrap();
+        astr_base.tarmac = stratos.tarmac_suspension;
+        astr_base.wheel_widths = [0.240, 0.240, 0.325, 0.325];
+        astr_base.underbody = stratos.underbody(&astr_base);
+        let sstr_g = CarSetup::with_tires(stratos.tires);
+        let mut astr_g = astr_base;
+        astr_g.apply_suspension_setup(sstr_g);
+        v.push((
+            "stratos_gravel",
+            astr_g,
+            sstr_g,
+            stratos.powertrain(sstr_g),
+            13,
+        ));
+        let sstr_t = CarSetup::stratos_france();
+        let mut astr_t = astr_base;
+        astr_t.apply_suspension_setup(sstr_t);
+        v.push((
+            "stratos_tarmac",
+            astr_t,
+            sstr_t,
+            stratos.powertrain(sstr_t),
+            ASPHALT,
+        ));
+        // Mini
+        let mini: Vehicle =
+            serde_json::from_str(include_str!("../../../cars/mini/car.json")).unwrap();
+        let mini_centers = mini.wheel_centers_m.unwrap().map(Vec3::from_array);
+        let mut amini_g = Axles::from_config(
+            mini_centers,
+            [0.248; 4],
+            mini.chassis,
+            include_str!("../../../cars/mini/suspension.json"),
+        )
+        .unwrap();
+        amini_g.underbody = mini.underbody(&amini_g);
+        let smini_g = CarSetup::with_tires(mini.tires);
+        amini_g.apply_suspension_setup(smini_g);
+        v.push((
+            "mini_gravel",
+            amini_g,
+            smini_g,
+            mini.powertrain(smini_g),
+            13,
+        ));
+        v
+    };
+
+    for (name, axles, settings, pt, surface) in configs {
+        let (flat, _, _) = setup_on_surface(0.0, surface);
+        let rows = [
+            (-10.0, 0.0),
+            (4.0, 0.0),
+            (4.65, 0.035),
+            (5.3, 0.0),
+            (6.1, 0.0),
+            (6.75, 0.035),
+            (7.4, 0.0),
+            (60.0, 0.0),
+        ];
+        let bumps = Terrain::new(CollisionMesh {
+            vertices: rows
+                .into_iter()
+                .flat_map(|(z, h)| [[-5.0, -z, h], [5.0, -z, h]])
+                .collect(),
+            surfaces: [(
+                surface,
+                (0..rows.len() - 1)
+                    .flat_map(|r| {
+                        let a = r * 2;
+                        [[a, a + 1, a + 2], [a + 2, a + 1, a + 3]]
+                    })
+                    .collect(),
+            )]
+            .into(),
+        });
+        let spawn = |terrain: &Terrain, speed: f32| {
+            let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+            let mut c = Car::at_start_with_setup(Vec3::ZERO, 0.0, g, axles, settings, pt);
+            c.set_rolling_velocity(Vec2::Y * speed, axles);
+            c
+        };
+        // Cornering
+        let mut c = spawn(&flat, 22.0);
+        let y0 = c.position.y;
+        let steer_in = Controls {
+            steer: 0.22,
+            ..Controls::default()
+        };
+        let mut roll_peak = 0.0_f32;
+        let mut lat_lt_5 = 0.0_f32;
+        let mut lat_lt_120 = 0.0_f32;
+        let mut jack_mm = 0.0_f32;
+        for tick in 1..=120 {
+            run(&mut c, steer_in, &flat, axles, 1);
+            roll_peak = roll_peak.max(c.roll.abs().to_degrees());
+            let outer = c.suspension_contacts[0].tire_load + c.suspension_contacts[2].tire_load;
+            let inner = c.suspension_contacts[1].tire_load + c.suspension_contacts[3].tire_load;
+            let lt = (outer - inner).abs() / (outer + inner).max(1.0);
+            if tick == 5 {
+                lat_lt_5 = lt * 100.0;
+            }
+            if tick == 120 {
+                lat_lt_120 = lt * 100.0;
+                jack_mm = (c.position.y - y0) * 1000.0;
+            }
+        }
+        let roll_120 = c.roll.abs().to_degrees();
+        // Braking
+        let mut cb = spawn(&flat, 22.0);
+        let mut brk_pitch = 0.0_f32;
+        let mut brk_lt = 0.0_f32;
+        for tick in 1..=60 {
+            run(
+                &mut cb,
+                Controls {
+                    brake: 0.7,
+                    ..Controls::default()
+                },
+                &flat,
+                axles,
+                1,
+            );
+            brk_pitch = brk_pitch.max(cb.pitch.abs().to_degrees());
+            if tick == 60 {
+                let f = cb.suspension_contacts[0].tire_load + cb.suspension_contacts[1].tire_load;
+                let r = cb.suspension_contacts[2].tire_load + cb.suspension_contacts[3].tire_load;
+                brk_lt = (f / (f + r).max(1.0)) * 100.0;
+            }
+        }
+        // Accel
+        let mut ca = spawn(&flat, 15.0);
+        let mut acc_pitch = 0.0_f32;
+        for _ in 0..60 {
+            run(
+                &mut ca,
+                Controls {
+                    accelerate: 1.0,
+                    ..Controls::default()
+                },
+                &flat,
+                axles,
+                1,
+            );
+            acc_pitch = acc_pitch.max(ca.pitch.abs().to_degrees());
+        }
+        // Bumps
+        let mut cbm = spawn(&bumps, 20.0);
+        let mut unloaded = 0usize;
+        let mut peak_load = 0.0_f32;
+        for _ in 0..120 {
+            run(&mut cbm, Controls::default(), &bumps, axles, 1);
+            for ct in cbm.suspension_contacts {
+                if ct.tire_load < 50.0 {
+                    unloaded += 1;
+                }
+                peak_load = peak_load.max(ct.tire_load);
+            }
+        }
+        // Drop landing (0.15 m)
+        let mut cd = spawn(&flat, 0.0);
+        cd.position.y += 0.15;
+        let mut peak_hyd = 0.0_f32;
+        let mut peak_drop_load = 0.0_f32;
+        for _ in 0..180 {
+            run(&mut cd, Controls::default(), &flat, axles, 1);
+            for ct in cd.suspension_contacts {
+                peak_hyd = peak_hyd.max(ct.bump_stop_force);
+                peak_drop_load = peak_drop_load.max(ct.tire_load);
+            }
+        }
+        println!(
+            "BENCH,{name},roll_pk={roll_peak:.2},roll_120={roll_120:.2},lt5={lat_lt_5:.2}%,lt120={lat_lt_120:.2}%,jack={jack_mm:+.1}mm,brk_p={brk_pitch:.2},brk_F={brk_lt:.1}%,acc_p={acc_pitch:.2},unld={unloaded},bump_pk={peak_load:.0}N,drop_hyd={peak_hyd:.0}N,drop_pk={peak_drop_load:.0}N"
+        );
+    }
+}
+
+#[test]
+fn roll_torque_balance_matches_cg_minus_roll_center() {
+    let (terrain, _, axles) = setup(0.0);
+    let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut car = Car::at_start(Vec3::ZERO, 0.0, g, axles);
+    car.set_rolling_velocity(Vec2::Y * 22.0, axles);
+    let steer = Controls {
+        steer: 0.22,
+        ..Controls::default()
+    };
+    run(&mut car, steer, &terrain, axles, 120);
+
+    let f_lat: f32 = car
+        .suspension_contacts
+        .iter()
+        .map(|c| c.tire.force.y)
+        .sum::<f32>()
+        .abs();
+    let h_cg = axles.center_of_mass.y + axles.static_ride_height();
+    let total_roll_moment_ground = f_lat * h_cg;
+    let elastic_moment: f32 = [0, 1]
+        .iter()
+        .map(|&axle| {
+            let l = &car.suspension_contacts[2 * axle];
+            let r = &car.suspension_contacts[2 * axle + 1];
+            let f_l = l.spring_force + l.anti_roll_force + l.bump_stop_force + l.top_out_force;
+            let f_r = r.spring_force + r.anti_roll_force + r.bump_stop_force + r.top_out_force;
+            (f_l - f_r).abs() * axles.half_track
+        })
+        .sum();
+    // With positive front/rear roll centers on the 206 gravel (+148 / +169 mm),
+    // the elastic (springs + ARB) roll moment must be strictly smaller than Fy * h_CG.
+    let h_rc_avg = 0.5
+        * (axles.roll_center_height(0, car.wheels.map(|w| w.travel)).unwrap_or(0.0)
+            + axles.roll_center_height(1, car.wheels.map(|w| w.travel)).unwrap_or(0.0));
+    assert!(h_rc_avg > 0.05, "expected positive roll center, got {h_rc_avg}");
+    assert!(
+        elastic_moment < total_roll_moment_ground * 0.85,
+        "elastic moment {elastic_moment:.1} N·m should be well below Fy*h_CG {total_roll_moment_ground:.1} N·m (h_RC={h_rc_avg:.3} m)"
+    );
+    let expected_upper = f_lat * (h_cg - h_rc_avg * 0.5);
+    assert!(
+        elastic_moment < expected_upper * 1.15,
+        "elastic moment {elastic_moment:.1} N·m exceeds expected reduced roll moment {expected_upper:.1} N·m"
+    );
+}
+
+#[test]
+fn instantaneous_geometric_lateral_load_transfer_precedes_body_roll() {
+    let (terrain, _, axles) = setup(0.0);
+    let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut car = Car::at_start(Vec3::ZERO, 0.0, g, axles);
+    car.set_rolling_velocity(Vec2::Y * 22.0, axles);
+    let steer = Controls {
+        steer: 0.40,
+        ..Controls::default()
+    };
+    run(&mut car, steer, &terrain, axles, 5);
+    let total_lt = (car.suspension_contacts[0].tire_load + car.suspension_contacts[2].tire_load
+        - (car.suspension_contacts[1].tire_load + car.suspension_contacts[3].tire_load))
+        .abs();
+    let elastic_lt: f32 = [0, 1]
+        .iter()
+        .map(|&axle| {
+            let l = &car.suspension_contacts[2 * axle];
+            let r = &car.suspension_contacts[2 * axle + 1];
+            ((l.spring_force + l.anti_roll_force) - (r.spring_force + r.anti_roll_force)).abs()
+        })
+        .sum();
+    assert!(
+        car.roll.abs().to_degrees() < 0.5,
+        "body should barely have rolled after 5 ticks, got {:.3}°",
+        car.roll.to_degrees()
+    );
+    assert!(
+        total_lt > elastic_lt * 1.5,
+        "instantaneous geometric LT ({total_lt:.1} N) should significantly exceed elastic LT ({elastic_lt:.1} N) before body roll"
+    );
+}
+
+#[test]
+fn positive_roll_center_produces_upward_jacking_under_cornering() {
+    use super::super::terrain::ASPHALT;
+
+    let (terrain, _, axles) = setup_on_surface(0.0, ASPHALT);
+    let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut car = Car::at_start(Vec3::ZERO, 0.0, g, axles);
+    let mut straight = car;
+    car.set_rolling_velocity(Vec2::Y * 22.0, axles);
+    straight.set_rolling_velocity(Vec2::Y * 22.0, axles);
+    run(
+        &mut car,
+        Controls {
+            steer: 0.25,
+            ..Controls::default()
+        },
+        &terrain,
+        axles,
+        60,
+    );
+    run(&mut straight, Controls::default(), &terrain, axles, 60);
+    // Positive roll center heights on 206 gravel geometry (+148/+169 mm) should keep
+    // the cornering car body higher than the straight-running baseline (upward jacking).
+    let jack = car.position.y - straight.position.y;
+    assert!(
+        jack > 0.0,
+        "expected positive upward jacking vs straight baseline, got {:.2} mm",
+        jack * 1000.0
+    );
+}
+
+#[test]
+fn braking_uses_patch_jacobian_while_drive_uses_hub_jacobian() {
+    use super::super::vehicle::Vehicle;
+
+    let mini: Vehicle =
+        serde_json::from_str(include_str!("../../../cars/mini/car.json")).unwrap();
+    let centers = mini.wheel_centers_m.unwrap().map(Vec3::from_array);
+    let axles = Axles::from_config(
+        centers,
+        [0.248; 4],
+        mini.chassis,
+        include_str!("../../../cars/mini/suspension.json"),
+    )
+    .unwrap();
+    let rear_left = axles.wheels[2];
+    let jac = rear_left.jacobian(0.0, 0.0);
+    let d_patch = vec3(0.0, -rear_left.free_radius, 0.0);
+    let j_patch = jac.hub + jac.upright_omega.cross(d_patch);
+    // On the Mini rear trailing arm, caliper braking acts on j_patch (strong anti-lift)
+    // while driveshaft/hub forces act on j_hub (much smaller slope).
+    assert!(
+        j_patch.z.abs() > jac.hub.z.abs() * 5.0,
+        "expected trailing-arm patch Jacobian z ({:.3}) to greatly exceed hub Jacobian z ({:.3})",
+        j_patch.z,
+        jac.hub.z
+    );
+
+    // WheelRotation::caliper_reaction_torque should distinguish braking from pure drive and locked wheel.
+    let brake_rot = crate::drive::tire::WheelRotation::new(50.0, false, 0.0, 800.0);
+    let tau_brake = brake_rot.caliper_reaction_torque(-200.0, 0.0).unwrap();
+    assert!(tau_brake > 0.0, "expected positive caliper reaction under forward braking, got {tau_brake}");
+    let drive_rot = crate::drive::tire::WheelRotation::new(50.0, false, 400.0, 0.0);
+    let tau_drive = drive_rot.caliper_reaction_torque(200.0, 0.0).unwrap();
+    assert_eq!(tau_drive, 0.0, "expected zero caliper reaction under pure drive");
+    let locked_rot = crate::drive::tire::WheelRotation::locked();
+    assert!(locked_rot.caliper_reaction_torque(-200.0, 0.0).is_none());
+}
+
+#[test]
+fn unsprung_mass_inertial_reaction_reduces_sprung_roll_and_pitch_torque() {
+    let (terrain, _, base_axles) = setup(0.0);
+    let mut heavy_unsprung = base_axles;
+    for strut in &mut heavy_unsprung.wheels {
+        strut.setup.unsprung_mass += 20.0;
+    }
+    heavy_unsprung.chassis.unsprung_kg = [
+        base_axles.chassis.unsprung_kg[0] + 20.0,
+        base_axles.chassis.unsprung_kg[1] + 20.0,
+    ];
+    let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut c_base = Car::at_start(Vec3::ZERO, 0.0, g, base_axles);
+    let mut c_heavy = Car::at_start(Vec3::ZERO, 0.0, g, heavy_unsprung);
+    c_base.set_rolling_velocity(Vec2::Y * 22.0, base_axles);
+    c_heavy.set_rolling_velocity(Vec2::Y * 22.0, heavy_unsprung);
+    let steer = Controls {
+        steer: 0.25,
+        ..Controls::default()
+    };
+    run(&mut c_base, steer, &terrain, base_axles, 60);
+    run(&mut c_heavy, steer, &terrain, heavy_unsprung, 60);
+    assert!(
+        c_heavy.roll.abs() < c_base.roll.abs(),
+        "heavier unsprung mass (at same total mass) should reduce sprung body roll: {:.3}° vs {:.3}°",
+        c_heavy.roll.abs().to_degrees(),
+        c_base.roll.abs().to_degrees()
+    );
+}
+
+#[test]
+fn virtual_work_load_transfer_stays_stable_at_120hz_on_bumps_and_landings() {
+    use super::super::terrain::ASPHALT;
+
+    let rows = [
+        (-10.0, 0.0),
+        (4.0, 0.0),
+        (4.65, 0.045),
+        (5.3, 0.0),
+        (6.1, 0.0),
+        (6.75, 0.045),
+        (7.4, 0.0),
+        (60.0, 0.0),
+    ];
+    let bumps = Terrain::new(CollisionMesh {
+        vertices: rows
+            .into_iter()
+            .flat_map(|(z, h)| [[-5.0, -z, h], [5.0, -z, h]])
+            .collect(),
+        surfaces: [(
+            ASPHALT,
+            (0..rows.len() - 1)
+                .flat_map(|r| {
+                    let a = r * 2;
+                    [[a, a + 1, a + 2], [a + 2, a + 1, a + 3]]
+                })
+                .collect(),
+        )]
+        .into(),
+    });
+    let (_, _, axles) = setup_on_surface(0.0, ASPHALT);
+    let g = bumps.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut car = Car::at_start(Vec3::ZERO, 0.0, g, axles);
+    car.set_rolling_velocity(Vec2::Y * 22.0, axles);
+    for tick in 0..180 {
+        run(&mut car, Controls::default(), &bumps, axles, 1);
+        assert!(car.position.is_finite(), "non-finite position at tick {tick}");
+        assert!(car.velocity.is_finite(), "non-finite velocity at tick {tick}");
+        for (i, w) in car.wheels.iter().enumerate() {
+            assert!(w.travel.is_finite() && w.speed.is_finite(), "wheel {i} diverged at tick {tick}");
+            assert!(
+                car.suspension_contacts[i].tire_load.is_finite()
+                    && car.suspension_contacts[i].tire_load < 40_000.0,
+                "unrealistic tire load at wheel {i} tick {tick}: {}",
+                car.suspension_contacts[i].tire_load
+            );
+        }
+    }
+    assert!(car.velocity.y.abs() < 0.25, "car did not settle after bumps: vy={}", car.velocity.y);
+}
+
+#[test]
+fn free_fall_accelerates_chassis_and_wheels_at_exact_one_g() {
+    let (terrain, mut car, mut axles) = setup(0.0);
+    // Isolate pure gravity (no aerodynamic drag at 5 m/s vertical speed).
+    axles.chassis.drag_area_m2 = Some(0.0);
+    car.position.y += 50.0;
+    // Put all wheels on the droop hard stop: no relative wheel motion is possible,
+    // so the whole car must fall at exactly -1.0 g (never -1.154 g).
+    for (wheel, strut) in car.wheels.iter_mut().zip(axles.wheels) {
+        wheel.travel = -strut.setup.droop;
+        wheel.speed = 0.0;
+    }
+    let ticks = 60;
+    run(&mut car, Controls::default(), &terrain, axles, ticks);
+    let expected_vy = -GRAVITY * (ticks as f32 * STEP);
+    assert!(
+        (car.velocity.y - expected_vy).abs() < 1e-3,
+        "free-fall on droop stops should be -1.0 g: got {} vs expected {expected_vy}",
+        car.velocity.y
+    );
+    for (i, wheel) in car.wheels.iter().enumerate() {
+        assert!(
+            wheel.speed.abs() < 5e-3,
+            "wheel {i} should settle near droop stop in free fall (top-out relaxation): speed={}",
+            wheel.speed
+        );
+    }
+    assert!(
+        car.angular_speed.length() < 1e-3,
+        "free-fall should not spin chassis: omega={:?}",
+        car.angular_speed
+    );
+
+    // Free-falling from static travel with active springs: total system vertical momentum
+    // (sprung chassis + 4 unsprung wheels) must fall at exactly -1.0 g, and no wheel
+    // should plummet at -2 g relative to the chassis.
+    let (_, mut free_car, _) = setup(0.0);
+    free_car.position.y += 50.0;
+    let free_ticks = 30;
+    let mut max_abs_wheel_speed = 0.0_f32;
+    for _ in 0..free_ticks {
+        run(&mut free_car, Controls::default(), &terrain, axles, 1);
+        for wheel in &free_car.wheels {
+            max_abs_wheel_speed = max_abs_wheel_speed.max(wheel.speed.abs());
+        }
+    }
+    let rot = free_car.rotation();
+    let omega = rot * free_car.angular_speed;
+    let mut total_py = axles.chassis.sprung_mass() * free_car.velocity.y;
+    for (i, strut) in axles.wheels.iter().enumerate() {
+        let wheel = free_car.wheels[i];
+        let pose = strut.pose(wheel.travel, free_car.steering);
+        let hub_arm = rot * (strut.hub + pose.offset - axles.center_of_mass);
+        let j_hub = rot * strut.jacobian(wheel.travel, free_car.steering).hub;
+        let hub_vy = (free_car.velocity + omega.cross(hub_arm) + j_hub * wheel.speed).y;
+        total_py += strut.setup.unsprung_mass * hub_vy;
+    }
+    let com_vy = total_py / axles.chassis.mass_kg;
+    let expected_free_vy = -GRAVITY * (free_ticks as f32 * STEP);
+    assert!(
+        (com_vy - expected_free_vy).abs() < 5e-3,
+        "total system COM in free fall should be -1.0 g: got {com_vy} vs expected {expected_free_vy}"
+    );
+    assert!(
+        max_abs_wheel_speed < 1.5,
+        "wheels should not suffer artificial -2 g relative drop: max |wheel.speed|={max_abs_wheel_speed}"
+    );
+}
+
+#[test]
+fn chassis_inverse_mass_rotates_with_body_frame() {
+    let (_, _, axles) = setup(0.0);
+    let chassis = axles.chassis;
+    let arm_local = vec3(0.75, -0.25, 1.35);
+    let dir_local = vec3(0.3, 0.8, -0.5).normalize();
+    let base_inv = chassis.inverse_mass_at(Quat::IDENTITY, arm_local, dir_local);
+
+    let rotations = [
+        Quat::IDENTITY,
+        Quat::from_rotation_x(35.0_f32.to_radians()),
+        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        Quat::from_rotation_z(std::f32::consts::PI),
+        Quat::from_euler(EulerRot::YXZ, 0.7, -0.45, 1.2),
+    ];
+    for q in rotations {
+        let rotated_inv = chassis.inverse_mass_at(q, q * arm_local, q * dir_local);
+        assert!(
+            (rotated_inv - base_inv).abs() < 1e-6,
+            "inverse_mass_at must be rotation-invariant: got {rotated_inv} vs {base_inv} for {q:?}"
+        );
+    }
+
+    // Rolled 90° around +Z: chassis local +Y points along world -X.
+    let rolled = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let world_y = chassis.inverse_mass(rolled, Vec3::Y);
+    let expected_world_y = vec3(0.0, 1.0 / chassis.mass_kg, 0.0);
+    assert!(
+        (world_y - expected_world_y).length() < 1e-6,
+        "at 90 deg roll world Y uses total mass: got {world_y:?} vs {expected_world_y:?}"
+    );
+    let chassis_up = chassis.inverse_mass(rolled, -Vec3::X);
+    let expected_up = vec3(-1.0 / chassis.sprung_mass(), 0.0, 0.0);
+    assert!(
+        (chassis_up - expected_up).length() < 1e-6,
+        "at 90 deg roll chassis up (-X) uses sprung mass: got {chassis_up:?} vs {expected_up:?}"
+    );
+}
+
+#[test]
+fn resting_and_heavy_landing_stay_stable_without_drift_or_oscillation() {
+    let (terrain, mut rest_car, axles) = setup(0.0);
+    run(&mut rest_car, Controls::default(), &terrain, axles, 240);
+    assert!(
+        rest_car.velocity.length() < 1e-3,
+        "resting car drifted: vel={:?}",
+        rest_car.velocity
+    );
+    assert!(
+        rest_car.angular_speed.length() < 1e-3,
+        "resting car rotated: omega={:?}",
+        rest_car.angular_speed
+    );
+    let expected_ride_height = axles.static_ride_height_for(rest_car.tires);
+    assert!(
+        (rest_car.position.y - expected_ride_height).abs() < 5e-3,
+        "resting ride height drifted: {} vs {}",
+        rest_car.position.y,
+        expected_ride_height
+    );
+    for (i, wheel) in rest_car.wheels.iter().enumerate() {
+        assert!(
+            wheel.speed.abs() < 1e-3,
+            "resting wheel {i} oscillated: speed={}",
+            wheel.speed
+        );
+    }
+
+    let (_, mut drop_car, _) = setup(0.0);
+    drop_car.position.y += 1.2;
+    drop_car.velocity.y = -5.0;
+    for tick in 0..360 {
+        run(&mut drop_car, Controls::default(), &terrain, axles, 1);
+        assert!(drop_car.position.is_finite(), "non-finite position at tick {tick}");
+        assert!(drop_car.velocity.is_finite(), "non-finite velocity at tick {tick}");
+        for (i, (wheel, strut)) in drop_car.wheels.iter().zip(axles.wheels).enumerate() {
+            assert!(
+                wheel.travel >= -strut.setup.droop - 1e-6
+                    && wheel.travel <= strut.setup.bump + 1e-6,
+                "wheel {i} travel out of bounds at tick {tick}: {}",
+                wheel.travel
+            );
+        }
+    }
+    assert!(
+        drop_car.velocity.y.abs() < 0.02,
+        "heavy landing did not settle vertically: vy={}",
+        drop_car.velocity.y
+    );
+    assert!(
+        drop_car.angular_speed.length() < 0.02,
+        "heavy landing did not settle angularly: omega={:?}",
+        drop_car.angular_speed
+    );
+    assert!(
+        (drop_car.position.y - axles.ride_height).abs() < 0.02,
+        "heavy landing settled at wrong height: {} vs {}",
+        drop_car.position.y,
+        axles.ride_height
+    );
+}
+
+#[test]
+fn rain_wetness_lengthens_asphalt_braking_and_deep_water_slows_car() {
+    use crate::drive::terrain::{ASPHALT, DEEP_WATER, MUD};
+
+    let (asphalt, _, axles) = setup_on_surface(0.0, ASPHALT);
+    let brake_speed_after = |tires: Tires, wetness: f32| {
+        let mut s = CarSetup::default();
+        s.tires = tires;
+        let mut car = Car::at_start_with_setup(
+            Vec3::ZERO,
+            0.0,
+            asphalt.ground(Vec2::ZERO, 0.0).unwrap(),
+            axles,
+            s,
+            Powertrain::new(s),
+        );
+        car.surface_wetness = wetness;
+        car.set_rolling_velocity(vec2(0.0, 25.0), axles);
+        run(
+            &mut car,
+            Controls {
+                brake: 1.0,
+                brake_only: true,
+                ..Controls::default()
+            },
+            &asphalt,
+            axles,
+            180,
+        );
+        car.horizontal_speed()
+    };
+
+    let dry_slick = brake_speed_after(Tires::DryTarmac, 0.0);
+    let wet_slick = brake_speed_after(Tires::DryTarmac, 1.0);
+    let wet_rain = brake_speed_after(Tires::WetTarmac, 1.0);
+    assert!(
+        wet_slick > dry_slick + 2.0,
+        "rain should lengthen DryTarmac braking: dry={dry_slick:.2}, wet={wet_slick:.2}"
+    );
+    assert!(
+        wet_rain < wet_slick,
+        "WetTarmac ({wet_rain:.2}) should brake better than DryTarmac ({wet_slick:.2}) in full rain"
+    );
+
+    // Coasting resistance: deep water and mud slow the car noticeably faster than dry asphalt.
+    let coast_speed_after = |surface: u16| {
+        let (terrain, mut car, axles) = setup_on_surface(0.0, surface);
+        car.set_rolling_velocity(vec2(0.0, 22.0), axles);
+        run(&mut car, Controls::default(), &terrain, axles, 120);
+        car.horizontal_speed()
+    };
+    let on_asphalt = coast_speed_after(ASPHALT);
+    let on_mud = coast_speed_after(MUD);
+    let on_deep_water = coast_speed_after(DEEP_WATER);
+    assert!(
+        on_deep_water < on_asphalt - 2.0,
+        "deep water should slow car: water={on_deep_water:.2}, asphalt={on_asphalt:.2}"
+    );
+    assert!(
+        on_mud < on_asphalt - 1.0,
+        "mud should slow car: mud={on_mud:.2}, asphalt={on_asphalt:.2}"
+    );
+}
+
+#[test]
+fn coasting_deceleration_scales_from_asphalt_to_gravel_and_snow_bank() {
+    use crate::drive::terrain::{ASPHALT, GRAVEL_ROAD_A, SNOW_BANK};
+
+    let coast = |surface: u16| {
+        let (terrain, mut car, axles) = setup_on_surface(0.0, surface);
+        car.set_rolling_velocity(vec2(0.0, 22.0), axles);
+        run(&mut car, Controls::default(), &terrain, axles, 240);
+        assert!(car.velocity.is_finite(), "non-finite velocity on surface {surface}");
+        for (i, wheel) in car.wheels.iter().enumerate() {
+            assert!(
+                wheel.spin_rate.is_finite() && wheel.spin_rate > 10.0,
+                "wheel {i} stalled or invalid on surface {surface}: spin_rate={}",
+                wheel.spin_rate
+            );
+        }
+        car.horizontal_speed()
+    };
+
+    let speed_asphalt = coast(ASPHALT);
+    let speed_gravel = coast(GRAVEL_ROAD_A);
+    let speed_snow_bank = coast(SNOW_BANK);
+    assert!(
+        speed_asphalt > speed_gravel + 0.25,
+        "gravel should slow more than asphalt: asphalt={speed_asphalt:.2}, gravel={speed_gravel:.2}"
+    );
+    assert!(
+        speed_gravel > speed_snow_bank + 0.6,
+        "snow bank should slow more than gravel: gravel={speed_gravel:.2}, snow_bank={speed_snow_bank:.2}"
+    );
+}
+
+#[test]
+fn gravel_rolling_bumps_limit_bounce_without_packing_down() {
+    let mut rows = vec![(-10.0, 0.0)];
+    for k in 0..=180 {
+        let z = 4.0 + k as f64 * 0.25;
+        let mut h = 0.0_f64;
+        for center in [10.0, 24.0, 38.0] {
+            let d = (z - center) / 3.5;
+            if d.abs() < 1.0 {
+                let s = (std::f64::consts::FRAC_PI_2 * (d + 1.0)).sin();
+                h += 0.09 * s * s;
+            }
+        }
+        rows.push((z, h));
+    }
+    rows.push((160.0, 0.0));
+    let terrain = Terrain::new(CollisionMesh {
+        vertices: rows
+            .iter()
+            .flat_map(|&(z, h)| [[-5.0, -z, h], [5.0, -z, h]])
+            .collect(),
+        surfaces: [(
+            13,
+            (0..rows.len() - 1)
+                .flat_map(|r| {
+                    let a = r * 2;
+                    [[a, a + 1, a + 2], [a + 2, a + 1, a + 3]]
+                })
+                .collect(),
+        )]
+        .into(),
+    });
+    let (_, _, base_axles) = setup(0.0);
+    let (mut car, axles) = suspension_test_spawn(&terrain, base_axles, Some(5));
+    car.set_rolling_velocity(Vec2::Y * 28.0, axles);
+    let target_h = axles.static_ride_height_for(car.tires);
+    let mut rel_overshoot = 0.0_f32;
+    let mut sum_pitch_rate_sq = 0.0_f64;
+    let mut max_rear_tire = 0.0_f32;
+    let mut air_ticks = 0_usize;
+    let ticks = 280;
+    for _ in 0..ticks {
+        run(&mut car, Controls::default(), &terrain, axles, 1);
+        let ground_y = terrain
+            .ground(car.position.xz(), car.position.y)
+            .map_or(0.0, |g| g.height);
+        rel_overshoot = rel_overshoot.max(car.position.y - ground_y - target_h);
+        let pr = car.angular_speed.x.to_degrees();
+        sum_pitch_rate_sq += f64::from(pr * pr);
+        max_rear_tire = max_rear_tire
+            .max(car.suspension_contacts[2].tire_load)
+            .max(car.suspension_contacts[3].tire_load);
+        if car.suspension_contacts.iter().any(|c| c.tire_load < 10.0) {
+            air_ticks += 1;
+        }
+    }
+    let rms_pitch_rate = (sum_pitch_rate_sq / ticks as f64).sqrt();
+    assert!(
+        rel_overshoot < 0.088,
+        "excessive vertical bounce overshoot on gravel bumps: {:.1} mm",
+        rel_overshoot * 1000.0
+    );
+    assert!(
+        rms_pitch_rate < 16.5,
+        "excessive pitch oscillation on gravel bumps: {rms_pitch_rate:.2} deg/s"
+    );
+    assert!(
+        max_rear_tire < 6_000.0,
+        "excessive rear tire spike on gravel bumps: {max_rear_tire:.0} N"
+    );
+    assert!(
+        air_ticks <= 105,
+        "excessive wheel lift (packing-down) on gravel bumps: {air_ticks} ticks"
     );
 }

@@ -9,6 +9,8 @@ pub(in crate::drive) struct EffectsRenderer {
     pub(super) smoke_material: Material,
     pub(super) smoke_mesh: Mesh,
     pub(super) smoke_order: Vec<(usize, f32)>,
+    pub(super) marks_material: Material,
+    pub(super) marks_mesh: Mesh,
 }
 
 pub(super) fn stamps(entries: &BTreeMap<&str, &[u8]>) -> Result<(Vec<u8>, Vec<Rect>)> {
@@ -87,37 +89,65 @@ impl EffectsRenderer {
                 texture: Some(smoke_tex),
             },
             smoke_order: Vec::with_capacity(MAX_SMOKE),
+            marks_material: Material::skidmarks(),
+            marks_mesh: Mesh {
+                vertices: Vec::with_capacity(QUADS_PER_BATCH * 4),
+                indices: Vec::with_capacity(QUADS_PER_BATCH * 6),
+                texture: None,
+            },
         })
     }
 
     pub fn draw_marks(&mut self, effects: &Effects, eye: Vec3, max_distance: f32) {
         let max_sq = max_distance * max_distance;
         for (i, mark) in effects.marks.iter().enumerate() {
-            if mark.end.left.distance_squared(eye) > max_sq {
+            if mark.end.left.distance_squared(eye) > max_sq
+                && mark.start.left.distance_squared(eye) > max_sq
+            {
                 continue;
             }
-            let decay = ((i + 1) as f32 / 160.0).min(1.0);
-            let snow = surface(mark.end.surface) == Surface::Snow;
-            let color = |opacity| {
-                let shade = if snow { 0.53 } else { 0.18 };
-                Color::new(shade, shade, shade, opacity * decay)
+            if self.marks_mesh.vertices.len() == QUADS_PER_BATCH * 4 {
+                self.submit_marks();
+            }
+            let decay = ((i + 1) as f32 / 250.0).min(1.0);
+            let start_c = Color {
+                a: mark.start.opacity * decay,
+                ..mark.start.color
             };
-            let ends = [color(mark.start.opacity), color(mark.end.opacity)];
-            self.quad(
-                [
-                    mark.start.left,
-                    mark.start.right,
-                    mark.end.right,
-                    mark.end.left,
-                ],
-                [ends[0], ends[0], ends[1], ends[1]],
-                SKID + usize::from(snow),
-                false,
-                false,
-                Vec3::Y,
+            let end_c = Color {
+                a: mark.end.opacity * decay,
+                ..mark.end.color
+            };
+            let start_aux = vec4(
+                mark.start.style.as_f32(),
+                mark.start.smear,
+                mark.start.wetness_gloss,
+                mark.start.lateral_bias,
             );
+            let end_aux = vec4(
+                mark.end.style.as_f32(),
+                mark.end.smear,
+                mark.end.wetness_gloss,
+                mark.end.lateral_bias,
+            );
+            let base = self.marks_mesh.vertices.len() as u16;
+            let verts = [
+                (mark.start.left, vec2(0.0, mark.start.v), start_c, start_aux, mark.start.normal),
+                (mark.start.right, vec2(1.0, mark.start.v), start_c, start_aux, mark.start.normal),
+                (mark.end.right, vec2(1.0, mark.end.v), end_c, end_aux, mark.end.normal),
+                (mark.end.left, vec2(0.0, mark.end.v), end_c, end_aux, mark.end.normal),
+            ];
+            for (pos, uv, color, aux, normal) in verts {
+                let mut vertex = Vertex::new2(pos, uv, color);
+                vertex.aux = aux;
+                vertex.normal = normal;
+                self.marks_mesh.vertices.push(vertex);
+            }
+            self.marks_mesh
+                .indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        self.submit();
+        self.submit_marks();
     }
 
     pub fn draw(
@@ -138,7 +168,7 @@ impl EffectsRenderer {
             forward,
             fraction,
             max_distance,
-            |m| !matches!(m, Motion::Streak | Motion::Flake | Motion::Light),
+            |m| !matches!(m, Motion::Streak | Motion::Flake | Motion::Light | Motion::Spark),
         );
         // 2. Volumetric 3D-lit smoke plumes (sorted back-to-front).
         total += self.draw_smoke_pass(effects, eye, forward, fraction, max_distance, false);
@@ -150,7 +180,7 @@ impl EffectsRenderer {
             forward,
             fraction,
             max_distance,
-            |m| matches!(m, Motion::Streak | Motion::Flake | Motion::Light),
+            |m| matches!(m, Motion::Streak | Motion::Flake | Motion::Light | Motion::Spark),
         );
         total
     }
@@ -241,7 +271,16 @@ impl EffectsRenderer {
             let particle = &effects.particles[self.order[i].0];
             let position = position(particle);
             let facing = (eye - position).normalize_or_zero();
-            let size = particle.rendered_size();
+            let life = (1.0 - particle.age / particle.life.max(1e-3)).clamp(0.0, 1.0);
+            let spark_core = particle.motion == Motion::Spark;
+            let size = if spark_core {
+                let dist = (position - eye).length();
+                particle
+                    .rendered_size()
+                    .max(dist * 0.0014 * life.sqrt())
+            } else {
+                particle.rendered_size()
+            };
             let (right, up, normal) = if particle.motion == Motion::BodySplash {
                 (
                     pose.rotation * Vec3::X * size,
@@ -268,6 +307,17 @@ impl EffectsRenderer {
                 a: particle.opacity(),
                 ..particle.color
             };
+            let glow_boost = if particle.motion == Motion::Spark {
+                10.0 + 22.0 * life * life
+            } else if particle.motion == Motion::Light {
+                if particle.texture == SPARK {
+                    2.4 + 3.4 * life
+                } else {
+                    3.2
+                }
+            } else {
+                0.0
+            };
             self.quad(
                 [
                     position - right + up,
@@ -277,8 +327,9 @@ impl EffectsRenderer {
                 ],
                 [color; 4],
                 particle.texture,
-                particle.motion == Motion::Light,
+                glow_boost,
                 particle.ground_tint,
+                spark_core,
                 normal,
             );
         }
@@ -386,13 +437,15 @@ impl EffectsRenderer {
         drawn
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn quad(
         &mut self,
         points: [Vec3; 4],
         colors: [Color; 4],
         texture: usize,
-        light: bool,
+        glow_boost: f32,
         ground_tint: bool,
+        spark_core: bool,
         normal: Vec3,
     ) {
         if self.mesh.vertices.len() == QUADS_PER_BATCH * 4 {
@@ -406,8 +459,9 @@ impl EffectsRenderer {
         {
             let mut vertex =
                 Vertex::new2(points[i], vec2(uv.x + uv.w * x, uv.y + uv.h * y), colors[i]);
-            vertex.aux.x = f32::from(light);
+            vertex.aux.x = glow_boost;
             vertex.aux.y = f32::from(ground_tint);
+            vertex.aux.z = f32::from(spark_core);
             vertex.normal = normal;
             self.mesh.vertices.push(vertex);
         }
@@ -461,6 +515,16 @@ impl EffectsRenderer {
             gl_use_default_material();
             self.smoke_mesh.vertices.clear();
             self.smoke_mesh.indices.clear();
+        }
+    }
+
+    pub(super) fn submit_marks(&mut self) {
+        if !self.marks_mesh.indices.is_empty() {
+            gl_use_material(&self.marks_material);
+            draw_mesh(&self.marks_mesh);
+            gl_use_default_material();
+            self.marks_mesh.vertices.clear();
+            self.marks_mesh.indices.clear();
         }
     }
 }

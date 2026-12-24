@@ -10,7 +10,7 @@ use super::{
     obstacles::Obstacles,
     poles::{PoleFace, split_pole_with_profile},
     props::Prop,
-    terrain::RoadCable,
+    terrain::{RoadCable, Terrain},
     texture_mask::{TextureMask, TexturedVertex},
     track_to_world,
 };
@@ -26,6 +26,8 @@ const OBJECT_SIZE: usize = 0xa0;
 pub(super) const SCENERY_CELL_SIZE: f32 = 128.0;
 const TERRAIN_WALL_MAX_NORMAL_Y: f32 = 0.35;
 const TERRAIN_WALL_MIN_HEIGHT_M: f32 = 0.30;
+const UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y: f32 = 0.85;
+const UNCOVERED_TERRAIN_HPC_TOLERANCE_M: f32 = 1.5;
 const START_CABLE_HALF_WIDTH_M: f32 = 0.075;
 const START_CABLE_HEIGHT_M: f32 = 0.014;
 const SKY_HORIZON_Y: f32 = 50.0;
@@ -110,12 +112,14 @@ pub(super) struct StageVertex {
 pub(super) struct StageModel {
     pub ground: Vec<GroundMaterial>,
     pub scenery: Vec<SceneryMaterial>,
+    pub cloth_banners: Vec<crate::drive::cloth::ClothBannerSpec>,
     pub props: Vec<Prop>,
     pub road_cables: Vec<RoadCable>,
     pub sky: Option<StageSky>,
 }
 
 pub(super) struct GroundMaterial {
+    pub name: String,
     pub repeat: bool,
     pub texture: Vec<u8>,
     pub vertices: Vec<StageVertex>,
@@ -130,8 +134,35 @@ pub(super) struct SceneryVertex {
 }
 
 pub(super) struct SceneryMaterial {
+    pub name: String,
     pub texture: Vec<u8>,
+    pub retroreflectivity: f32,
     pub cells: BTreeMap<(i32, i32, bool), Vec<SceneryVertex>>,
+}
+
+pub(super) fn scenery_retroreflectivity(name: &str) -> f32 {
+    if name == "sgn_chva" || name == "rsn_st1b" {
+        // Metallic backplate/posts of chevrons and wooden/metal support frames of sector signs.
+        0.0
+    } else if name.starts_with("sgn_chv") {
+        // Large Finnish/rally chevron boards: Type XI / Diamond Grade micro-prismatic sheeting.
+        1.0
+    } else if name.starts_with("tsn_") || name.starts_with("sgn_") {
+        // Warning & turn signs: high-intensity micro-prismatic sheeting.
+        0.85
+    } else if name.starts_with("rsn_") {
+        // Rally sector / timing boards: Engineer Grade glass-bead sheeting.
+        0.55
+    } else if name.starts_with("pst_")
+        || name.starts_with("bol_")
+        || name.starts_with("mrk_")
+        || name.starts_with("del_")
+    {
+        // Roadside delineators & bollards: point/strip reflectors.
+        0.35
+    } else {
+        0.0
+    }
 }
 
 struct MeshData<'a> {
@@ -214,6 +245,7 @@ impl StageModel {
         let mut masks = BTreeMap::new();
         let mut props = Vec::new();
         let mut road_cables = Vec::new();
+        let mut cloth_banners = Vec::new();
         for (name, backdrops) in [("temp.obj", false), ("temp.sht", true)] {
             let count = load_objects(
                 entry(name)?,
@@ -223,6 +255,7 @@ impl StageModel {
                 &mut masks,
                 &mut props,
                 &mut road_cables,
+                &mut cloth_banners,
                 backdrops,
             )
             .map_err(|error| format!("{name} : {error}"))?;
@@ -246,11 +279,58 @@ impl StageModel {
         let model = Self {
             ground,
             scenery: scenery.into_values().collect(),
+            cloth_banners,
             props,
             road_cables,
             sky,
         };
         Ok((model, obstacles))
+    }
+
+    pub fn add_uncovered_terrain_slopes(
+        &self,
+        terrain: &Terrain,
+        obstacles: &mut Obstacles,
+    ) -> Result<usize> {
+        let mut added = 0usize;
+        for material in &self.ground {
+            let mut mask: Option<TextureMask> = None;
+            for tri in material.vertices.chunks_exact(3) {
+                let [a, b, c] = [tri[0].position, tri[1].position, tri[2].position];
+                let normal = (b - a).cross(c - a);
+                let len_sq = normal.length_squared();
+                let dy = a.y.max(b.y).max(c.y) - a.y.min(b.y).min(c.y);
+                if len_sq <= 1e-8 || dy < TERRAIN_WALL_MIN_HEIGHT_M {
+                    continue;
+                }
+                let abs_ny = (normal.y / len_sq.sqrt()).abs();
+                if !(TERRAIN_WALL_MAX_NORMAL_Y..UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y)
+                    .contains(&abs_ny)
+                {
+                    continue;
+                }
+                let centroid = (a + b + c) / 3.0;
+                let covered_by_hpc = terrain
+                    .ground(centroid.xz(), centroid.y)
+                    .is_some_and(|g| (g.height - centroid.y).abs() < UNCOVERED_TERRAIN_HPC_TOLERANCE_M);
+                if covered_by_hpc {
+                    continue;
+                }
+                let mask = match &mut mask {
+                    Some(mask) => mask,
+                    None => mask.insert(TextureMask::load(&material.texture)?),
+                };
+                let textured = [0, 1, 2].map(|i| TexturedVertex {
+                    position: tri[i].position,
+                    uv: tri[i].uv,
+                });
+                mask.clip(textured, |face| {
+                    obstacles.insert(face, None);
+                    added += 1;
+                });
+            }
+        }
+        Ok(added)
     }
 }
 
@@ -271,6 +351,7 @@ fn ground_materials(data: &[u8], textures: &BTreeMap<&str, &[u8]>) -> Result<Vec
         .iter()
         .map(|name| {
             Ok(GroundMaterial {
+                name: name.clone(),
                 repeat: false,
                 texture: texture_bytes(textures, name)?.to_vec(),
                 vertices: Vec::new(),
@@ -484,6 +565,7 @@ fn load_objects(
     masks: &mut BTreeMap<String, TextureMask>,
     props: &mut Vec<Prop>,
     road_cables: &mut Vec<RoadCable>,
+    cloth_banners: &mut Vec<crate::drive::cloth::ClothBannerSpec>,
     backdrops: bool,
 ) -> Result<usize> {
     let bank = parse_placed_objects(data)?;
@@ -495,6 +577,7 @@ fn load_objects(
         masks,
         props,
         road_cables,
+        cloth_banners,
         backdrops,
     )
 }
@@ -508,8 +591,10 @@ fn enrich_placed_objects(
     masks: &mut BTreeMap<String, TextureMask>,
     props: &mut Vec<Prop>,
     road_cables: &mut Vec<RoadCable>,
+    cloth_banners: &mut Vec<crate::drive::cloth::ClothBannerSpec>,
     backdrops: bool,
 ) -> Result<usize> {
+    let cloth_enabled = std::env::var("CMR2_CLOTH").as_deref() != Ok("0");
     let names = &bank.texture_names;
     for name in names {
         if name.eq_ignore_ascii_case("invis") {
@@ -520,7 +605,9 @@ fn enrich_placed_objects(
             scenery.insert(
                 name.clone(),
                 SceneryMaterial {
+                    name: name.clone(),
                     texture: bytes.to_vec(),
+                    retroreflectivity: scenery_retroreflectivity(name),
                     cells: BTreeMap::new(),
                 },
             );
@@ -531,6 +618,9 @@ fn enrich_placed_objects(
     }
 
     let mut placed = 0;
+    let mut pending_ban_faces: Vec<(usize, String, Vec<u8>, [StageVertex; 3])> = Vec::new();
+    let mut pending_ban_meta: Vec<(IVec2, bool, bool, Option<usize>, bool, String, [StageVertex; 3])> =
+        Vec::new();
     for object in bank.objects {
         let cell = object.cell;
         let flags = object.flags;
@@ -545,6 +635,20 @@ fn enrich_placed_objects(
                 triangle
                     .iter()
                     .any(|vertex| vertex.normal.length_squared() < 1e-4)
+            });
+        // CMR2 PC stores some placed/rotated objects (e.g. `rsn_*` yellow sector signs) with
+        // unrotated canonical vertex normals ((±1,0,0), (0,0,±1)) that disagree with the rotated
+        // geometric face normals, causing dark/unlit front faces and inconsistent retroreflection.
+        let object_has_misaligned_normals = billboard.is_none()
+            && faces.iter().any(|(_, triangle)| {
+                let face_normal = (triangle[1].position - triangle[0].position)
+                    .cross(triangle[2].position - triangle[0].position)
+                    .normalize_or_zero();
+                face_normal.length_squared() > 1e-6
+                    && triangle.iter().any(|vertex| {
+                        vertex.normal.length_squared() >= 1e-4
+                            && vertex.normal.normalize().dot(face_normal) < 0.5
+                    })
             });
         let mut trunk_offset = Vec3::ZERO;
         let mut prop = None;
@@ -687,11 +791,21 @@ fn enrich_placed_objects(
                 // Paired back-to-back sponsor banners (`ban_*` in `temp.sht`) have their
                 // authored vertex normals destroyed by opposite-face averaging: ~98% cancel to
                 // Vec3::ZERO (rendered unlit/backlit) and the remaining ~2% retain normalized
-                // floating-point noise like (±1, 0, 0). Use the exact geometric face normal on
-                // every triangle of such paired banner objects, and repair any zero normal on
-                // all other non-billboard geometry.
-                let force_face = backdrops && object_has_zero_normals && name.starts_with("ban_");
+                // floating-point noise like (±1, 0, 0). Some rotated objects in `temp.obj`/`temp.sht`
+                // (notably `rsn_*` yellow sector signs) also keep unrotated canonical vertex normals
+                // that disagree with the rotated triangle plane. Use the exact geometric face normal
+                // on every triangle of such objects, and repair any zero normal on all other
+                // non-billboard geometry.
+                let force_face = (backdrops && object_has_zero_normals && name.starts_with("ban_"))
+                    || object_has_misaligned_normals;
                 repair_triangle_normals(&mut triangle, force_face);
+            }
+            if cloth_enabled && backdrops && billboard.is_none() && prop.is_none() && name.starts_with("ban_") {
+                let idx = pending_ban_faces.len();
+                let tex = texture_bytes(textures, name)?.to_vec();
+                pending_ban_faces.push((idx, name.clone(), tex, triangle));
+                pending_ban_meta.push((cell, double_sided, false, prop, stump, name.clone(), triangle));
+                continue;
             }
             for mut vertex in triangle {
                 let billboard_offset = billboard.map(|(anchor, scale)| {
@@ -708,6 +822,32 @@ fn enrich_placed_objects(
             }
         }
         placed += 1;
+    }
+    if !pending_ban_faces.is_empty() {
+        let (specs, consumed) = crate::drive::cloth::banner::extract_banner_specs(&pending_ban_faces);
+        cloth_banners.extend(specs);
+        for (idx, (cell, double_sided, _, prop, stump, name, triangle)) in
+            pending_ban_meta.into_iter().enumerate()
+        {
+            if consumed.contains(&idx) {
+                continue;
+            }
+            // Collision for all banner triangles is already inserted above; only restore visuals.
+            let batch = scenery
+                .get_mut(&name)
+                .ok_or("Matériau du décor absent")?
+                .cells
+                .entry((cell.x, cell.y, double_sided))
+                .or_default();
+            for vertex in triangle {
+                batch.push(SceneryVertex {
+                    vertex,
+                    billboard_offset: None,
+                    prop,
+                    pole_stump: stump,
+                });
+            }
+        }
     }
     Ok(placed)
 }
@@ -1233,6 +1373,560 @@ mod tests {
             brush > 1_000,
             "les buissons bsh_sh1* de Grèce 1 doivent être dans brush_cells ({brush})"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn add_uncovered_terrain_slopes_inserts_only_uncovered_mid_slopes() -> Result<()> {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+
+        let make_tri = |pts: [Vec3; 3]| {
+            pts.map(|position| StageVertex {
+                position,
+                normal: Vec3::Y,
+                uv: Vec2::ZERO,
+            })
+        };
+
+        // Uncovered sloped embankment (~56 deg, abs_ny ~= 0.555, dy = 4.0) -> MUST be added.
+        let uncovered_slope = [
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.0, 0.0, 4.0),
+            vec3(2.67, 4.0, 0.0),
+        ];
+        // Covered sloped face at x = 20..22.67 -> MUST NOT be added (matching Terrain face).
+        let covered_slope = [
+            vec3(20.0, 0.0, 0.0),
+            vec3(20.0, 0.0, 4.0),
+            vec3(22.67, 4.0, 0.0),
+        ];
+        // Uncovered flat triangle (abs_ny = 1.0) -> MUST NOT be added.
+        let uncovered_flat = [
+            vec3(40.0, 0.0, 0.0),
+            vec3(40.0, 0.0, 4.0),
+            vec3(44.0, 0.0, 0.0),
+        ];
+        // Uncovered near-vertical triangle (abs_ny < 0.35) -> handled by StageModel::load, NOT here.
+        let uncovered_wall = [
+            vec3(60.0, 0.0, 0.0),
+            vec3(60.0, 0.0, 4.0),
+            vec3(60.5, 4.0, 0.0),
+        ];
+
+        let mut vertices = Vec::new();
+        vertices.extend(make_tri(uncovered_slope));
+        vertices.extend(make_tri(covered_slope));
+        vertices.extend(make_tri(uncovered_flat));
+        vertices.extend(make_tri(uncovered_wall));
+
+        let model = StageModel {
+            ground: vec![GroundMaterial {
+                name: "test_ground".to_owned(),
+                repeat: false,
+                texture: png,
+                vertices,
+            }],
+            scenery: Vec::new(),
+            cloth_banners: Vec::new(),
+            props: Vec::new(),
+            road_cables: Vec::new(),
+            sky: None,
+        };
+        let terrain = Terrain::from_geometry(
+            covered_slope.to_vec(),
+            [(0u16, vec![[0, 1, 2]])],
+        );
+        let mut obstacles = Obstacles::default();
+        let added = model.add_uncovered_terrain_slopes(&terrain, &mut obstacles)?;
+        assert_eq!(added, 1, "expected only the uncovered slope to be added");
+        assert_eq!(obstacles.face_count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn scenery_retroreflectivity_matches_material_prefixes() {
+        assert_eq!(scenery_retroreflectivity("sgn_chv"), 1.0);
+        assert_eq!(scenery_retroreflectivity("sgn_chv_l"), 1.0);
+        assert_eq!(scenery_retroreflectivity("sgn_chva"), 0.0);
+        assert_eq!(scenery_retroreflectivity("tsn_turn"), 0.85);
+        assert_eq!(scenery_retroreflectivity("sgn_warn"), 0.85);
+        assert_eq!(scenery_retroreflectivity("rsn_100"), 0.55);
+        assert_eq!(scenery_retroreflectivity("rsn_st1c"), 0.55);
+        assert_eq!(scenery_retroreflectivity("rsn_st1b"), 0.0);
+        assert_eq!(scenery_retroreflectivity("pst_white"), 0.35);
+        assert_eq!(scenery_retroreflectivity("bol_red"), 0.35);
+        assert_eq!(scenery_retroreflectivity("mrk_km"), 0.35);
+        assert_eq!(scenery_retroreflectivity("del_01"), 0.35);
+        assert_eq!(scenery_retroreflectivity("ban_michelin"), 0.0);
+        assert_eq!(scenery_retroreflectivity("tre_pine"), 0.0);
+        assert_eq!(scenery_retroreflectivity("bld_house"), 0.0);
+    }
+
+    #[test]
+    #[ignore = "requiert l’installation PC"]
+    fn audit_banners_real_stages() -> Result<()> {
+        let game = installed_game();
+        let f9_pos = vec3(-354.1291, 9.509617, 1017.35944);
+        for (label, stage_rel, tex_rel) in [
+            ("Australia 1", "Game/Tracks/Aus/aus01hi.bfl", "Game/Tracks/Aus/aushit.bfl"),
+            ("Finland 1", "Game/Tracks/Finland/fin01hi.bfl", "Game/Tracks/Finland/finhit.bfl"),
+            ("France 1", "Game/Tracks/France/fra01hi.bfl", "Game/Tracks/France/frahit.bfl"),
+        ] {
+            let stage_bytes = crate::decode(&game.join(stage_rel))?;
+            let entries = crate::archive(&stage_bytes)?;
+            let mut total_ban_objs = 0usize;
+            for (bank_name, backdrops) in [("temp.obj", false), ("temp.sht", true)] {
+                let bank = parse_placed_objects(entries[bank_name])?;
+                let mut ban_count = 0usize;
+                for (oi, obj) in bank.objects.iter().enumerate() {
+                    let has_ban = obj.faces.iter().any(|(mat_idx, _)| {
+                        bank.texture_names
+                            .get(*mat_idx)
+                            .is_some_and(|n| n.starts_with("ban_"))
+                    });
+                    if !has_ban {
+                        continue;
+                    }
+                    ban_count += 1;
+                    total_ban_objs += 1;
+                    let mut min = Vec3::splat(f32::INFINITY);
+                    let mut max = Vec3::splat(f32::NEG_INFINITY);
+                    let mut uv_min = Vec2::splat(f32::INFINITY);
+                    let mut uv_max = Vec2::splat(f32::NEG_INFINITY);
+                    let mut tex_names = std::collections::BTreeSet::new();
+                    for (mat_idx, tri) in &obj.faces {
+                        tex_names.insert(bank.texture_names[*mat_idx].as_str());
+                        for v in tri {
+                            min = min.min(v.position);
+                            max = max.max(v.position);
+                            uv_min = uv_min.min(v.uv);
+                            uv_max = uv_max.max(v.uv);
+                        }
+                    }
+                    let center = (min + max) * 0.5;
+                    let size = max - min;
+                    let dist_f9 = center.distance(f9_pos);
+                    if (label == "Australia 1" && dist_f9 < 40.0) || ban_count <= 5 {
+                        eprintln!(
+                            "[{label}] {bank_name} obj#{oi} backdrop={backdrops} billb={} flags=0x{:x} faces={} tex={tex_names:?} min=({:.2},{:.2},{:.2}) max=({:.2},{:.2},{:.2}) size=({:.2},{:.2},{:.2}) uv=({:.2},{:.2})..({:.2},{:.2}) dist_f9={:.1}m",
+                            obj.billboard.is_some(),
+                            obj.flags,
+                            obj.faces.len(),
+                            min.x, min.y, min.z,
+                            max.x, max.y, max.z,
+                            size.x, size.y, size.z,
+                            uv_min.x, uv_min.y,
+                            uv_max.x, uv_max.y,
+                            dist_f9
+                        );
+                        if label == "Australia 1" && oi == 101 {
+                            for (fi, (mat_idx, tri)) in obj.faces.iter().enumerate() {
+                                let name = &bank.texture_names[*mat_idx];
+                                eprintln!(
+                                    "   face#{fi} {name}: ({:.2},{:.2},{:.2})[{:.2},{:.2}]  ({:.2},{:.2},{:.2})[{:.2},{:.2}]  ({:.2},{:.2},{:.2})[{:.2},{:.2}]",
+                                    tri[0].position.x, tri[0].position.y, tri[0].position.z, tri[0].uv.x, tri[0].uv.y,
+                                    tri[1].position.x, tri[1].position.y, tri[1].position.z, tri[1].uv.x, tri[1].uv.y,
+                                    tri[2].position.x, tri[2].position.y, tri[2].position.z, tri[2].uv.x, tri[2].uv.y,
+                                );
+                            }
+                        }
+                    }
+                }
+                eprintln!("[{label}] {bank_name}: {ban_count} objets ban_*");
+            }
+            eprintln!("[{label}] TOTAL ban_*: {total_ban_objs} (tex_rel={tex_rel})");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requiert l’installation PC"]
+    fn audit_italy_1_f9_headlights_and_signs() -> Result<()> {
+        let game = installed_game();
+        let stage_bytes = crate::decode(&game.join("Game/Tracks/Italy/ita01hi.bfl"))?;
+        let tex_bytes = crate::decode(&game.join("Game/Tracks/Italy/itahit.bfl"))?;
+        let entries = crate::archive(&stage_bytes)?;
+        let textures = crate::archive(&tex_bytes)?;
+        let (model, _obstacles) = StageModel::load(&entries, &textures)?;
+
+        let poses: [(&str, Vec3, f32); 3] = [
+            ("f9-002", vec3(-262.35422, 26.606276, 893.14935), 1.8666595),
+            ("f9-004", vec3(-332.06885, 55.627293, 289.2797), 3.1083724),
+            ("f9-005", vec3(-512.8609, 72.869865, 152.7202), 5.0283813),
+        ];
+
+        for (bank_name, backdrops) in [("temp.obj", false), ("temp.sht", true)] {
+            let bank = parse_placed_objects(entries[bank_name])?;
+            for (label, pos, heading) in poses {
+                let fwd = vec3(heading.sin(), 0.0, heading.cos());
+                eprintln!("\n=== [{label}] {bank_name} (backdrop={backdrops}) pos=({:.2},{:.2},{:.2}) fwd=({:.2},{:.2}) ===",
+                    pos.x, pos.y, pos.z, fwd.x, fwd.z);
+                for (oi, obj) in bank.objects.iter().enumerate() {
+                    if obj.faces.is_empty() {
+                        continue;
+                    }
+                    let mut min = Vec3::splat(f32::INFINITY);
+                    let mut max = Vec3::splat(f32::NEG_INFINITY);
+                    let mut tex_names = std::collections::BTreeSet::new();
+                    for (mat_idx, tri) in &obj.faces {
+                        tex_names.insert(bank.texture_names[*mat_idx].as_str());
+                        for v in tri {
+                            min = min.min(v.position);
+                            max = max.max(v.position);
+                        }
+                    }
+                    let center = (min + max) * 0.5;
+                    let dist = center.distance(pos);
+                    let is_sign = tex_names.iter().any(|n| {
+                        n.starts_with("tsn_")
+                            || n.starts_with("sgn_")
+                            || n.starts_with("rsn_")
+                            || n.starts_with("pst_")
+                            || n.starts_with("bol_")
+                            || n.starts_with("mrk_")
+                            || n.starts_with("del_")
+                    });
+                    if dist > 48.0 || (!is_sign && dist > 18.0) {
+                        continue;
+                    }
+                    let rel = (center - pos).normalize_or_zero();
+                    let ahead = rel.dot(fwd);
+                    if ahead < -0.2 && dist > 8.0 {
+                        continue;
+                    }
+                    let mut zero_n = 0usize;
+                    let mut neg_dot = 0usize;
+                    let mut min_dot = 1.0_f32;
+                    let mut max_dot = -1.0_f32;
+                    for (_mat_idx, tri) in &obj.faces {
+                        let fn_v = (tri[1].position - tri[0].position)
+                            .cross(tri[2].position - tri[0].position)
+                            .normalize_or_zero();
+                        for v in tri {
+                            if v.normal.length_squared() < 1e-4 {
+                                zero_n += 1;
+                            } else if fn_v.length_squared() > 1e-6 {
+                                let d = v.normal.normalize().dot(fn_v);
+                                if d < 0.0 {
+                                    neg_dot += 1;
+                                }
+                                min_dot = min_dot.min(d);
+                                max_dot = max_dot.max(d);
+                            }
+                        }
+                    }
+                    eprintln!(
+                        "  obj#{oi} dist={dist:.1}m ahead={ahead:.2} billb={} flags=0x{:x} faces={} tex={tex_names:?} center=({:.2},{:.2},{:.2}) zero_n={zero_n} neg_dot={neg_dot} dot=[{min_dot:.2},{max_dot:.2}]",
+                        obj.billboard.is_some(),
+                        obj.flags,
+                        obj.faces.len(),
+                        center.x, center.y, center.z,
+                    );
+                    if is_sign && dist < 38.0 {
+                        for (fi, (mat_idx, tri)) in obj.faces.iter().enumerate() {
+                            let name = &bank.texture_names[*mat_idx];
+                            if !name.starts_with("rsn_st1c") && fi >= 2 {
+                                continue;
+                            }
+                            let fn_v = (tri[1].position - tri[0].position)
+                                .cross(tri[2].position - tri[0].position)
+                                .normalize_or_zero();
+                            let d0 = if tri[0].normal.length_squared() > 1e-4 { tri[0].normal.normalize().dot(fn_v) } else { 0.0 };
+                            if name.starts_with("rsn_st1c") && fi > 18 {
+                                continue;
+                            }
+                            eprintln!(
+                                "    tri#{fi} {name} dot={d0:.2} face_n=({:.2},{:.2},{:.2}) vn0=({:.2},{:.2},{:.2})",
+                                fn_v.x, fn_v.y, fn_v.z,
+                                tri[0].normal.x, tri[0].normal.y, tri[0].normal.z,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also check loaded StageModel scenery prop/retro stats near F9 poses.
+        eprintln!("\n=== Loaded StageModel scenery near F9 poses (props total={}) ===", model.props.len());
+        let mut retro_mats = 0usize;
+        for (mi, mat) in model.scenery.iter().enumerate() {
+            if mat.retroreflectivity > 0.0 {
+                retro_mats += 1;
+            }
+            for ((cx, cz, double_sided), verts) in &mat.cells {
+                for (label, pos, _) in poses {
+                    let mut near_prop_verts = 0usize;
+                    let mut near_verts = 0usize;
+                    let mut near_bb_verts = 0usize;
+                    let mut sample_min_d = f32::INFINITY;
+                    let mut sample_n = Vec3::ZERO;
+                    for sv in verts {
+                        let d = sv.vertex.position.distance(pos);
+                        if d < 28.0 {
+                            near_verts += 1;
+                            if sv.prop.is_some() {
+                                near_prop_verts += 1;
+                            }
+                            if sv.billboard_offset.is_some() {
+                                near_bb_verts += 1;
+                            }
+                            if d < sample_min_d {
+                                sample_min_d = d;
+                                sample_n = sv.vertex.normal;
+                            }
+                        }
+                    }
+                    if near_prop_verts > 0 || (mat.retroreflectivity > 0.0 && near_verts > 0) {
+                        eprintln!(
+                            "  [{label}] mat#{mi} cell=({cx},{cz}) ds={double_sided} retro={:.2} near={near_verts} prop={near_prop_verts} bb={near_bb_verts} min_d={sample_min_d:.1}m sample_n=({:.2},{:.2},{:.2})",
+                            mat.retroreflectivity, sample_n.x, sample_n.y, sample_n.z
+                        );
+                    }
+                }
+            }
+        }
+        // Global normal alignment check across all Italy 1 non-billboard objects.
+        for (bank_name, _backdrops) in [("temp.obj", false), ("temp.sht", true)] {
+            let bank = parse_placed_objects(entries[bank_name])?;
+            let mut total_objs = 0usize;
+            let mut objs_with_bad_n = 0usize;
+            let mut total_tris = 0usize;
+            let mut bad_tris = 0usize;
+            let mut neg_tris = 0usize;
+            for obj in &bank.objects {
+                if obj.billboard.is_some() || obj.faces.is_empty() {
+                    continue;
+                }
+                total_objs += 1;
+                let mut obj_bad = false;
+                for (_mat_idx, tri) in &obj.faces {
+                    let fn_v = (tri[1].position - tri[0].position)
+                        .cross(tri[2].position - tri[0].position)
+                        .normalize_or_zero();
+                    if fn_v.length_squared() < 1e-6 {
+                        continue;
+                    }
+                    total_tris += 1;
+                    let any_bad = tri.iter().any(|v| {
+                        v.normal.length_squared() > 1e-4 && v.normal.normalize().dot(fn_v) < 0.2
+                    });
+                    let any_neg = tri.iter().any(|v| {
+                        v.normal.length_squared() > 1e-4 && v.normal.normalize().dot(fn_v) < -0.1
+                    });
+                    if any_bad {
+                        bad_tris += 1;
+                        obj_bad = true;
+                    }
+                    if any_neg {
+                        neg_tris += 1;
+                    }
+                }
+                if obj_bad {
+                    objs_with_bad_n += 1;
+                }
+            }
+            eprintln!("GLOBAL [{bank_name}]: objs={total_objs} objs_with_bad_n={objs_with_bad_n} tris={total_tris} bad_tris(dot<0.2)={bad_tris} neg_tris(dot<-0.1)={neg_tris}");
+        }
+        eprintln!("StageModel scenery mats={} retro_mats={retro_mats}", model.scenery.len());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requiert l’installation PC"]
+    fn audit_finland_1_signs_and_chevrons() -> Result<()> {
+        let game = installed_game();
+        let stage_bytes = crate::decode(&game.join("Game/Tracks/Finland/fin01hi.bfl"))?;
+        let tex_bytes = crate::decode(&game.join("Game/Tracks/Finland/finhit.bfl"))?;
+        let entries = crate::archive(&stage_bytes)?;
+        let textures = crate::archive(&tex_bytes)?;
+
+        for tname in ["sgn_chv", "sgn_chva", "rsn_st1b", "rsn_st1c", "rsn_st2b", "rsn_st3b"] {
+            if let Ok(bytes) = texture_bytes(&textures, tname) {
+                let (w, h, rgba) = if bytes.starts_with(b"DDS ") {
+                    let img = image_dds::image_from_dds(
+                        &image_dds::ddsfile::Dds::read(std::io::Cursor::new(bytes))?,
+                        0,
+                    )?;
+                    (img.width(), img.height(), img.into_raw())
+                } else {
+                    let img = crate::gfx::Image::from_file_with_format(bytes, None)?;
+                    (u32::from(img.width), u32::from(img.height), img.bytes)
+                };
+                let mut sum_r = 0u64;
+                let mut sum_g = 0u64;
+                let mut sum_b = 0u64;
+                let mut yellow_px = 0u64;
+                let mut dark_px = 0u64;
+                let mut opaque_px = 0u64;
+                for px in rgba.chunks_exact(4) {
+                    if px[3] < 128 {
+                        continue;
+                    }
+                    opaque_px += 1;
+                    sum_r += px[0] as u64;
+                    sum_g += px[1] as u64;
+                    sum_b += px[2] as u64;
+                    if px[0] > 160 && px[1] > 130 && px[2] < 90 {
+                        yellow_px += 1;
+                    }
+                    if px[0] < 60 && px[1] < 60 && px[2] < 60 {
+                        dark_px += 1;
+                    }
+                }
+                let n = opaque_px.max(1);
+                eprintln!(
+                    "TEX {tname}: {w}x{h} opaque={opaque_px} avg_rgb=({},{},{}) yellow={yellow_px} dark={dark_px}",
+                    sum_r / n, sum_g / n, sum_b / n
+                );
+            }
+        }
+
+        for (bank_name, backdrops) in [("temp.obj", false), ("temp.sht", true)] {
+            let bank = parse_placed_objects(entries[bank_name])?;
+            let mut tex_counts: BTreeMap<String, usize> = BTreeMap::new();
+            let mut sign_objs = 0usize;
+            let mut chevron_samples = Vec::new();
+            for (oi, obj) in bank.objects.iter().enumerate() {
+                if obj.faces.is_empty() {
+                    continue;
+                }
+                let mut obj_tex = std::collections::BTreeSet::new();
+                for (mat_idx, _) in &obj.faces {
+                    if let Some(name) = bank.texture_names.get(*mat_idx) {
+                        *tex_counts.entry(name.clone()).or_default() += 1;
+                        obj_tex.insert(name.as_str());
+                    }
+                }
+                let is_sign_like = obj_tex.iter().any(|n| {
+                    n.starts_with("sgn_")
+                        || n.starts_with("tsn_")
+                        || n.starts_with("rsn_")
+                        || n.starts_with("pst_")
+                        || n.starts_with("bol_")
+                        || n.starts_with("mrk_")
+                        || n.starts_with("del_")
+                        || n.starts_with("chv_")
+                        || n.starts_with("arw_")
+                        || n.starts_with("trf_")
+                        || n.starts_with("brd_")
+                        || n.starts_with("adv_")
+                        || n.contains("chv")
+                        || n.contains("sgn")
+                        || n.contains("sign")
+                        || n.contains("chev")
+                        || n.contains("arw")
+                });
+                if !is_sign_like {
+                    continue;
+                }
+                sign_objs += 1;
+                let mut min = Vec3::splat(f32::INFINITY);
+                let mut max = Vec3::splat(f32::NEG_INFINITY);
+                let mut zero_n = 0usize;
+                let mut neg_dot = 0usize;
+                let mut min_dot = 1.0_f32;
+                let mut first_face_n = Vec3::ZERO;
+                let mut first_vn = Vec3::ZERO;
+                let mut face_normals_per_tex: BTreeMap<&str, Vec<Vec3>> = BTreeMap::new();
+                for (fi, (mat_idx, tri)) in obj.faces.iter().enumerate() {
+                    let tname = bank.texture_names[*mat_idx].as_str();
+                    let fn_v = (tri[1].position - tri[0].position)
+                        .cross(tri[2].position - tri[0].position)
+                        .normalize_or_zero();
+                    face_normals_per_tex.entry(tname).or_default().push(fn_v);
+                    if fi == 0 {
+                        first_face_n = fn_v;
+                        first_vn = tri[0].normal.normalize_or_zero();
+                    }
+                    for v in tri {
+                        min = min.min(v.position);
+                        max = max.max(v.position);
+                        if v.normal.length_squared() < 1e-4 {
+                            zero_n += 1;
+                        } else if fn_v.length_squared() > 1e-6 {
+                            let d = v.normal.normalize().dot(fn_v);
+                            if d < 0.0 {
+                                neg_dot += 1;
+                            }
+                            min_dot = min_dot.min(d);
+                        }
+                    }
+                }
+                let size = max - min;
+                let center = (min + max) * 0.5;
+                let is_big_chevron = obj_tex.iter().any(|n| n.contains("chv"))
+                    || (size.x.max(size.z) >= 1.5 && size.y >= 0.8 && obj_tex.iter().any(|n| n.starts_with("sgn_") || n.starts_with("tsn_")));
+                if is_big_chevron && chevron_samples.len() < 18 {
+                    chevron_samples.push((
+                        oi,
+                        obj.billboard.is_some(),
+                        obj.flags,
+                        obj.faces.len(),
+                        obj_tex.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                        center,
+                        size,
+                        zero_n,
+                        neg_dot,
+                        min_dot,
+                        first_face_n,
+                        first_vn,
+                        face_normals_per_tex
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.len(), v.first().copied().unwrap_or(Vec3::ZERO)))
+                            .collect::<Vec<_>>(),
+                    ));
+                }
+            }
+
+            // Print all non-obvious prefixes/textures so we don't miss Finnish chevron names.
+            let mut prefixes: BTreeMap<String, usize> = BTreeMap::new();
+            for (name, count) in &tex_counts {
+                let prefix = name.split('_').next().unwrap_or(name).to_string();
+                *prefixes.entry(prefix).or_default() += count;
+            }
+            eprintln!("\n=== FINLAND 1 [{bank_name}] (backdrop={backdrops}) ===");
+            eprintln!("Prefixes (prefix -> tri count): {prefixes:?}");
+            let mut interesting_tex = Vec::new();
+            for (name, count) in &tex_counts {
+                if !name.starts_with("tre_")
+                    && !name.starts_with("tsh_")
+                    && !name.starts_with("tresh")
+                    && !name.starts_with("grs_")
+                    && !name.starts_with("shr_")
+                    && !name.starts_with("bsh_")
+                    && !name.starts_with("rck_")
+                    && !name.starts_with("rok_")
+                    && !name.starts_with("ban_")
+                    && !name.starts_with("spe_")
+                    && !name.starts_with("crd_")
+                    && !name.starts_with("car_")
+                    && !name.starts_with("veh_")
+                    && !name.starts_with("hse_")
+                    && !name.starts_with("bld_")
+                    && !name.starts_with("fen_")
+                    && !name.starts_with("log_")
+                    && !name.starts_with("wtr_")
+                    && !name.starts_with("cl_")
+                {
+                    interesting_tex.push(format!("{name}({count})"));
+                }
+            }
+            eprintln!("Interesting textures ({}): {}", interesting_tex.len(), interesting_tex.join(", "));
+            eprintln!("Sign-like objects: {sign_objs}, big chevron samples: {}", chevron_samples.len());
+            for (oi, bb, flags, nf, tex, c, sz, zero_n, neg_dot, min_dot, fn0, vn0, per_tex) in chevron_samples {
+                eprintln!(
+                    "  obj#{oi} bb={bb} flags=0x{flags:x} faces={nf} tex={tex:?} center=({:.2},{:.2},{:.2}) size=({:.2},{:.2},{:.2}) zero_n={zero_n} neg_dot={neg_dot} min_dot={min_dot:.2} fn0=({:.2},{:.2},{:.2}) vn0=({:.2},{:.2},{:.2})",
+                    c.x, c.y, c.z, sz.x, sz.y, sz.z, fn0.x, fn0.y, fn0.z, vn0.x, vn0.y, vn0.z
+                );
+                if per_tex.len() > 1 {
+                    for (t, cnt, n) in per_tex {
+                        eprintln!("    subtex {t}: {cnt} tris, n0=({:.2},{:.2},{:.2})", n.x, n.y, n.z);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

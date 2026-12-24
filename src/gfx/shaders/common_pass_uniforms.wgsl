@@ -8,7 +8,7 @@ struct PassUniforms {
     sun_dir: vec4<f32>,
     // rgb = linear sun tint, w = shadow_strength
     sun_color: vec4<f32>,
-    // rgb = linear sky ambient, w = lighting_classic (>0.5)
+    // rgb = linear sky ambient, w = unused padding
     sky_ambient: vec4<f32>,
     // rgb = linear ground ambient, w = terrain_wetness
     ground_ambient: vec4<f32>,
@@ -26,10 +26,36 @@ struct PassUniforms {
     atmo_extra: vec4<f32>,
     // x = shadow_map_size, y = 1.0 / shadow_map_size, z = pass_viewport_w, w = pass_viewport_h
     shadow_params: vec4<f32>,
-    // xyz = world headlight origin, w = headlight intensity
-    car_headlight_pos: vec4<f32>,
-    // xyz = unit headlight forward dir, w = range (m)
-    car_headlight_dir: vec4<f32>,
-    // xyz = world taillight/brake origin, w = taillight+brake intensity
-    car_taillight_pos: vec4<f32>,
+    // xyz = world left headlight origin, w = left headlight intensity
+    car_headlight_l_pos: vec4<f32>,
+    // xyz = unit left headlight forward dir, w = range (m)
+    car_headlight_l_dir: vec4<f32>,
+    // xyz = world right headlight origin, w = right headlight intensity
+    car_headlight_r_pos: vec4<f32>,
+    // xyz = unit right headlight forward dir, w = high beam factor (0..1)
+    car_headlight_r_dir: vec4<f32>,
+    // xyz = unit car right vector (-local X), w = headlight shadow map active (layer 2)
+    car_light_right: vec4<f32>,
+    // xyz = unit car up vector (local Y), w = reserved scatter factor
+    car_light_up: vec4<f32>,
+    // xyz = world left taillight/brake origin, w = left taillight+brake intensity
+    car_taillight_l_pos: vec4<f32>,
+    // xyz = world right taillight/brake origin, w = right taillight+brake intensity
+    car_taillight_r_pos: vec4<f32>,
+    // xyz = world reverse light origin, w = reverse light intensity
+    car_reverse_pos: vec4<f32>,
+    // Projective view-projection matrix for headlight shadow map fallback (layer 2)
+    headlight_shadow_vp: mat4x4<f32>,
+    // xyz = world ground-bounce VPL position, w = bounce radius (m)
+    car_bounce_pos: vec4<f32>,
+    // rgb = linear bounce radiance, w = bounce strength (0..1)
+    car_bounce_color: vec4<f32>,
+    // xyz = exhaust flame dynamic light pos, w = radius (m)
+    car_flame_light_pos: vec4<f32>,
+    // rgb = linear flame radiance, w = intensity
+    car_flame_light_color: vec4<f32>,
+    // xyz = metallic sparks dynamic light pos, w = radius (m)
+    car_spark_light_pos: vec4<f32>,
+    // rgb = linear sparks radiance, w = intensity
+    car_spark_light_color: vec4<f32>,
 };

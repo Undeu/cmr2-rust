@@ -155,6 +155,10 @@ fn pause_canvas() -> Canvas {
     }
 }
 
+fn pause_row_step(count: usize) -> f32 {
+    ((430.0 - 190.0) / count.max(1) as f32).min(36.0)
+}
+
 fn finish_option_rect(index: usize, portrait: bool, left_edge: f32) -> Rect {
     let x = if portrait { 40.0 } else { left_edge + 92.0 };
     Rect::new(
@@ -199,6 +203,7 @@ pub struct RaceOverlay<'a> {
     pause: Option<(PauseMenu, usize)>,
     pub camera: usize,
     dash: usize,
+    ghost_car: bool,
     miles: bool,
     time_of_day: usize,
     lens_effects: bool,
@@ -209,6 +214,7 @@ pub struct RaceOverlay<'a> {
     binaural: bool,
     clock_state: RaceClock,
     pub manual: bool,
+    pub time_trial: bool,
     pub weather_choice: Option<usize>,
     pub championship_finale: bool,
     shift: i32,
@@ -273,6 +279,7 @@ enum PauseMenu {
 #[derive(Clone, Copy, Debug)]
 pub struct PauseSettingsSnapshot {
     pub dash: usize,
+    pub ghost_car: bool,
     pub miles: bool,
     pub time_of_day: usize,
     pub lens_effects: bool,
@@ -285,6 +292,7 @@ pub struct PauseSettingsSnapshot {
 impl PauseSettingsSnapshot {
     pub fn apply_to(self, config: &mut Settings) -> bool {
         let changed = config.dash != self.dash
+            || config.ghost_car != self.ghost_car
             || config.miles != self.miles
             || config.time_of_day != self.time_of_day
             || config.lens_effects != self.lens_effects
@@ -294,6 +302,7 @@ impl PauseSettingsSnapshot {
             || config.copilot != self.copilot;
         if changed {
             config.dash = self.dash;
+            config.ghost_car = self.ghost_car;
             config.miles = self.miles;
             config.time_of_day = self.time_of_day;
             config.lens_effects = self.lens_effects;
@@ -450,6 +459,7 @@ impl<'a> RaceOverlay<'a> {
             pause: None,
             camera: 0,
             dash: config.dash,
+            ghost_car: config.ghost_car,
             miles: config.miles,
             time_of_day: config.time_of_day,
             lens_effects: config.lens_effects,
@@ -460,6 +470,7 @@ impl<'a> RaceOverlay<'a> {
             binaural: config.binaural,
             clock_state: RaceClock::default(),
             manual: false,
+            time_trial: false,
             weather_choice: None,
             championship_finale: false,
             shift: 0,
@@ -501,9 +512,14 @@ impl<'a> RaceOverlay<'a> {
         self.binaural
     }
 
+    pub fn ghost_car_enabled(&self) -> bool {
+        self.ghost_car
+    }
+
     pub fn pause_settings_snapshot(&self) -> PauseSettingsSnapshot {
         PauseSettingsSnapshot {
             dash: self.dash,
+            ghost_car: self.ghost_car,
             miles: self.miles,
             time_of_day: self.time_of_day,
             lens_effects: self.lens_effects,
@@ -622,7 +638,7 @@ impl<'a> RaceOverlay<'a> {
             );
             let count = match page {
                 PauseMenu::Main => 6,
-                PauseMenu::Graphics => 7,
+                PauseMenu::Graphics => 8,
                 PauseMenu::Sound => 3,
                 PauseMenu::Controls => 1,
                 _ => 2,
@@ -632,9 +648,10 @@ impl<'a> RaceOverlay<'a> {
                 self.effect();
             }
             let pos = pause_canvas().pointer();
+            let row_step = pause_row_step(count as usize);
             let click = is_mouse_button_pressed(MouseButton::Left)
                 && (99.0..401.0).contains(&pos.x)
-                && (190.0..190.0 + count as f32 * 36.0).contains(&pos.y);
+                && (190.0..190.0 + count as f32 * row_step).contains(&pos.y);
             if click
                 || is_key_pressed(KeyCode::Enter)
                 || is_key_pressed(KeyCode::KpEnter)
@@ -642,7 +659,7 @@ impl<'a> RaceOverlay<'a> {
             {
                 self.effect();
                 let index = if click {
-                    ((pos.y - 190.0) / 36.0) as usize
+                    ((pos.y - 190.0) / row_step) as usize
                 } else {
                     index
                 };
@@ -677,6 +694,9 @@ impl<'a> RaceOverlay<'a> {
                     (PauseMenu::Graphics, 5) => {
                         self.cockpit_head_motion = (self.cockpit_head_motion + 1)
                             % super::menu::COCKPIT_HEAD_MOTION_LEVELS.len();
+                    }
+                    (PauseMenu::Graphics, 6) => {
+                        self.ghost_car = !self.ghost_car;
                     }
                     (PauseMenu::Sound, 0) => self.effects = next_volume(self.effects),
                     (PauseMenu::Sound, 1) => self.copilot = next_volume(self.copilot),
@@ -1629,6 +1649,7 @@ impl<'a> RaceOverlay<'a> {
                     super::menu::lens_effects_label(self.config.language),
                     super::menu::cockpit_fov_label(self.config.language),
                     super::menu::cockpit_head_motion_label(self.config.language),
+                    super::menu::ghost_car_label(self.config.language),
                     game[0x63].as_str(),
                 ],
                 vec![
@@ -1638,6 +1659,7 @@ impl<'a> RaceOverlay<'a> {
                     menu[0x133 + usize::from(self.lens_effects)].clone(),
                     format!("{}°", self.cockpit_fov_degrees()),
                     format!("{} %", self.cockpit_head_motion_percent()),
+                    menu[0x133 + usize::from(self.ghost_car)].clone(),
                 ],
             ),
             PauseMenu::Sound => (
@@ -1670,14 +1692,16 @@ impl<'a> RaceOverlay<'a> {
             WHITE,
         );
         c.rect(Rect::new(99.0, 189.0, 302.0, 0.8), INK);
+        let row_step = pause_row_step(labels.len());
+        let text_offset = ((row_step - 16.0) * 0.5).max(6.0);
         for (i, label) in labels.iter().enumerate() {
-            let top = 190.0 + i as f32 * 36.0;
+            let top = 190.0 + i as f32 * row_step;
             let tint = if i == row { WHITE } else { INK };
-            c.text(&self.view.regular, label, 122.0, top + 10.0, 0.69, tint);
+            c.text(&self.view.regular, label, 122.0, top + text_offset, 0.69, tint);
             if let Some(value) = values.get(i) {
-                c.right(&self.view.regular, value, 391.0, top + 10.0, 0.61, tint);
+                c.right(&self.view.regular, value, 391.0, top + text_offset, 0.61, tint);
             }
-            c.rect(Rect::new(99.0, top + 35.0, 302.0, 0.8), tint);
+            c.rect(Rect::new(99.0, top + row_step - 1.0, 302.0, 0.8), tint);
         }
         let help = match page {
             PauseMenu::Main => &game[[0x14, 0x0a, 0x0c, 0x0e, 0x10, 0x12][row]],

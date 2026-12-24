@@ -44,6 +44,7 @@
       0,
       0
     ],
+    "drag_area_m2": 0.62,
     "wheel_inertia_kg_m2": [
       0.96,
       1.18

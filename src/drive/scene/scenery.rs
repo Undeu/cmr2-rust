@@ -103,7 +103,7 @@ impl SceneryBatch {
                 let offset = original.aux.truncate();
                 vertex.position = transform.position
                     + transform.axes * (original.position + offset - transform.origin);
-                vertex.aux = Vec4::ZERO;
+                vertex.aux = Vec4::new(0.0, 0.0, 0.0, original.aux.w);
                 vertex.normal = (transform.axes * original.normal).normalize_or_zero();
                 min = min.min(vertex.position);
                 max = max.max(vertex.position);
@@ -161,7 +161,7 @@ impl SceneryBatch {
                 vertex.position = transform.position
                     + transform.axes * (original.position + offset - transform.origin);
                 // These vertices are already in world space.
-                vertex.aux = Vec4::ZERO;
+                vertex.aux = Vec4::new(0.0, 0.0, 0.0, original.aux.w);
                 vertex.normal = (transform.axes * original.normal).normalize_or_zero();
                 min = min.min(vertex.position);
                 max = max.max(vertex.position);
@@ -301,7 +301,9 @@ pub(super) fn scenery_meshes(
         .into_iter()
         .filter(|material| !material.cells.is_empty())
     {
-        let texture = stage_texture(&material.texture, false)?;
+        let img = car_image(&material.texture)?;
+        let texture = Texture2D::from_image_3d(&img, false);
+        let retro = material.retroreflectivity;
         for ((_, _, double_sided), cell) in material.cells {
             let has_props = cell.iter().any(|s| s.prop.is_some());
             if !has_props {
@@ -327,7 +329,7 @@ pub(super) fn scenery_meshes(
                             .billboard_offset
                             .map_or_else(|| source.normal.normalize_or_zero(), |_| Vec3::Y);
                         let mut vertex = Vertex::lit(source.position, source.uv, WHITE, normal);
-                        vertex.aux = offset.extend(0.0);
+                        vertex.aux = offset.extend(retro);
                         vertex
                     })
                     .collect();
@@ -383,7 +385,7 @@ pub(super) fn scenery_meshes(
                             .billboard_offset
                             .map_or_else(|| source.normal.normalize_or_zero(), |_| Vec3::Y);
                         let mut vertex = Vertex::lit(source.position, source.uv, WHITE, normal);
-                        vertex.aux = offset.extend(0.0);
+                        vertex.aux = offset.extend(retro);
                         if let Some(prop) = scenery.prop {
                             prop_vertices.push(PropVertex {
                                 index,
@@ -397,15 +399,26 @@ pub(super) fn scenery_meshes(
                     .collect();
                 let indices_u32: Vec<u32> = (0..vertices.len() as u32).collect();
                 if let Some(rt) = rt.as_deref_mut() {
-                    rt.push_mesh(
-                        &vertices,
-                        &indices_u32,
-                        Some(&texture),
-                        false,
-                        true,
-                        false,
-                        double_sided,
-                    );
+                    // Exclude movable/knockable props from the static RT TLAS so fallen signs,
+                    // posts and shrubs never leave invisible ghost shadows in headlight rays.
+                    let static_verts: Vec<_> = chunk
+                        .chunks_exact(3)
+                        .zip(vertices.chunks_exact(3))
+                        .filter(|(src_tri, _)| src_tri.iter().all(|s| s.prop.is_none()))
+                        .flat_map(|(_, dst_tri)| dst_tri.iter().copied())
+                        .collect();
+                    if !static_verts.is_empty() {
+                        let static_indices: Vec<u32> = (0..static_verts.len() as u32).collect();
+                        rt.push_mesh(
+                            &static_verts,
+                            &static_indices,
+                            Some(&texture),
+                            false,
+                            true,
+                            false,
+                            double_sided,
+                        );
+                    }
                 }
                 let rest = StaticMesh::new(&vertices, &indices_u32, Some(texture.clone()));
                 let mut prop_ids: Vec<usize> = prop_vertices.iter().map(|pv| pv.prop).collect();

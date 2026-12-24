@@ -17,12 +17,20 @@ use crate::drive::{
     tire::{self, TireForces},
 };
 
-// Initial test setting: 400 N total at 150 km/h in level travel.
+// Standard sea-level air density (kg/m^3).
+pub(super) const AIR_DENSITY_KG_M3: f32 = 1.225;
+// Reference speed for aero_n_at_150_kmh (520 N total at 150 km/h on the 206 WRC).
 pub(super) const DOWNFORCE_REFERENCE_SPEED: f32 = 150.0 / 3.6;
 
 struct WheelStep {
     suspension: SuspensionForce,
     ground: Option<Ground>,
+    normal: Vec3,
+    axle: Vec3,
+    j_hub: Vec3,
+    omega_q: Vec3,
+    m_eff: f32,
+    loaded_radius: f32,
     compression: f32,
     normal_speed: f32,
     hub_arm: Vec3,
@@ -31,6 +39,25 @@ struct WheelStep {
     left: Vec3,
     patch: Option<tire::Patch>,
     footprint: Footprint,
+}
+
+struct WheelCoupling {
+    wheel_before: Wheel,
+    suspension: SuspensionForce,
+    ground: Option<Ground>,
+    j_hub: Vec3,
+    omega_q: Vec3,
+    m_eff: f32,
+    hub_arm: Vec3,
+    arm: Vec3,
+    forward: Vec3,
+    load: f32,
+    compression: f32,
+    normal_speed: f32,
+    tire: TireForces,
+    footprint: Footprint,
+    q_ext: f32,
+    centripetal: Vec3,
 }
 
 impl Car {
@@ -58,7 +85,7 @@ impl Car {
         let mut car = Self {
             position: vec3(
                 position.x,
-                ground.height + axles.static_ride_height(),
+                ground.height + axles.static_ride_height_for(setup.tires),
                 position.z,
             ),
             heading,
@@ -91,6 +118,7 @@ impl Car {
             scenery_hits: 0,
             scenery_blocked_pose: false,
             surface: ground.surface,
+            surface_wetness: 0.0,
             tire_contacts: [TireContact::default(); 4],
             impacts: Impacts::default(),
             damage: DamageEffects::NONE,
@@ -105,6 +133,7 @@ impl Car {
             last_aligning_moment: [0.0; 4],
             last_steering_road_torque: 0.0,
             last_ground_normal: [ground.normal; 4],
+            last_tangential_q: [0.0; 4],
             cockpit: CockpitInputs::default(),
         };
         car.update_wheel_poses(axles);
@@ -130,7 +159,8 @@ impl Car {
     }
 
     pub fn update_spawn_suspension(&mut self, previous_axles: Axles, axles: Axles) {
-        self.position.y += axles.static_ride_height() - previous_axles.static_ride_height();
+        self.position.y +=
+            axles.static_ride_height_for(self.tires) - previous_axles.static_ride_height_for(self.tires);
         for (wheel, strut) in self.wheels.iter_mut().zip(axles.wheels) {
             wheel.travel = strut.static_travel;
         }
@@ -444,10 +474,18 @@ impl Car {
         let chassis = axles.chassis;
         let mut force = -Vec3::Y * chassis.sprung_mass() * GRAVITY;
         let mut torque = Vec3::ZERO;
-        // Project the chassis down axis perpendicular to the airflow in still air.
-        // Multiplying by speed squared here keeps the projection defined at rest.
-        let downforce = (velocity * velocity.dot(up) - up * velocity.length_squared())
-            / DOWNFORCE_REFERENCE_SPEED.powi(2);
+        // Project the chassis down axis perpendicular to the airflow in still air,
+        // scaled by the forward airflow component squared so downforce vanishes in
+        // reverse and at 90° drift (and decays as cos²(beta) with sideslip angle).
+        let body_forward = body_rotation * Vec3::Z;
+        let v_fwd = velocity.dot(body_forward).max(0.0);
+        let v_sq = velocity.length_squared();
+        let downforce = if v_fwd > 0.0 && v_sq > 1e-8 {
+            let perp_dir = (velocity * velocity.dot(up) - up * v_sq) / v_sq;
+            perp_dir * (v_fwd * v_fwd / DOWNFORCE_REFERENCE_SPEED.powi(2))
+        } else {
+            Vec3::ZERO
+        };
         let aero_scales = [self.damage.aero_front_scale, self.damage.aero_rear_scale];
         let aero_forces = [
             downforce * (chassis.aero_n_at_150_kmh[0] * aero_scales[0]),
@@ -460,9 +498,12 @@ impl Car {
             torque += arm.cross(aero_force);
         }
 
-        if self.damage.aero_drag_extra > 0.0 {
-            let speed_mag = velocity.length();
-            force -= velocity * (speed_mag * 0.35 * self.damage.aero_drag_extra);
+        // Quadratic aerodynamic drag applied at the center of mass (base Cd*A + damage extra).
+        let speed_mag = velocity.length();
+        let drag_coeff = 0.5 * AIR_DENSITY_KG_M3 * chassis.drag_area_m2()
+            + 0.35 * self.damage.aero_drag_extra.max(0.0);
+        if drag_coeff > 0.0 && speed_mag > 0.0 {
+            force -= velocity * (speed_mag * drag_coeff);
         }
 
         let damper_in_play = self.update_damage_slop();
@@ -484,15 +525,26 @@ impl Car {
             }
             let radius = strut.free_radius + tarmac_hard::RADIUS_GROWTH * wheel.spin_rate.abs();
             let pose = strut.pose(wheel.travel, self.steering);
+            let damage_rot = self.wheel_damage_rotation(i);
+            let jac = strut.jacobian(wheel.travel, self.steering);
+            let j_hub = body_rotation * jac.hub;
+            let omega_q = body_rotation * (damage_rot * jac.upright_omega);
+            let m_eff = (strut.setup.unsprung_mass * j_hub.length_squared()).max(1e-3);
             let hub = self.position
                 + body_rotation * (strut.hub + pose.offset + self.wheel_damage_offset_physics(i));
-            let rotation = body_rotation * (self.wheel_damage_rotation(i) * pose.rotation);
+            let rotation = body_rotation * (damage_rot * pose.rotation);
             let axle = rotation * Vec3::X;
-            let hub_speed = velocity + omega.cross(hub - center) + up * wheel.speed;
+            let hub_speed = velocity + omega.cross(hub - center) + j_hub * wheel.speed;
             let ground = terrain.ground(hub.xz(), hub.y - radius);
             let mut step = WheelStep {
                 suspension,
                 ground,
+                normal: Vec3::Y,
+                axle,
+                j_hub,
+                omega_q,
+                m_eff,
+                loaded_radius: radius,
                 compression: 0.0,
                 normal_speed: 0.0,
                 hub_arm: hub - center,
@@ -527,6 +579,7 @@ impl Car {
                     patch_normal
                 };
                 next_ground_normals[i] = normal;
+                step.normal = normal;
                 let axial = normal.dot(axle).clamp(-1.0, 1.0);
                 let radial = (normal - axle * axial).normalize_or_zero();
                 let radial_alignment = radial.dot(normal);
@@ -534,30 +587,54 @@ impl Car {
                 step.normal_speed = hub_speed.dot(normal);
                 let mut load = 0.0;
                 let mut loaded_compression = 0.0;
-                if distance > 0.0 && radial_alignment > f32::EPSILON {
-                    step.compression = radius - distance / radial_alignment;
-                    if step.compression > 0.0 {
-                        let rate = tarmac_hard::vertical_rate(tarmac_hard::IDEAL_PRESSURE);
-                        // Implicit midpoint normal reaction for the unsprung mass.
-                        // Compression changes with the hub's travel along the road normal.
-                        let suspension_alignment = up.dot(normal);
-                        let wheel_mass = strut.setup.unsprung_mass;
-                        let normal_acceleration = (-GRAVITY * up.y
-                            - step.suspension.total / wheel_mass)
-                            * suspension_alignment;
-                        let inverse_normal_mass = suspension_alignment.powi(2) / wheel_mass;
-                        (load, loaded_compression) = midpoint_tire_reaction(
+                if distance > 0.0 && radial_alignment > 0.1 {
+                    let raw_compression = radius - distance / radial_alignment;
+                    if raw_compression > 0.0 {
+                        step.compression = raw_compression.min(radius);
+                        let carcass =
+                            tarmac_hard::Carcass::for_tires(self.tires, strut.tire_reference_load);
+                        let rate = carcass.vertical_rate(tarmac_hard::IDEAL_PRESSURE);
+                        let damping = carcass.vertical_damping();
+                        // Implicit midpoint normal reaction coupled through the 3D suspension Jacobian.
+                        let j_n = j_hub.dot(normal);
+                        let loaded_r_est = (radius - step.compression).max(0.05 * radius);
+                        let d_patch_est = -radial * loaded_r_est;
+                        let alpha_load = (j_hub + omega_q.cross(d_patch_est)).dot(normal);
+                        let f_hyd_est = if wheel.speed > 0.0 {
+                            let damped = strut.hydraulic_stop_speed_with_mass(
+                                wheel.travel,
+                                wheel.speed,
+                                m_eff,
+                                STEP,
+                            );
+                            m_eff * (wheel.speed - damped) / STEP
+                        } else {
+                            0.0
+                        };
+                        let normal_acceleration = -GRAVITY * normal.y
+                            + (self.last_tangential_q[i] - step.suspension.total - f_hyd_est) * j_n
+                                / m_eff;
+                        let inverse_normal_mass = (j_n * alpha_load).max(0.0) / m_eff;
+                        (load, loaded_compression) = midpoint_tire_reaction_with_damping(
                             step.compression,
                             step.normal_speed,
                             normal_acceleration,
                             inverse_normal_mass,
                             radial_alignment,
                             rate,
+                            damping,
                         );
+                        // Smoothly attenuate normal load as the hub nears the ground so a deeply
+                        // buried wheel cannot produce a discontinuous spike before hitting zero.
+                        let fade_t = (distance / (0.20 * radius)).clamp(0.0, 1.0);
+                        let hub_fade = fade_t * fade_t * (3.0 - 2.0 * fade_t);
+                        load *= hub_fade;
+                        loaded_compression = loaded_compression.clamp(0.0, radius);
                     }
                 }
                 if load > 0.0 {
-                    let loaded_radius = radius - step.compression;
+                    let loaded_radius = (radius - step.compression).max(0.05 * radius);
+                    step.loaded_radius = loaded_radius;
                     step.arm -= radial * loaded_radius;
                     step.left = (axle - normal * axial).normalize_or_zero();
                     step.forward = step.left.cross(normal);
@@ -601,14 +678,20 @@ impl Car {
                         }
                         step.footprint = footprint;
                     }
-                    let patch_velocity = velocity + omega.cross(step.arm) + up * wheel.speed;
+                    let patch_velocity = velocity
+                        + omega.cross(step.arm)
+                        + (j_hub + omega_q.cross(step.arm - step.hub_arm)) * wheel.speed;
                     let speed = vec2(
                         patch_velocity.dot(step.forward),
                         patch_velocity.dot(step.left),
                     );
                     step.patch = Some(tire::Patch {
-                        surface: tire::Surface::from_id(ground.surface, self.tires)
-                            .scaled_grip(self.damage.tire_grip_scale),
+                        surface: tire::Surface::from_id_wet(
+                            ground.surface,
+                            self.tires,
+                            self.surface_wetness,
+                        )
+                        .scaled_grip(self.damage.tire_grip_scale),
                         speed,
                         chassis_response: vec2(
                             chassis.inverse_mass_at(body_rotation, step.arm, step.forward),
@@ -616,6 +699,7 @@ impl Car {
                         ) * STEP
                             * (1.0 - speed.length().min(2.0) / 2.0),
                         load,
+                        reference_load: strut.tire_reference_load,
                         free_radius: radius,
                         loaded_radius,
                         camber,
@@ -651,11 +735,12 @@ impl Car {
             |i, rotation| {
                 if let Some(patch) = wheel_steps[i].patch {
                     let mut wheel = wheels[i];
-                    patch.solve_footprint(
+                    patch.solve_footprint_wet(
                         &mut wheel,
                         rotation,
                         &wheel_steps[i].footprint,
                         self.tires,
+                        self.surface_wetness,
                     );
                     wheel.spin_rate
                 } else {
@@ -684,12 +769,19 @@ impl Car {
 
         let mut over_terrain = ground_under_body.is_some();
         let mut strongest_load = 0.0;
+        let mut couplings: [Option<WheelCoupling>; 4] = [const { None }; 4];
         for (i, (step, rotation_step)) in wheel_steps.into_iter().zip(rotation_steps).enumerate() {
             let strut = axles.wheels[i];
             let wheel = &mut self.wheels[i];
             let WheelStep {
                 suspension,
                 ground,
+                normal,
+                axle,
+                j_hub,
+                omega_q,
+                m_eff,
+                loaded_radius,
                 compression,
                 normal_speed,
                 hub_arm,
@@ -712,14 +804,20 @@ impl Car {
                 }
                 wheel.contact_deflection = wheels[i].contact_deflection;
                 wheel.lateral_shear_m = wheels[i].lateral_shear_m;
-                tire = patch.solve_footprint(wheel, &rotation_step, &footprint, self.tires);
-                tire_force = ground.normal * load + forward * tire.force.x + left * tire.force.y;
-                torque += ground.normal * tire.aligning_moment;
+                tire = patch.solve_footprint_wet(
+                    wheel,
+                    &rotation_step,
+                    &footprint,
+                    self.tires,
+                    self.surface_wetness,
+                );
+                tire_force = normal * load + forward * tire.force.x + left * tire.force.y;
+                torque += normal * tire.aligning_moment;
                 if controls.steering_assist && i < 2 {
                     let (pivot, axis) = strut.steering_axis(wheel.travel, self.steering);
                     let lever = arm - body_rotation * (pivot - axles.center_of_mass);
                     self.steering_road_torque += (body_rotation * axis)
-                        .dot(lever.cross(tire_force) + ground.normal * tire.aligning_moment);
+                        .dot(lever.cross(tire_force) + normal * tire.aligning_moment);
                 }
                 audio = TireContact {
                     slip_speed: tire.slip_speed,
@@ -739,55 +837,51 @@ impl Car {
             self.last_aligning_moment[i] = tire.aligning_moment;
 
             let wheel_weight = -Vec3::Y * (strut.setup.unsprung_mass * GRAVITY);
-            let unsprung_force = tire_force + wheel_weight;
-            let wheel_before = *wheel;
-            let free_speed = wheel.speed
-                + (unsprung_force.dot(up) - suspension.total) / strut.setup.unsprung_mass * STEP;
-            let damped_speed = strut.hydraulic_stop_speed(wheel.travel, free_speed, STEP);
-            let hydraulic_force = strut.setup.unsprung_mass * (free_speed - damped_speed) / STEP;
-            let next_travel =
-                (wheel.travel + damped_speed * STEP).clamp(-strut.setup.droop, strut.setup.bump);
-            wheel.speed = (next_travel - wheel.travel) / STEP;
-            wheel.travel = next_travel;
-            let stop_force = strut.setup.unsprung_mass * (damped_speed - wheel.speed) / STEP;
-            let bump_stop_force = suspension.bump_stop + hydraulic_force;
-            self.suspension_contacts[i] = SuspensionContact {
-                ground,
-                patch_position: center + arm,
-                patch_velocity: velocity + omega.cross(arm) + up * wheel_before.speed,
-                patch_forward: forward,
-                tire_load: load,
-                tire_compression: compression,
-                tire_normal_speed: normal_speed,
-                spring_force: suspension.spring,
-                damper_force: suspension.damper,
-                anti_roll_force: suspension.anti_roll,
-                anti_roll_link_force: anti_roll[i / 2].link_force[i % 2],
-                alignment: strut.alignment(wheel_before, self.steering),
-                damper_compression: suspension.compression,
-                damper_speed: suspension.speed,
-                damper_shaft_force: suspension.damper_shaft_force,
-                bump_stop_force,
-                top_out_force: -suspension.top_out,
-                hard_limit_force: stop_force,
-                stop_force: bump_stop_force - suspension.top_out + stop_force,
-                tire,
-                footprint,
+            let q_ext = if patch.is_some() {
+                let d_patch = arm - hub_arm;
+                let m_patch = d_patch.cross(tire_force) + normal * tire.aligning_moment;
+                let m_upright = match rotation_step.caliper_reaction_torque(
+                    tire.force.x * loaded_radius,
+                    tire.rolling_torque,
+                ) {
+                    Some(tau) => m_patch - axle * m_patch.dot(axle) + axle * tau,
+                    None => m_patch,
+                };
+                let q_total = (tire_force + wheel_weight).dot(j_hub) + m_upright.dot(omega_q);
+                let m_norm = d_patch.cross(normal);
+                let m_norm_perp = m_norm - axle * m_norm.dot(axle);
+                let q_normal = load * (normal.dot(j_hub) + m_norm_perp.dot(omega_q));
+                self.last_tangential_q[i] = q_total - q_normal - wheel_weight.dot(j_hub);
+                q_total
+            } else {
+                self.last_tangential_q[i] = 0.0;
+                wheel_weight.dot(j_hub)
             };
-            let suspension_reaction =
-                up * (suspension.total + hydraulic_force + stop_force - unsprung_force.dot(up));
-            let hub_force = wheel_weight + suspension_reaction;
-            force += tire_force + hub_force;
+            let wheel_before = *wheel;
             // Only the road force acts at the contact patch. Wheel weight
             // and the reaction to relative wheel acceleration act at the hub.
-            torque += arm.cross(tire_force) + hub_arm.cross(hub_force);
-
+            force += tire_force + wheel_weight;
+            torque += arm.cross(tire_force) + hub_arm.cross(wheel_weight);
             wheel.spin = (wheel.spin + wheel.spin_rate * STEP).rem_euclid(std::f32::consts::TAU);
+            couplings[i] = Some(WheelCoupling {
+                wheel_before,
+                suspension,
+                ground,
+                j_hub,
+                omega_q,
+                m_eff,
+                hub_arm,
+                arm,
+                forward,
+                load,
+                compression,
+                normal_speed,
+                tire,
+                footprint,
+                q_ext,
+                centripetal: omega.cross(omega.cross(hub_arm)),
+            });
         }
-        self.ackermann_percent = axles.ackermann_percent([
-            self.suspension_contacts[0].alignment.steer_deg,
-            self.suspension_contacts[1].alignment.steer_deg,
-        ]);
         self.powertrain
             .finish(self.wheels.map(|wheel| wheel.spin_rate));
 
@@ -804,7 +898,8 @@ impl Car {
                     let load = (130_000.0 * depth - 5500.0 * normal_speed).max(0.0);
                     self.underbody_loads[index] = load;
                     if previous.underbody_loads[index] == 0.0 && normal_speed < -1.6 {
-                        let shock = load * STEP * (chassis.inverse_mass() * ground.normal).length();
+                        let shock =
+                            load * STEP * chassis.inverse_mass(body_rotation, ground.normal).length();
                         self.impacts
                             .ground
                             .record(shock, local.x, point.with_y(ground.height));
@@ -815,12 +910,95 @@ impl Car {
                 }
             }
         }
-        // The chassis carries the wheel masses perpendicular to its suspension travel axis (up),
-        // while the sprung mass alone accelerates along `up`. On level ground (up == Vec3::Y),
-        // this matches the planar/vertical split; on steep slopes and rollovers it stays 3D-consistent.
-        let f_up = force.dot(up);
-        let f_perp = force - up * f_up;
-        let acceleration = f_perp / chassis.mass_kg + up * (f_up / chassis.sprung_mass());
+
+        // Fixed-point coupling between the 6-DOF chassis (total mass_kg, total inertia_kg_m2)
+        // and the 4 relative wheel coordinates, including anchor entrainment acceleration.
+        let force_ext = force;
+        let torque_ext = torque;
+        let inertia = Vec3::from_array(chassis.inertia_kg_m2);
+        let gyro_torque = self.angular_speed.cross(inertia * self.angular_speed);
+        let mut acceleration = force_ext / chassis.mass_kg;
+        let mut world_alpha = Vec3::ZERO;
+        let mut wheel_results = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); 4];
+        for _ in 0..8 {
+            let mut wheel_reaction_force = Vec3::ZERO;
+            let mut wheel_reaction_torque = Vec3::ZERO;
+            for (i, coupling) in couplings.iter().enumerate() {
+                let c = coupling.as_ref().unwrap();
+                let strut = axles.wheels[i];
+                let a_anchor = acceleration + world_alpha.cross(c.hub_arm) + c.centripetal;
+                let q_net = c.q_ext
+                    - strut.setup.unsprung_mass * a_anchor.dot(c.j_hub)
+                    - c.suspension.total;
+                let free_speed = c.wheel_before.speed + q_net / c.m_eff * STEP;
+                let damped_speed = strut.hydraulic_stop_speed_with_mass(
+                    c.wheel_before.travel,
+                    free_speed,
+                    c.m_eff,
+                    STEP,
+                );
+                let hydraulic_force = c.m_eff * (free_speed - damped_speed) / STEP;
+                let next_travel = (c.wheel_before.travel + damped_speed * STEP)
+                    .clamp(-strut.setup.droop, strut.setup.bump);
+                let next_speed = (next_travel - c.wheel_before.travel) / STEP;
+                let stop_force = c.m_eff * (damped_speed - next_speed) / STEP;
+                let wheel_accel = (next_speed - c.wheel_before.speed) / STEP;
+                wheel_reaction_force -= c.j_hub * (strut.setup.unsprung_mass * wheel_accel);
+                wheel_reaction_torque -= c
+                    .hub_arm
+                    .cross((acceleration + c.j_hub * wheel_accel) * strut.setup.unsprung_mass);
+                wheel_results[i] = (next_travel, next_speed, hydraulic_force, stop_force);
+            }
+            let next_acc = (force_ext + wheel_reaction_force) / chassis.mass_kg;
+            let total_torque = torque_ext + wheel_reaction_torque;
+            let body_torque = body_rotation.conjugate() * total_torque;
+            let next_alpha = body_rotation * ((body_torque - gyro_torque) / inertia);
+            let converged = (next_acc - acceleration).length_squared() < 1e-10
+                && (next_alpha - world_alpha).length_squared() < 1e-10;
+            acceleration = next_acc;
+            world_alpha = next_alpha;
+            torque = total_torque;
+            if converged {
+                break;
+            }
+        }
+        for (i, coupling) in couplings.into_iter().enumerate() {
+            let c = coupling.unwrap();
+            let strut = axles.wheels[i];
+            let (next_travel, next_speed, hydraulic_force, stop_force) = wheel_results[i];
+            self.wheels[i].travel = next_travel;
+            self.wheels[i].speed = next_speed;
+            let bump_stop_force = c.suspension.bump_stop + hydraulic_force;
+            self.suspension_contacts[i] = SuspensionContact {
+                ground: c.ground,
+                patch_position: center + c.arm,
+                patch_velocity: velocity
+                    + omega.cross(c.arm)
+                    + (c.j_hub + c.omega_q.cross(c.arm - c.hub_arm)) * c.wheel_before.speed,
+                patch_forward: c.forward,
+                tire_load: c.load,
+                tire_compression: c.compression,
+                tire_normal_speed: c.normal_speed,
+                spring_force: c.suspension.spring,
+                damper_force: c.suspension.damper,
+                anti_roll_force: c.suspension.anti_roll,
+                anti_roll_link_force: anti_roll[i / 2].link_force[i % 2],
+                alignment: strut.alignment(c.wheel_before, self.steering),
+                damper_compression: c.suspension.compression,
+                damper_speed: c.suspension.speed,
+                damper_shaft_force: c.suspension.damper_shaft_force,
+                bump_stop_force,
+                top_out_force: -c.suspension.top_out,
+                hard_limit_force: stop_force,
+                stop_force: bump_stop_force - c.suspension.top_out + stop_force,
+                tire: c.tire,
+                footprint: c.footprint,
+            };
+        }
+        self.ackermann_percent = axles.ackermann_percent([
+            self.suspension_contacts[0].alignment.steer_deg,
+            self.suspension_contacts[1].alignment.steer_deg,
+        ]);
         self.velocity += acceleration * STEP;
         let inertia = Vec3::from_array(chassis.inertia_kg_m2);
         let body_torque = body_rotation.conjugate() * torque;
@@ -879,6 +1057,7 @@ impl Car {
     }
 }
 
+#[cfg(test)]
 pub(super) fn midpoint_tire_reaction(
     compression: f32,
     speed: f32,
@@ -887,13 +1066,32 @@ pub(super) fn midpoint_tire_reaction(
     radial_alignment: f32,
     rate: f32,
 ) -> (f32, f32) {
+    midpoint_tire_reaction_with_damping(
+        compression,
+        speed,
+        acceleration,
+        inverse_mass,
+        radial_alignment,
+        rate,
+        tarmac_hard::DAMPING,
+    )
+}
+
+pub(super) fn midpoint_tire_reaction_with_damping(
+    compression: f32,
+    speed: f32,
+    acceleration: f32,
+    inverse_mass: f32,
+    radial_alignment: f32,
+    rate: f32,
+    damping: f32,
+) -> (f32, f32) {
     let half_step = 0.5 * STEP;
     let free_compression =
         compression - (speed + 0.5 * acceleration * half_step) * half_step / radial_alignment;
     let free_speed = speed + acceleration * half_step;
     let response = half_step * inverse_mass;
     let compression_response = 0.5 * half_step * response / radial_alignment;
-    let damping = tarmac_hard::DAMPING;
     let feedback = response * (damping + 0.5 * rate * half_step / radial_alignment);
     let load = ((rate * free_compression - damping * free_speed) / (1.0 + feedback)).max(0.0);
     // Include the displacement caused by the solved reaction over the half step.

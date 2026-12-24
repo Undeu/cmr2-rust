@@ -1,143 +1,18 @@
 #[allow(unused_imports)]
 use super::*;
-pub(super) fn atmosphere_classic_env() -> bool {
-    if cfg!(feature = "demo") {
-        return false;
-    }
-    static CLASSIC: OnceLock<bool> = OnceLock::new();
-    *CLASSIC.get_or_init(|| std::env::var("CMR2_ATMOSPHERE_CLASSIC").as_deref() == Ok("1"))
-}
 
-pub(super) fn horizon_meshes_enabled_env() -> bool {
-    if cfg!(feature = "demo") {
-        return true;
-    }
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("CMR2_HORIZON_MESHES").as_deref() != Ok("0"))
-}
-
-pub(super) fn clouds_enabled_env() -> bool {
-    if cfg!(feature = "demo") {
-        return true;
-    }
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("CMR2_CLOUDS").as_deref() != Ok("0"))
-}
-
-pub(super) fn volumetric_enabled_env() -> bool {
-    if cfg!(feature = "demo") {
-        return true;
-    }
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("CMR2_VOLUMETRIC").as_deref() != Ok("0"))
-}
-
-pub(super) struct SkyPaletteSample {
-    pub(super) zenith_lin: Vec3,
-    pub(super) horizon_lin: Vec3,
-    pub(super) fog_lin: Vec3,
-    pub(super) sun_color_lin: Vec3,
-    pub(super) sun_vis: f32,
-    pub(super) horizon_mesh_tint: Color,
-    pub(super) clear_color: Color,
-}
-
-use crate::gfx::color_space::srgb_u8_to_linear;
-
-pub(super) use crate::gfx::color_space::{
-    linear_to_srgb_color, linear_to_srgb_rgb_u8 as linear_to_srgb_u8,
-};
-
-pub(super) fn resolve_sky_palette(palettes: &HorizonPalettes, weather: Weather) -> SkyPaletteSample {
-    match weather {
-        Weather::Clear => {
-            let p = palettes.clear;
-            let zenith_lin = srgb_u8_to_linear(p.zenith);
-            let horizon_lin = srgb_u8_to_linear(p.horizon);
-            let haze_lin = srgb_u8_to_linear(p.haze);
-            let sun_tint_lin = srgb_u8_to_linear(p.sun_tint);
-            let fog_lin = haze_lin.lerp(horizon_lin, 0.55);
-            let sun_color_lin = vec3(1.0, 0.96, 0.88).lerp(sun_tint_lin, 0.5);
-            SkyPaletteSample {
-                zenith_lin,
-                horizon_lin,
-                fog_lin,
-                sun_color_lin,
-                sun_vis: f32::from(p.sun[3]) / 255.0,
-                horizon_mesh_tint: WHITE,
-                clear_color: Color::from_rgba(p.horizon[0], p.horizon[1], p.horizon[2], 255),
-            }
-        }
-        Weather::Cloudy | Weather::Mist => {
-            let c = palettes.cloudy;
-            let zenith_lin = srgb_u8_to_linear(c.zenith);
-            let horizon_lin = srgb_u8_to_linear(c.horizon);
-            let fog_tint_lin = srgb_u8_to_linear(c.fog_tint);
-            let fog_lin = horizon_lin.lerp(fog_tint_lin, 0.45);
-            SkyPaletteSample {
-                zenith_lin,
-                horizon_lin,
-                fog_lin,
-                sun_color_lin: vec3(0.94, 0.95, 0.97),
-                sun_vis: 0.0,
-                horizon_mesh_tint: Color::new(0.80, 0.82, 0.84, 1.0),
-                clear_color: linear_to_srgb_color(horizon_lin),
-            }
-        }
-        Weather::Rain(intensity) => {
-            let t = ((intensity - 0.32) / 0.68).clamp(0.0, 1.0);
-            let c = palettes.cloudy;
-            let s = palettes.storm;
-            let zenith_lin = srgb_u8_to_linear(c.zenith).lerp(srgb_u8_to_linear(s.zenith), t);
-            let horizon_lin = srgb_u8_to_linear(c.horizon).lerp(srgb_u8_to_linear(s.horizon), t);
-            let fog_tint_lin =
-                srgb_u8_to_linear(c.fog_tint).lerp(srgb_u8_to_linear(s.fog_tint), t);
-            let fog_lin = horizon_lin.lerp(fog_tint_lin, 0.4);
-            let g = 0.78 + (0.50 - 0.78) * t;
-            SkyPaletteSample {
-                zenith_lin,
-                horizon_lin,
-                fog_lin,
-                sun_color_lin: vec3(0.92, 0.94, 0.96),
-                sun_vis: 0.0,
-                horizon_mesh_tint: Color::new(g * 0.96, g * 0.98, g, 1.0),
-                clear_color: linear_to_srgb_color(horizon_lin),
-            }
-        }
-        Weather::Snow(intensity) => {
-            let t = intensity.clamp(0.0, 1.0);
-            let c = palettes.cloudy;
-            let b = palettes.blizzard;
-            let zenith_lin = srgb_u8_to_linear(c.zenith).lerp(srgb_u8_to_linear(b.zenith), t);
-            let horizon_lin = srgb_u8_to_linear(c.horizon).lerp(srgb_u8_to_linear(b.horizon), t);
-            let g = 0.85 + (0.76 - 0.85) * t;
-            SkyPaletteSample {
-                zenith_lin,
-                horizon_lin,
-                fog_lin: horizon_lin,
-                sun_color_lin: vec3(0.94, 0.96, 0.99),
-                sun_vis: 0.0,
-                horizon_mesh_tint: Color::new(g * 0.97, g * 0.99, g, 1.0),
-                clear_color: linear_to_srgb_color(horizon_lin),
-            }
-        }
-    }
-}
+pub(super) use crate::gfx::color_space::linear_to_srgb_rgb_u8 as linear_to_srgb_u8;
 
 pub(super) struct SkyRender {
-    pub(super) palettes: HorizonPalettes,
     pub(super) dome_mesh: Mesh,
-    pub(super) dome_cache: Option<([u8; 3], [u8; 3], [u8; 3])>,
     pub(super) star_mesh: StaticMesh,
     pub(super) planet_mesh: Mesh,
     pub(super) horizon_meshes: Vec<Mesh>,
     pub(super) horizon_profile: HorizonProfile,
     pub(super) horizon_tint_cache: Option<[u8; 4]>,
-    pub(super) sun_mesh: Option<Mesh>,
     pub(super) sky_material: Material,
     pub(super) atmo_sky_material: Material,
     pub(super) stars_material: Material,
-    pub(super) sun_material: Material,
 }
 
 pub(super) fn build_star_static_mesh() -> StaticMesh {
@@ -602,7 +477,7 @@ impl SkyRender {
         bounds: StageTerrainBounds,
         stage: Option<Stage>,
     ) -> Result<Self> {
-        let (palettes, horizon_meshes, horizon_profile, sun_mesh) = if let Some(sky) = sky {
+        let (horizon_meshes, horizon_profile) = if let Some(sky) = sky {
             let (top_elev_deg, r_span_m) = horizon_bowl_params(stage);
             let crest_v = extract_horizon_crest_v(&sky.horizon_meshes, HORIZON_TOTAL_COLS);
             let bowl_geoms = build_horizon_bowl_geometry(
@@ -623,26 +498,17 @@ impl SkyRender {
                     texture: Some(texture),
                 });
             }
-            let sun_mesh = match sky.sun_texture {
-                Some(bytes) => Some(build_sun_mesh(sun_dir(), stage_texture(&bytes, false)?)),
-                None => None,
-            };
-            (sky.palettes, meshes, horizon_profile, sun_mesh)
+            (meshes, horizon_profile)
         } else {
-            (HorizonPalettes::default(), Vec::new(), HorizonProfile::flat(), None)
+            (Vec::new(), HorizonProfile::flat())
         };
         let sky_material = Material::scene_transparent(false);
         sky_material.set_fog_range(Vec2::ZERO);
         sky_material.set_spec_strength(0.0_f32);
         let atmo_sky_material = Material::sky();
         let stars_material = Material::stars();
-        let sun_material = Material::scene_additive();
-        sun_material.set_fog_range(Vec2::ZERO);
-        sun_material.set_spec_strength(0.0_f32);
         Ok(Self {
-            palettes,
             dome_mesh: build_sky_dome_mesh(48.0),
-            dome_cache: None,
             star_mesh: build_star_static_mesh(),
             planet_mesh: Mesh {
                 vertices: Vec::new(),
@@ -652,15 +518,13 @@ impl SkyRender {
             horizon_meshes,
             horizon_profile,
             horizon_tint_cache: None,
-            sun_mesh,
             sky_material,
             atmo_sky_material,
             stars_material,
-            sun_material,
         })
     }
 
-    pub(super) fn draw_physical(&mut self, eye: Vec3, draw_horizon_meshes: bool, sun_elev: f32) {
+    pub(super) fn draw_physical(&mut self, eye: Vec3, sun_elev: f32) {
         let model = Mat4::from_translation(eye);
         gl_use_material(&self.atmo_sky_material);
         draw_mesh_with_model(&self.dome_mesh, model);
@@ -673,7 +537,7 @@ impl SkyRender {
             }
         }
 
-        if draw_horizon_meshes && !self.horizon_meshes.is_empty() {
+        if !self.horizon_meshes.is_empty() {
             let white = [255u8, 255, 255, 255];
             if self.horizon_tint_cache != Some(white) {
                 for mesh in &mut self.horizon_meshes {
@@ -685,86 +549,6 @@ impl SkyRender {
             }
             self.sky_material.set_fog_range(Vec2::ZERO);
             self.sky_material.set_spec_strength(0.0_f32);
-            self.sky_material.set_draw_flags(1.0_f32);
-            self.sky_material
-                .set_alpha_mode(Alpha::Glass as i32 as f32);
-            gl_use_material(&self.sky_material);
-            for mesh in &self.horizon_meshes {
-                draw_mesh_with_model(mesh, Mat4::IDENTITY);
-            }
-            self.sky_material.set_draw_flags(0.0_f32);
-        }
-    }
-
-    pub(super) fn draw_classic(&mut self, eye: Vec3, sample: &SkyPaletteSample, ground_ambient: Vec3) {
-        let key = (
-            linear_to_srgb_u8(sample.zenith_lin),
-            linear_to_srgb_u8(sample.horizon_lin),
-            linear_to_srgb_u8(ground_ambient),
-        );
-        if self.dome_cache != Some(key) {
-            let ground = ground_ambient * 0.85;
-            for v in &mut self.dome_mesh.vertices {
-                let dir = v.position.normalize_or_zero();
-                let col_lin = if dir.y >= 0.0 {
-                    sample
-                        .horizon_lin
-                        .lerp(sample.zenith_lin, dir.y.clamp(0.0, 1.0).powf(0.55))
-                } else {
-                    sample
-                        .horizon_lin
-                        .lerp(ground, (-dir.y * 3.0).clamp(0.0, 1.0))
-                };
-                let rgb = linear_to_srgb_u8(col_lin);
-                v.color = [rgb[0], rgb[1], rgb[2], 255];
-            }
-            self.dome_cache = Some(key);
-        }
-
-        let model = Mat4::from_translation(eye);
-        self.sky_material.set_fog_range(Vec2::ZERO);
-        self.sky_material.set_spec_strength(0.0_f32);
-        self.sky_material
-            .set_alpha_mode(Alpha::Opaque as i32 as f32);
-        gl_use_material(&self.sky_material);
-        draw_mesh_with_model(&self.dome_mesh, model);
-
-        if sample.sun_vis > 0.01
-            && let Some(sun) = &mut self.sun_mesh
-        {
-            let rgb = linear_to_srgb_u8(sample.sun_color_lin);
-            let glow_a = (0.28 * sample.sun_vis * 255.0).round() as u8;
-            let disc_a = (sample.sun_vis * 255.0).round() as u8;
-            for v in &mut sun.vertices[0..4] {
-                v.color = [rgb[0], rgb[1], rgb[2], glow_a];
-            }
-            for v in &mut sun.vertices[4..8] {
-                v.color = [rgb[0], rgb[1], rgb[2], disc_a];
-            }
-            self.sun_material.set_fog_range(Vec2::ZERO);
-            self.sun_material.set_spec_strength(0.0_f32);
-            self.sun_material
-                .set_alpha_mode(Alpha::Emissive as i32 as f32);
-            gl_use_material(&self.sun_material);
-            draw_mesh_with_model(sun, model);
-        }
-
-        if !self.horizon_meshes.is_empty() {
-            let c = sample.horizon_mesh_tint;
-            let tint = [
-                (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-                (c.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-            ];
-            if self.horizon_tint_cache != Some(tint) {
-                for mesh in &mut self.horizon_meshes {
-                    for v in &mut mesh.vertices {
-                        v.color = tint;
-                    }
-                }
-                self.horizon_tint_cache = Some(tint);
-            }
             self.sky_material.set_draw_flags(1.0_f32);
             self.sky_material
                 .set_alpha_mode(Alpha::Glass as i32 as f32);

@@ -4,7 +4,7 @@ use glam::*;
 use std::sync::OnceLock;
 
 use super::{
-    CarSetup,
+    CarSetup, Tires,
     suspension_profile::{AxleData, DamperData, Profile, TarmacAxle, point},
     tarmac_hard,
 };
@@ -108,9 +108,15 @@ pub(super) struct ChassisSpec {
     #[serde(default, rename = "tire_grip_scale", skip_serializing)]
     _legacy_tire_grip_scale: Option<[f32; 2]>,
     pub aero_n_at_150_kmh: [f32; 2],
+    /// Aerodynamic drag area Cd * A in m^2 (F_drag = -0.5 * rho * CdA * |v| * v).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_area_m2: Option<f32>,
     // Relative rack deflection for the same road torque.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering_compliance_scale: Option<f32>,
+    /// Optional nominal vertical reference load (N) per tire for carcass & SCTM scaling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tire_reference_load_n: Option<f32>,
 }
 
 impl Default for ChassisSpec {
@@ -126,8 +132,10 @@ impl Default for ChassisSpec {
             wheel_radius_m: [tarmac_hard::RADIUS; 2],
             wheel_inertia_kg_m2: tarmac_hard::INERTIA,
             _legacy_tire_grip_scale: None,
-            aero_n_at_150_kmh: [300.0, 650.0],
+            aero_n_at_150_kmh: [180.0, 340.0],
+            drag_area_m2: Some(0.82),
             steering_compliance_scale: None,
+            tire_reference_load_n: None,
         }
     }
 }
@@ -137,12 +145,26 @@ impl ChassisSpec {
         self.mass_kg - 2.0 * (self.unsprung_kg[0] + self.unsprung_kg[1])
     }
 
-    pub fn inverse_mass(self) -> Vec3 {
+    pub fn drag_area_m2(self) -> f32 {
+        self.drag_area_m2.unwrap_or(0.82)
+    }
+
+    pub fn tire_reference_load(self) -> f32 {
+        self.tire_reference_load_n
+            .unwrap_or(tarmac_hard::REFERENCE_LOAD * (self.mass_kg / MASS))
+            .max(500.0)
+    }
+
+    pub fn inverse_mass_local(self) -> Vec3 {
         vec3(
             1.0 / self.mass_kg,
             1.0 / self.sprung_mass(),
             1.0 / self.mass_kg,
         )
+    }
+
+    pub fn inverse_mass(self, rotation: Quat, impulse: Vec3) -> Vec3 {
+        rotation * ((rotation.conjugate() * impulse) * self.inverse_mass_local())
     }
 
     pub fn inverse_inertia(self, rotation: Quat, moment: Vec3) -> Vec3 {
@@ -151,7 +173,7 @@ impl ChassisSpec {
 
     pub fn inverse_mass_at(self, rotation: Quat, arm: Vec3, direction: Vec3) -> f32 {
         let moment = arm.cross(direction);
-        direction.dot(self.inverse_mass() * direction)
+        direction.dot(self.inverse_mass(rotation, direction))
             + moment.dot(self.inverse_inertia(rotation, moment))
     }
 }
@@ -233,6 +255,16 @@ impl Axles {
 
     pub fn static_ride_height(self) -> f32 {
         self.ride_height + self.ride_height_offset
+    }
+
+    pub fn static_ride_height_for(self, tires: Tires) -> f32 {
+        let ride_height = self
+            .wheels
+            .iter()
+            .map(|wheel| wheel.static_radius_for(tires) - wheel.hub.y)
+            .sum::<f32>()
+            * 0.25;
+        ride_height + self.ride_height_offset
     }
 
     #[cfg(test)]
@@ -556,6 +588,7 @@ pub(super) struct Strut {
     pub setup: Setup,
     pub hub: Vec3,
     pub static_load: f32,
+    pub tire_reference_load: f32,
     pub free_radius: f32,
     pub static_travel: f32,
     side: f32,
@@ -746,6 +779,12 @@ pub(super) struct WheelPose {
     pub rotation: Quat,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WheelJacobian {
+    pub hub: Vec3,
+    pub upright_omega: Vec3,
+}
+
 pub(super) struct Linkage {
     pub arm_pivots: [Vec3; 2],
     pub ball: Vec3,
@@ -879,6 +918,7 @@ impl Strut {
             setup,
             hub,
             static_load,
+            tire_reference_load: chassis.tire_reference_load(),
             free_radius: chassis.wheel_radius_m[index / 2],
             static_travel: 0.0,
             side,
@@ -915,7 +955,9 @@ impl Strut {
         let rest_ratio = wheel
             .spring_motion(0.0, wheel.damper_motion(Wheel::default()))
             .ratio;
-        wheel.preload = (static_load - setup.unsprung_mass * GRAVITY) / rest_ratio;
+        wheel.preload =
+            (static_load - setup.unsprung_mass * GRAVITY) * wheel.hub_vertical_ratio(0.0)
+                / rest_ratio;
         wheel
     }
 
@@ -1006,6 +1048,25 @@ impl Strut {
     pub fn pose(self, travel: f32, steering: f32) -> WheelPose {
         let (ball, upright, _, _) = self.solve_upright(travel, steering);
         self.wheel_pose(ball, upright)
+    }
+
+    pub fn jacobian(self, travel: f32, steering: f32) -> WheelJacobian {
+        const DELTA: f32 = 0.0005;
+        let minus = self.pose(travel - DELTA, steering);
+        let plus = self.pose(travel + DELTA, steering);
+        let hub = (plus.offset - minus.offset) / (2.0 * DELTA);
+        let mut d_rot = plus.rotation * minus.rotation.conjugate();
+        if d_rot.w < 0.0 {
+            d_rot = -d_rot;
+        }
+        WheelJacobian {
+            hub,
+            upright_omega: d_rot.to_scaled_axis() / (2.0 * DELTA),
+        }
+    }
+
+    pub fn hub_vertical_ratio(self, travel: f32) -> f32 {
+        self.jacobian(travel, 0.0).hub.y
     }
 
     pub fn steering_axis(self, travel: f32, steering: f32) -> (Vec3, Vec3) {
@@ -1227,7 +1288,8 @@ impl Strut {
         });
         let sprung_load = self.static_load - self.setup.unsprung_mass * GRAVITY;
         let spring = self.spring_motion(self.static_travel, motion);
-        self.preload = sprung_load / spring.ratio - self.spring_increment(spring.compression);
+        self.preload = sprung_load * self.hub_vertical_ratio(self.static_travel) / spring.ratio
+            - self.spring_increment(spring.compression);
     }
 
     pub fn suspension_force(self, wheel: Wheel, anti_roll: f32) -> SuspensionForce {
@@ -1267,6 +1329,16 @@ impl Strut {
     }
 
     pub fn hydraulic_stop_speed(self, travel: f32, free_speed: f32, dt: f32) -> f32 {
+        self.hydraulic_stop_speed_with_mass(travel, free_speed, self.setup.unsprung_mass, dt)
+    }
+
+    pub fn hydraulic_stop_speed_with_mass(
+        self,
+        travel: f32,
+        free_speed: f32,
+        mass: f32,
+        dt: f32,
+    ) -> f32 {
         let damper = self.setup.damper;
         let window = damper.hydraulic_window;
         let start = self.setup.bump - window;
@@ -1283,7 +1355,7 @@ impl Strut {
             let depth = ((travel + speed * dt - start) / window).clamp(0.0, 1.0);
             let force =
                 damper.hydraulic_rate * depth * speed / (1.0 + speed / damper.hydraulic_knee);
-            if speed + force * dt / self.setup.unsprung_mass > free_speed {
+            if speed + force * dt / mass > free_speed {
                 high = speed;
             } else {
                 low = speed;
@@ -1293,8 +1365,12 @@ impl Strut {
     }
 
     pub fn static_radius(self) -> f32 {
-        self.free_radius
-            - self.static_load / tarmac_hard::vertical_rate(tarmac_hard::IDEAL_PRESSURE)
+        self.static_radius_for(Tires::DryTarmac)
+    }
+
+    pub fn static_radius_for(self, tires: Tires) -> f32 {
+        let carcass = tarmac_hard::Carcass::for_tires(tires, self.tire_reference_load);
+        self.free_radius - self.static_load / carcass.vertical_rate(tarmac_hard::IDEAL_PRESSURE)
     }
 }
 
@@ -1656,11 +1732,61 @@ mod tests {
                     },
                     0.0,
                 );
-                let load = strut.static_load - strut.setup.unsprung_mass * GRAVITY;
+                let load = (strut.static_load - strut.setup.unsprung_mass * GRAVITY)
+                    * strut.hub_vertical_ratio(strut.static_travel);
                 assert!((spring.total - load).abs() < 0.1);
             }
             setup.adjust(super::super::Adjustment::Suspension, 1);
         }
+    }
+
+    #[test]
+    fn impreza_closes_both_trains_with_symmetry_and_ackermann() {
+        let impreza: super::super::vehicle::Vehicle =
+            serde_json::from_str(include_str!("../../cars/impreza/car.json")).unwrap();
+        let profile = include_str!("../../cars/impreza/suspension.json");
+        let centers = impreza.wheel_centers_m.unwrap().map(Vec3::from_array);
+        let [front_radius, rear_radius] = impreza.chassis.wheel_radius_m;
+        let mut axles = Axles::new(centers, [front_radius, front_radius, rear_radius, rear_radius])
+            .with_vehicle_and_profile(impreza.chassis, impreza.tarmac_suspension, profile)
+            .unwrap();
+        axles.apply_suspension_setup(CarSetup::with_tires(impreza.tires));
+        let [front, _, rear, _] = axles.wheels;
+        for (axle, strut) in [(0, front), (1, rear)] {
+            let other = axles.wheels[axle * 2 + 1];
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!(
+                    (left.camber_deg - right.camber_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric camber"
+                );
+                assert!(
+                    (left.steer_deg + right.steer_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric toe"
+                );
+                let bar = axles.anti_roll([travel; 4])[axle].twist;
+                assert!(bar.abs() < 1e-5, "axle {axle} step {step}: non-zero bar {bar}");
+            }
+        }
+        let lock = [0, 1].map(|i| {
+            axles.wheels[i]
+                .alignment(Wheel::default(), STEERING_LOCK)
+                .steer_deg
+        });
+        println!(
+            "Impreza: full lock {lock:?} deg, Ackermann {:?}",
+            axles.ackermann_percent(lock)
+        );
+        assert!(lock[0].abs().min(lock[1].abs()) > 20.0);
+        assert!(lock[0] > lock[1]);
     }
 
     #[test]

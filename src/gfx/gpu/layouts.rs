@@ -6,6 +6,7 @@ use super::{
     PassUniforms, ScenePostUniforms, ShadowPassUniforms, TonemapUniforms, UiUniforms,
 };
 
+#[derive(Clone)]
 pub(super) struct GpuLayouts {
     pub(super) texture_layout: wgpu::BindGroupLayout,
     pub(super) scene_pass_layout: wgpu::BindGroupLayout,
@@ -347,6 +348,22 @@ pub(super) fn create_bind_group_layouts(
                         std::mem::size_of::<LensUniforms>() as u64,
                     ),
                 },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 count: None,
             },
         ],

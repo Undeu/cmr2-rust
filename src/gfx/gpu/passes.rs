@@ -68,6 +68,14 @@ impl GpuState {
         if self.passes.is_empty() {
             return;
         }
+        if self.sky_lut_dirty
+            || self
+                .passes
+                .iter()
+                .any(|p| !matches!(p.kind, PassKind::Ui2D))
+        {
+            self.ensure_3d_ready();
+        }
         self.ensure_dynamic_buffers();
         if !self.cpu_vertices.is_empty() {
             self.queue.write_buffer(
@@ -111,7 +119,7 @@ impl GpuState {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            spass.set_pipeline(&self.pipeline_sky_lut);
+            spass.set_pipeline(&self.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_sky_lut);
             spass.set_bind_group(0, &self.sky_lut_gen_bg, &[]);
             spass.draw(0..3, 0..1);
             self.sky_lut_dirty = false;
@@ -130,6 +138,7 @@ impl GpuState {
         enum VbState {
             Dynamic,
             Static(*const GpuStaticMesh),
+            Cloth,
         }
 
         let mut profiler = self.profiler.take();
@@ -141,12 +150,10 @@ impl GpuState {
         for pass in &passes {
             match pass.kind {
                 PassKind::ShadowCascade(layer) => {
-                    let ts_writes = profiler.as_mut().and_then(|p| {
-                        p.alloc_span(if layer == 0 {
-                            ProfileSpanKind::ShadowC0
-                        } else {
-                            ProfileSpanKind::ShadowC1
-                        })
+                    let ts_writes = profiler.as_mut().and_then(|p| match layer {
+                        0 => p.alloc_span(ProfileSpanKind::ShadowC0),
+                        1 => p.alloc_span(ProfileSpanKind::ShadowC1),
+                        _ => None,
                     });
                     let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("csm-shadow-pass"),
@@ -206,9 +213,9 @@ impl GpuState {
 
                         if last_alpha_test != Some(alpha_test) {
                             rpass.set_pipeline(if alpha_test {
-                                &self.pipeline_shadow_alpha
+                                &self.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_shadow_alpha
                             } else {
-                                &self.pipeline_shadow_opaque
+                                &self.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_shadow_opaque
                             });
                             last_alpha_test = Some(alpha_test);
                             last_pass_offset = None;
@@ -292,7 +299,7 @@ impl GpuState {
                     let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ui2d-pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &self.targets.output_color_view,
+                            view: &self.output_target.output_color_view,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -354,27 +361,36 @@ impl GpuState {
                     }
                 }
                 PassKind::Scene3D { overlay } => {
-                    let (color_view, resolve_target, depth_view, pipelines_3d) = match pass.target {
-                        TargetKind::Main => {
-                            if let Some(msaa_view) = &self.targets.msaa_hdr_view {
+                    let (color_view, resolve_target, depth_view, pipelines_3d) = {
+                        let gpu_3d = self.gpu_3d.as_ref().expect("3D GPU ready");
+                        let targets_3d = self.targets_3d.as_ref().expect("3D targets ready");
+                        match pass.target {
+                            TargetKind::Main => {
+                                if let Some(msaa_view) = &targets_3d.msaa_hdr_view {
+                                    (
+                                        msaa_view,
+                                        Some(&targets_3d.resolved_hdr_view),
+                                        &targets_3d.depth_view,
+                                        &gpu_3d.pipelines.pipelines_main,
+                                    )
+                                } else {
+                                    (
+                                        &targets_3d.resolved_hdr_view,
+                                        None,
+                                        &targets_3d.depth_view,
+                                        &gpu_3d.pipelines.pipelines_main,
+                                    )
+                                }
+                            }
+                            TargetKind::RenderTarget(id) => {
+                                let rt = &self.render_targets[id];
                                 (
-                                    msaa_view,
-                                    Some(&self.targets.resolved_hdr_view),
-                                    &self.targets.depth_view,
-                                    &self.pipelines_main,
-                                )
-                            } else {
-                                (
-                                    &self.targets.resolved_hdr_view,
+                                    &rt.color_tex.view,
                                     None,
-                                    &self.targets.depth_view,
-                                    &self.pipelines_main,
+                                    &rt.depth_view,
+                                    &gpu_3d.pipelines.pipelines_rt,
                                 )
                             }
-                        }
-                        TargetKind::RenderTarget(id) => {
-                            let rt = &self.render_targets[id];
-                            (&rt.color_tex.view, None, &rt.depth_view, &self.pipelines_rt)
                         }
                     };
 
@@ -431,10 +447,11 @@ impl GpuState {
                             rpass.set_scissor_rect(sx, sy, sw, sh);
                         }
 
+                        let gpu_3d = self.gpu_3d.as_ref().expect("3D GPU ready");
                         let rt_active_for_pass = pass.target == TargetKind::Main
                             && self.rt_reflections_active()
                             && self.rt_scene.is_some()
-                            && self.pipelines_main_rt.is_some();
+                            && gpu_3d.pipelines.pipelines_main_rt.is_some();
 
                         let mut last_pipeline: Option<(PipelineKind, bool)> = None;
                         let mut last_layout: Option<LayoutGroup> = None;
@@ -455,6 +472,7 @@ impl GpuState {
                                 mask_tex,
                                 static_mesh,
                                 dyn_range,
+                                cloth_range,
                             ) = match cmd {
                                 DrawCmd::Dynamic3D {
                                     pipeline,
@@ -474,6 +492,7 @@ impl GpuState {
                                     mask_tex,
                                     None,
                                     Some((*first_index, *index_count)),
+                                    None,
                                 ),
                                 DrawCmd::Static3D {
                                     pipeline,
@@ -497,8 +516,27 @@ impl GpuState {
                                         mask_tex,
                                         Some(mesh),
                                         None,
+                                        None,
                                     )
                                 }
+                                DrawCmd::Cloth3D {
+                                    pipeline,
+                                    pass_offset,
+                                    draw_offset,
+                                    tex,
+                                    first_index,
+                                    index_count,
+                                } => (
+                                    *pipeline,
+                                    false,
+                                    *pass_offset,
+                                    *draw_offset,
+                                    tex,
+                                    &None,
+                                    None,
+                                    None,
+                                    Some((*first_index, *index_count)),
+                                ),
                                 DrawCmd::Dynamic2D { .. }
                                 | DrawCmd::ShadowDynamic { .. }
                                 | DrawCmd::ShadowStatic { .. } => continue,
@@ -507,7 +545,9 @@ impl GpuState {
                             let use_rt = cmd_use_rt && rt_active_for_pass;
                             let layout_group = match pipeline {
                                 PipelineKind::Sky | PipelineKind::Stars => LayoutGroup::Sky,
-                                PipelineKind::Effects | PipelineKind::Smoke => LayoutGroup::Effects,
+                                PipelineKind::Effects
+                                | PipelineKind::Smoke
+                                | PipelineKind::SkidMarks => LayoutGroup::Effects,
                                 PipelineKind::MirrorMask => LayoutGroup::Mirror,
                                 _ if use_rt => LayoutGroup::Scene3DRt,
                                 _ => LayoutGroup::Scene3D,
@@ -515,10 +555,11 @@ impl GpuState {
 
                             if last_pipeline != Some((pipeline, use_rt)) {
                                 if use_rt {
-                                    let rt_pipes = self
-                    .pipelines_main_rt
-                    .as_ref()
-                    .expect("RT pipelines must exist when RT pass is active");
+                                    let rt_pipes = gpu_3d
+                                        .pipelines
+                                        .pipelines_main_rt
+                                        .as_ref()
+                                        .expect("RT pipelines must exist when RT pass is active");
                                     rpass.set_pipeline(&rt_pipes[&pipeline]);
                                 } else {
                                     rpass.set_pipeline(&pipelines_3d[&pipeline]);
@@ -574,7 +615,7 @@ impl GpuState {
                                         );
                                         last_draw_offset = Some(draw_offset);
                                     }
-                                    rpass.set_bind_group(2, &self.sky_celestial_bg, &[]);
+                                    rpass.set_bind_group(2, &gpu_3d.sky_celestial_bg, &[]);
                                 }
                                 LayoutGroup::Effects => {
                                     if last_pass_offset != Some(pass_offset) {
@@ -632,6 +673,34 @@ impl GpuState {
                                         }
                                     }
                                 }
+                            } else if let Some((first_index, index_count)) = cloth_range {
+                                if let Some(cloth) = &self.cloth {
+                                    if last_vb != Some(VbState::Cloth) {
+                                        rpass.set_vertex_buffer(0, cloth.vertex_buf.slice(..));
+                                        rpass.set_index_buffer(
+                                            cloth.index_buf.slice(..),
+                                            wgpu::IndexFormat::Uint32,
+                                        );
+                                        last_vb = Some(VbState::Cloth);
+                                    }
+                                    rpass.draw_indexed(
+                                        first_index..(first_index + index_count),
+                                        0,
+                                        0..1,
+                                    );
+                                    if let Some(p) = &mut profiler {
+                                        match pass.target {
+                                            TargetKind::Main => {
+                                                p.current.main_draws += 1;
+                                                p.current.main_tris += index_count / 3;
+                                            }
+                                            TargetKind::RenderTarget(_) => {
+                                                p.current.mirror_draws += 1;
+                                                p.current.mirror_tris += index_count / 3;
+                                            }
+                                        }
+                                    }
+                                }
                             } else if let Some((first_index, index_count)) = dyn_range {
                                 if last_vb != Some(VbState::Dynamic) {
                                     rpass.set_vertex_buffer(0, self.dyn_vertex_buf.slice(..));
@@ -684,8 +753,8 @@ impl GpuState {
 
     pub fn readback_screen(&mut self) -> Image {
         self.flush_passes();
-        let w = self.targets.width;
-        let h = self.targets.height;
+        let w = self.output_target.width;
+        let h = self.output_target.height;
         let bytes_per_pixel: u32 = if self.output_hdr_active { 8 } else { 4 };
         let src_unpadded_row = w * bytes_per_pixel;
         let padded_row = src_unpadded_row.next_multiple_of(256);
@@ -703,7 +772,7 @@ impl GpuState {
             });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.targets.output_color,
+                texture: &self.output_target.output_color,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -813,7 +882,7 @@ impl GpuState {
             } else {
                 &self.pipeline_blit_sdr
             });
-            rpass.set_bind_group(0, &self.targets.output_blit_bg, &[]);
+            rpass.set_bind_group(0, &self.output_target.output_blit_bg, &[]);
             rpass.draw(0..3, 0..1);
         }
         let do_ts_readback = profiler
@@ -822,8 +891,8 @@ impl GpuState {
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
         if let Some(p) = &mut profiler {
-            p.current.phys_width = self.targets.width;
-            p.current.phys_height = self.targets.height;
+            p.current.phys_width = self.output_target.width;
+            p.current.phys_height = self.output_target.height;
             p.current.msaa_samples = self.hdr_msaa_samples;
             p.current.rt_active = self.rt_reflections_active() && self.rt_scene.is_some();
             p.current.hdr_active = self.output_hdr_active;
@@ -831,5 +900,6 @@ impl GpuState {
         }
         self.profiler = profiler;
         self.main_color_initialized = false;
+        self.poll_3d_ready();
     }
 }

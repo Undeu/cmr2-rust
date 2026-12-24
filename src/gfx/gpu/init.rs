@@ -11,12 +11,12 @@ use super::color::generate_lens_dirt_rgba8;
 use super::hdr::{
     probe_display_hdr, read_env_hdr_overrides, resolve_hdr_state, select_present_mode,
 };
-use super::layouts::{GpuLayouts, create_bind_group_layouts};
-use super::pipelines::{GpuPipelines, create_pipelines};
+use super::layouts::create_bind_group_layouts;
+use super::pipelines::{Gpu2dPipelines, create_2d_pipelines, create_3d_pipelines};
 use super::profiler::GpuProfiler;
 use super::{
-    DepthResolveUniforms, EyeAdaptUniforms, GpuState, GpuVertex, LensUniforms, SHADOW_CASCADES,
-    SHADOW_MAP_SIZE, ScenePostUniforms, TargetKind, TonemapUniforms,
+    Deferred3dGpu, DepthResolveUniforms, EyeAdaptUniforms, GpuState, GpuVertex, LensUniforms,
+    SHADOW_CASCADES, SHADOW_MAP_SIZE, ScenePostUniforms, TargetKind, TonemapUniforms,
 };
 
 impl GpuState {
@@ -78,7 +78,8 @@ impl GpuState {
 
         // Prefer a hardware adapter with RT ray queries (typically Vulkan on RTX GPUs, zero DXC DLLs),
         // without sacrificing HDR when another hardware adapter supports HDR on an HDR-enabled display.
-        let adapter = {
+        // Probe each adapter's HDR capability once and reuse the selected adapter's probe below.
+        let (adapter, precomputed_probe) = {
             let hw_adapters: Vec<wgpu::Adapter> = pollster::block_on(instance.enumerate_adapters(backends))
                 .into_iter()
                 .filter(|a| {
@@ -86,37 +87,42 @@ impl GpuState {
                         && a.get_info().device_type != wgpu::DeviceType::Cpu
                 })
                 .collect();
-            let any_hdr_active = hw_adapters.iter().any(|a| {
-                let p = probe_display_hdr(&surface, a);
-                p.hdr_supported && p.display_hdr_enabled
-            });
+            let probes: Vec<_> = hw_adapters
+                .iter()
+                .map(|a| probe_display_hdr(&surface, a))
+                .collect();
+            let any_hdr_active = probes
+                .iter()
+                .any(|p| p.hdr_supported && p.display_hdr_enabled);
             let force_backend = env_backend.is_some();
-            let rt_hw = hw_adapters.iter().position(|a| {
+            let rt_hw = hw_adapters.iter().enumerate().position(|(i, a)| {
                 if !adapter_supports_rt(a) {
                     return false;
                 }
                 if any_hdr_active && !force_backend {
-                    let p = probe_display_hdr(&surface, a);
-                    p.hdr_supported
+                    probes[i].hdr_supported
                 } else {
                     true
                 }
             });
             if let Some(idx) = rt_hw {
-                hw_adapters
-            .into_iter()
-            .nth(idx)
-            .expect("selected hardware adapter index must be in bounds")
+                let probe = probes[idx];
+                let chosen = hw_adapters
+                    .into_iter()
+                    .nth(idx)
+                    .expect("selected hardware adapter index must be in bounds");
+                (chosen, Some(probe))
             } else if let Some(first) = hw_adapters.into_iter().next() {
-                first
+                (first, probes.first().copied())
             } else {
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                let chosen = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: Some(&surface),
                     force_fallback_adapter: false,
                     ..Default::default()
                 }))
-                .expect("Aucun adaptateur GPU compatible wgpu")
+                .expect("Aucun adaptateur GPU compatible wgpu");
+                (chosen, None)
             }
         };
 
@@ -182,7 +188,7 @@ impl GpuState {
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             .unwrap_or_else(|| caps.formats[0].remove_srgb_suffix());
 
-        let probe = probe_display_hdr(&surface, &adapter);
+        let probe = precomputed_probe.unwrap_or_else(|| probe_display_hdr(&surface, &adapter));
         let env_hdr = read_env_hdr_overrides();
         let (
             output_hdr_active,
@@ -264,7 +270,8 @@ impl GpuState {
             .max(256);
 
         let layouts = create_bind_group_layouts(&device, hdr_msaa_samples);
-        let GpuLayouts {
+        let bg_layouts = layouts.clone();
+        let super::layouts::GpuLayouts {
             texture_layout,
             scene_pass_layout,
             light_pass_layout,
@@ -278,7 +285,7 @@ impl GpuState {
             scene_post_layout,
             tonemap_layout,
             blit_layout,
-            sky_celestial_layout,
+            sky_celestial_layout: _,
             sky_lut_gen_layout,
         } = layouts;
 
@@ -484,79 +491,6 @@ impl GpuState {
             bytemuck::bytes_of(&SkyCelestialUniforms::default()),
         );
 
-        let upload_embedded_srgb_tex = |label: &str, bytes: &[u8]| -> (wgpu::Texture, wgpu::TextureView) {
-            let img = image::load_from_memory(bytes)
-                .expect("embedded celestial texture must decode")
-                .to_rgba8();
-            let (tw, th) = img.dimensions();
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: tw,
-                    height: th,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                img.as_raw(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(tw * 4),
-                    rows_per_image: Some(th),
-                },
-                wgpu::Extent3d {
-                    width: tw,
-                    height: th,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let view = tex.create_view(&Default::default());
-            (tex, view)
-        };
-        let (moon_texture, moon_view) = upload_embedded_srgb_tex(
-            "moon-albedo-tex",
-            include_bytes!("../../../data/moon_albedo.jpg"),
-        );
-        let (milky_way_texture, milky_way_view) = upload_embedded_srgb_tex(
-            "milky-way-gal-tex",
-            include_bytes!("../../../data/milky_way_gal.jpg"),
-        );
-        let sky_celestial_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky-celestial-bg"),
-            layout: &sky_celestial_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: celestial_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&moon_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&milky_way_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler_sky_lut),
-                },
-            ],
-        });
-
         let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("csm-shadow-map"),
             size: wgpu::Extent3d {
@@ -589,7 +523,7 @@ impl GpuState {
             })
         });
 
-        // Initialize both CSM shadow layers to 1.0 immediately so SetupCar / CMR2_SHADOWS=0
+        // Initialize both CSM shadow layers to 1.0 immediately so SetupCar
         // never read uninitialized depth.
         {
             let mut init_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -615,71 +549,150 @@ impl GpuState {
             queue.submit(std::iter::once(init_enc.finish()));
         }
 
-        let layouts_ref = GpuLayouts {
-            texture_layout,
-            scene_pass_layout,
-            light_pass_layout,
-            draw_uniform_layout,
-            shadow_pass_layout,
-            ui_uniform_layout,
-            depth_resolve_layout,
-            eye_adapt_layout,
-            bloom_layout,
-            lens_flare_layout,
-            scene_post_layout,
-            tonemap_layout,
-            blit_layout,
-            sky_celestial_layout,
-            sky_lut_gen_layout,
-        };
-        let pipes = create_pipelines(
-            &device,
-            &layouts_ref,
-            hdr_msaa_samples,
-            rt_supported,
-            sdr_swapchain_format,
-        );
-        let GpuLayouts {
-            texture_layout,
-            scene_pass_layout,
-            light_pass_layout,
-            draw_uniform_layout,
-            shadow_pass_layout,
-            ui_uniform_layout,
-            depth_resolve_layout,
-            eye_adapt_layout,
-            bloom_layout,
-            lens_flare_layout,
-            scene_post_layout,
-            tonemap_layout,
-            blit_layout,
-            sky_celestial_layout: _,
-            sky_lut_gen_layout: _,
-        } = layouts_ref;
-        let GpuPipelines {
-            pipelines_main,
-            pipelines_rt,
-            rt_layout,
-            pipelines_main_rt,
-            pipeline_shadow_opaque,
-            pipeline_shadow_alpha,
-            pipeline_depth_resolve,
-            pipeline_eye_adapt,
-            pipeline_bloom_down_first,
-            pipeline_bloom_down,
-            pipeline_bloom_up,
-            pipeline_lens_flare,
-            pipeline_scene_post,
-            pipeline_sky_lut,
-            pipeline_tonemap_sdr,
-            pipeline_tonemap_hdr,
-            pipeline_tonemap_overlay_sdr,
-            pipeline_tonemap_overlay_hdr,
+        // Compile only the 2D UI & blit pipelines synchronously so the intro/menu opens immediately.
+        let Gpu2dPipelines {
             pipeline_ui2d_sdr,
             pipeline_ui2d_hdr,
             pipeline_blit_sdr,
             pipeline_blit_hdr,
-        } = pipes;
+        } = create_2d_pipelines(&device, &bg_layouts, sdr_swapchain_format);
+
+        // Compile 3D/RT/post-process pipelines and upload celestial/lens-dirt textures in the background.
+        let (gpu_3d_tx, gpu_3d_rx) = std::sync::mpsc::sync_channel::<Deferred3dGpu>(1);
+        {
+            let bg_device = device.clone();
+            let bg_queue = queue.clone();
+            let bg_sampler_sky_lut = sampler_sky_lut.clone();
+            let bg_celestial_ub = celestial_uniform_buf.clone();
+            std::thread::Builder::new()
+                .name("cmr2-gpu-3d-init".to_owned())
+                .spawn(move || {
+                    let pipelines = create_3d_pipelines(
+                        &bg_device,
+                        &bg_layouts,
+                        hdr_msaa_samples,
+                        rt_supported,
+                    );
+                    let upload_embedded_srgb_tex = |label: &str, bytes: &[u8]| -> (wgpu::Texture, wgpu::TextureView) {
+                        let img = image::load_from_memory(bytes)
+                            .expect("embedded celestial texture must decode")
+                            .to_rgba8();
+                        let (tw, th) = img.dimensions();
+                        let tex = bg_device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width: tw,
+                                height: th,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+                            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                            view_formats: &[],
+                        });
+                        bg_queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &tex,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            img.as_raw(),
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(tw * 4),
+                                rows_per_image: Some(th),
+                            },
+                            wgpu::Extent3d {
+                                width: tw,
+                                height: th,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        let view = tex.create_view(&Default::default());
+                        (tex, view)
+                    };
+                    let (moon_texture, moon_view) = upload_embedded_srgb_tex(
+                        "moon-albedo-tex",
+                        include_bytes!("../../../data/moon_albedo.jpg"),
+                    );
+                    let (milky_way_texture, milky_way_view) = upload_embedded_srgb_tex(
+                        "milky-way-gal-tex",
+                        include_bytes!("../../../data/milky_way_gal.jpg"),
+                    );
+                    let sky_celestial_bg = bg_device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("sky-celestial-bg"),
+                        layout: &bg_layouts.sky_celestial_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: bg_celestial_ub.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&moon_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(&milky_way_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::Sampler(&bg_sampler_sky_lut),
+                            },
+                        ],
+                    });
+                    let lens_dirt_size = 512u32;
+                    let lens_dirt_rgba = generate_lens_dirt_rgba8(lens_dirt_size);
+                    let lens_dirt_texture = bg_device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("lens-dirt-tex"),
+                        size: wgpu::Extent3d {
+                            width: lens_dirt_size,
+                            height: lens_dirt_size,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        texture_binding_view_dimension: None,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    bg_queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &lens_dirt_texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &lens_dirt_rgba,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(lens_dirt_size * 4),
+                            rows_per_image: Some(lens_dirt_size),
+                        },
+                        wgpu::Extent3d {
+                            width: lens_dirt_size,
+                            height: lens_dirt_size,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    let lens_dirt_view = lens_dirt_texture.create_view(&Default::default());
+                    let _ = gpu_3d_tx.send(Deferred3dGpu {
+                        pipelines,
+                        _moon_texture: moon_texture,
+                        _milky_way_texture: milky_way_texture,
+                        sky_celestial_bg,
+                        _lens_dirt_texture: lens_dirt_texture,
+                        lens_dirt_view,
+                    });
+                })
+                .expect("Création du thread d’init GPU 3D impossible");
+        }
         let initial_tonemap_u = TonemapUniforms {
             params: [
                 scene_paper_white_scale,
@@ -707,6 +720,7 @@ impl GpuState {
         let initial_eye_adapt_u = EyeAdaptUniforms {
             params0: [1.0 / 60.0, 0.5, 0.45, 0.0],
             params1: [1.0, 0.24, 3.0, 1.1],
+            params2: [0.0; 4],
         };
         let eye_adapt_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("eye-adapt-ub"),
@@ -719,6 +733,17 @@ impl GpuState {
             params0: [16.0 / 9.0, 0.0, 0.0, 0.0],
             params1: [0.0, 0.0, 1.0, 1.0],
             params2: [width as f32, height as f32, 0.0, 0.0],
+            inv_vp: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            headlight_shadow_vp: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            cam_pos_scatter: [0.0; 4],
+            head_l_pos: [0.0; 4],
+            head_l_dir: [0.0, 0.0, 1.0, 65.0],
+            head_r_pos: [0.0; 4],
+            head_r_dir: [0.0, 0.0, 1.0, 0.0],
+            light_right: [-1.0, 0.0, 0.0, 0.0],
+            light_up: [0.0, 1.0, 0.0, 0.0],
+            head_l_screen: [-10.0, -10.0, 0.0, 0.0],
+            head_r_screen: [-10.0, -10.0, 0.0, 0.0],
         };
         let lens_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lens-flare-ub"),
@@ -738,65 +763,12 @@ impl GpuState {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
-        let lens_dirt_size = 512u32;
-        let lens_dirt_rgba = generate_lens_dirt_rgba8(lens_dirt_size);
-        let lens_dirt_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lens-dirt-tex"),
-            size: wgpu::Extent3d {
-                width: lens_dirt_size,
-                height: lens_dirt_size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &lens_dirt_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &lens_dirt_rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(lens_dirt_size * 4),
-                rows_per_image: Some(lens_dirt_size),
-            },
-            wgpu::Extent3d {
-                width: lens_dirt_size,
-                height: lens_dirt_size,
-                depth_or_array_layers: 1,
-            },
-        );
-        let lens_dirt_view = lens_dirt_texture.create_view(&Default::default());
-
-        let targets = Self::create_offscreen_targets(
+        let output_target = Self::create_output_target(
             &device,
-            &queue,
-            &depth_resolve_layout,
-            &depth_resolve_uniform_buf,
-            &eye_adapt_layout,
-            &eye_adapt_uniform_buf,
-            &bloom_layout,
-            &lens_flare_layout,
-            &lens_uniform_buf,
-            &lens_dirt_view,
-            &scene_post_layout,
-            &scene_post_uniform_buf,
-            &tonemap_layout,
-            &tonemap_uniform_buf,
             &blit_layout,
-            &sampler_linear_clamp,
             &sampler_nearest_clamp,
             width,
             height,
-            hdr_msaa_samples,
             output_format,
         );
 
@@ -905,7 +877,6 @@ impl GpuState {
             scene_post_layout,
             tonemap_layout,
             blit_layout,
-            rt_layout,
             sampler_linear_clamp,
             sampler_nearest_clamp,
             sampler_linear_repeat,
@@ -924,28 +895,8 @@ impl GpuState {
             sky_lut_gen_bg,
             sky_lut_dirty: false,
             celestial_uniform_buf,
-            _moon_texture: moon_texture,
-            _milky_way_texture: milky_way_texture,
-            sky_celestial_bg,
-            _lens_dirt_texture: lens_dirt_texture,
-            lens_dirt_view,
-            pipelines_main,
-            pipelines_main_rt,
-            pipelines_rt,
-            pipeline_shadow_opaque,
-            pipeline_shadow_alpha,
-            pipeline_depth_resolve,
-            pipeline_eye_adapt,
-            pipeline_bloom_down_first,
-            pipeline_bloom_down,
-            pipeline_bloom_up,
-            pipeline_lens_flare,
-            pipeline_scene_post,
-            pipeline_sky_lut,
-            pipeline_tonemap_sdr,
-            pipeline_tonemap_hdr,
-            pipeline_tonemap_overlay_sdr,
-            pipeline_tonemap_overlay_hdr,
+            gpu_3d: None,
+            gpu_3d_rx: Some(gpu_3d_rx),
             pipeline_ui2d_sdr,
             pipeline_ui2d_hdr,
             pipeline_blit_sdr,
@@ -953,7 +904,8 @@ impl GpuState {
             white_texture,
             debug_font,
             debug_font_texture,
-            targets,
+            output_target,
+            targets_3d: None,
             render_targets: Vec::new(),
             dyn_vertex_buf,
             dyn_vertex_cap,
@@ -1005,8 +957,61 @@ impl GpuState {
             rt_scene: None,
             next_rt_scene_id: 1,
             profiler,
+            cloth: None,
         }
     }
 
+    pub(super) fn poll_3d_ready(&mut self) {
+        if self.gpu_3d.is_some() {
+            return;
+        }
+        if let Some(rx) = &self.gpu_3d_rx
+            && let Ok(deferred) = rx.try_recv()
+        {
+            self.gpu_3d = Some(deferred);
+            self.gpu_3d_rx = None;
+        }
+    }
 
+    pub(super) fn ensure_3d_ready(&mut self) {
+        if self.gpu_3d.is_none() {
+            let rx = self
+                .gpu_3d_rx
+                .take()
+                .expect("3D GPU init receiver missing before 3D init finished");
+            let deferred = rx
+                .recv()
+                .expect("Le thread d’initialisation GPU 3D s’est arrêté de manière inattendue");
+            self.gpu_3d = Some(deferred);
+        }
+        if self.targets_3d.is_none() {
+            let lens_dirt_view = &self
+                .gpu_3d
+                .as_ref()
+                .expect("3D GPU ready")
+                .lens_dirt_view;
+            self.targets_3d = Some(Self::create_3d_targets(
+                &self.device,
+                &self.queue,
+                &self.depth_resolve_layout,
+                &self.depth_resolve_uniform_buf,
+                &self.eye_adapt_layout,
+                &self.eye_adapt_uniform_buf,
+                &self.bloom_layout,
+                &self.lens_flare_layout,
+                &self.lens_uniform_buf,
+                lens_dirt_view,
+                &self.shadow_array_view,
+                &self.sampler_shadow,
+                &self.scene_post_layout,
+                &self.scene_post_uniform_buf,
+                &self.tonemap_layout,
+                &self.tonemap_uniform_buf,
+                &self.sampler_linear_clamp,
+                self.output_target.width,
+                self.output_target.height,
+                self.hdr_msaa_samples,
+            ));
+        }
+    }
 }

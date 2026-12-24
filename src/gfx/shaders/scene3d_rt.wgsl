@@ -52,6 +52,214 @@ var rt_sampler_clamp: sampler;
 @group(3) @binding(6)
 var rt_textures: binding_array<texture_2d<f32>, 256>;
 
+// #include "common_vehicle_lights.wgsl"
+
+fn trace_headlight_shadow(
+    world_pos: vec3<f32>,
+    N: vec3<f32>,
+    lamp_pos: vec3<f32>,
+    dist: f32,
+    is_billboard: f32,
+    retro: f32,
+) -> f32 {
+    let to_lamp = lamp_pos - world_pos;
+    let dir = to_lamp / max(dist, 1e-4);
+    let t_max = max(dist - 0.35, 0.05);
+    var t_min = 0.04;
+    if (is_billboard > 0.5) {
+        t_min = 0.90;
+    } else if (retro > 0.05) {
+        t_min = 0.55;
+    }
+    if (t_min >= t_max) {
+        return 1.0;
+    }
+    let ndotl_ray = max(dot(N, dir), 0.0);
+    let grazing = 1.0 - smoothstep(0.0, 0.28, ndotl_ray);
+    let normal_bias = mix(0.04, 0.14, grazing);
+    let origin = world_pos + N * normal_bias + dir * 0.04;
+
+    var rq: ray_query;
+    rayQueryInitialize(
+        &rq,
+        rt_tlas,
+        RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0xffu, t_min, t_max, origin, dir),
+    );
+    while (rayQueryProceed(&rq)) {
+        let cand = rayQueryGetCandidateIntersection(&rq);
+        if (cand.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+            let meta_idx = cand.instance_custom_data + cand.geometry_index;
+            let m = rt_meshes[meta_idx];
+            // Skip grazing self-intersections on low-poly terrain near the pixel or right beside the car.
+            if ((m.flags & 4u) != 0u && (cand.t < 3.2 || cand.t > t_max - 0.8)) {
+                continue;
+            }
+            if ((m.flags & 2u) != 0u) {
+                let base_i = m.first_index + cand.primitive_index * 3u;
+                let v0 = rt_vertices[m.first_vertex + rt_indices[base_i + 0u]];
+                let v1 = rt_vertices[m.first_vertex + rt_indices[base_i + 1u]];
+                let v2 = rt_vertices[m.first_vertex + rt_indices[base_i + 2u]];
+                let b1 = cand.barycentrics.x;
+                let b2 = cand.barycentrics.y;
+                let b0 = 1.0 - b1 - b2;
+                let uv = vec2<f32>(v0.pos_u.w, v0.norm_v.w) * b0
+                    + vec2<f32>(v1.pos_u.w, v1.norm_v.w) * b1
+                    + vec2<f32>(v2.pos_u.w, v2.norm_v.w) * b2;
+                let lod = clamp(cand.t * 0.04, 0.0, 4.0);
+                let a = sample_rt_tex(m.tex_index, uv, (m.flags & 1u) != 0u, lod).a;
+                if (a >= 0.5) {
+                    rayQueryConfirmIntersection(&rq);
+                    rayQueryTerminate(&rq);
+                }
+            } else {
+                rayQueryConfirmIntersection(&rq);
+                rayQueryTerminate(&rq);
+            }
+        }
+    }
+    let hit = rayQueryGetCommittedIntersection(&rq);
+    if (hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return 0.0;
+    }
+    return 1.0;
+}
+
+fn eval_single_headlight_rt(
+    world_pos: vec3<f32>,
+    N: vec3<f32>,
+    V: vec3<f32>,
+    albedo: vec3<f32>,
+    spec_gain: f32,
+    shininess: f32,
+    is_billboard: f32,
+    retro: f32,
+    is_front: bool,
+    lamp_pos: vec3<f32>,
+    lamp_dir: vec3<f32>,
+    intensity: f32,
+    range: f32,
+    high_beam: f32,
+) -> vec3<f32> {
+    if (intensity <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let to_p = world_pos - lamp_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(range, 1.0);
+    let retro_range = max_r * 2.4;
+    let has_retro = retro > 0.001 && is_billboard < 0.5 && is_front;
+    let eff_max_r = select(max_r, retro_range, has_retro);
+    if (dist_sq <= 0.01 || dist_sq >= eff_max_r * eff_max_r) {
+        return vec3<f32>(0.0);
+    }
+    let local_z = dot(to_p, lamp_dir);
+    if (local_z <= 0.12) {
+        return vec3<f32>(0.0);
+    }
+    let inv_z = 1.0 / local_z;
+    let tx = dot(to_p, u_pass.car_light_right.xyz) * inv_z;
+    let ty = dot(to_p, u_pass.car_light_up.xyz) * inv_z;
+    if (abs(tx) > 1.35 || ty > 0.65 || ty < -0.95) {
+        return vec3<f32>(0.0);
+    }
+    let ies = eval_headlight_ies(tx, ty, high_beam);
+    let retro_spill = eval_headlight_retro_spill(tx, ty, high_beam);
+    let retro_ies = select(0.0, max(ies.x, retro_spill), has_retro);
+    if (ies.x <= 0.0005 && retro_ies <= 0.0005) {
+        return vec3<f32>(0.0);
+    }
+    let dist = sqrt(dist_sq);
+    let L = -to_p / dist;
+    if (is_billboard < 0.5 && dot(N, L) <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let shadow_vis = trace_headlight_shadow(world_pos, N, lamp_pos, dist, is_billboard, retro);
+    if (shadow_vis <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    return eval_single_headlight(
+        world_pos,
+        N,
+        V,
+        albedo,
+        spec_gain,
+        shininess,
+        is_billboard,
+        retro,
+        is_front,
+        lamp_pos,
+        lamp_dir,
+        intensity,
+        range,
+        high_beam,
+        shadow_vis,
+    );
+}
+
+fn eval_vehicle_lights_rt(
+    world_pos: vec3<f32>,
+    N: vec3<f32>,
+    V: vec3<f32>,
+    albedo: vec3<f32>,
+    terrain_wetness: f32,
+    spec_strength: f32,
+    is_billboard: f32,
+    retro: f32,
+    is_front: bool,
+) -> vec3<f32> {
+    let head_l = u_pass.car_headlight_l_pos.w;
+    let head_r = u_pass.car_headlight_r_pos.w;
+    let tail_l = u_pass.car_taillight_l_pos.w;
+    let tail_r = u_pass.car_taillight_r_pos.w;
+    let rev_i = u_pass.car_reverse_pos.w;
+    let bounce_i = u_pass.car_bounce_color.w;
+    let flame_i = u_pass.car_flame_light_color.w;
+    let spark_i = u_pass.car_spark_light_color.w;
+    if (head_l + head_r + tail_l + tail_r + rev_i + bounce_i + flame_i + spark_i <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let range = u_pass.car_headlight_l_dir.w;
+    let high_beam = u_pass.car_headlight_r_dir.w;
+    let spec_gain = max(spec_strength, terrain_wetness * 0.55);
+    let shininess = select(36.0, 84.0, spec_strength > 0.4 || terrain_wetness > 0.35);
+
+    var out = vec3<f32>(0.0);
+    out += eval_single_headlight_rt(
+        world_pos,
+        N,
+        V,
+        albedo,
+        spec_gain,
+        shininess,
+        is_billboard,
+        retro,
+        is_front,
+        u_pass.car_headlight_l_pos.xyz,
+        u_pass.car_headlight_l_dir.xyz,
+        head_l,
+        range,
+        high_beam,
+    );
+    out += eval_single_headlight_rt(
+        world_pos,
+        N,
+        V,
+        albedo,
+        spec_gain,
+        shininess,
+        is_billboard,
+        retro,
+        is_front,
+        u_pass.car_headlight_r_pos.xyz,
+        u_pass.car_headlight_r_dir.xyz,
+        head_r,
+        range,
+        high_beam,
+    );
+    out += eval_vehicle_lights_rear_and_bounce(world_pos, N, V, albedo, spec_gain, is_billboard);
+    return out;
+}
+
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
@@ -68,6 +276,7 @@ struct VertexOut {
     @location(3) world_normal: vec3<f32>,
     @location(4) distance_to_camera: f32,
     @location(5) is_billboard: f32,
+    @location(6) retroreflectivity: f32,
 };
 
 fn srgb_to_linear_channel(c: f32) -> f32 {
@@ -357,6 +566,8 @@ fn trace_reflection(
         }
         let h_ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * hn.y);
         hit_lit = hit_albedo * (h_ambient + u_pass.sun_color.rgb * (u_pass.sun_dir.w * h_ndotl * h_shadow));
+        let hit_pos_v = ray_origin + R * hit.t;
+        hit_lit += eval_vehicle_lights(hit_pos_v, hn, -R, hit_albedo, wetness, 0.0, 0.0, 0.0, false, screen_xy);
     }
 
     let fog_start = u_pass.fog_params.x;
@@ -385,6 +596,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.world_normal = normal_mat * in.normal;
     out.distance_to_camera = clip.w;
     out.is_billboard = select(0.0, 1.0, dot(in.aux.xyz, in.aux.xyz) > 1e-6);
+    out.retroreflectivity = in.aux.w;
     return out;
 }
 
@@ -407,14 +619,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         if (strength < 0.004) {
             discard;
         }
-        return vec4<f32>(texel.rgb * tint_lin, texel.a * in.tint.a);
+        let boost = select(1.0, u_draw.params.x, u_draw.params.x > 0.0);
+        return vec4<f32>(texel.rgb * tint_lin * boost, texel.a * in.tint.a);
     } else if ((alpha_flags & ALPHA_FLAG_CUTOUT) != 0u && texel.a < 0.5) {
         discard;
     } else if ((alpha_flags & ALPHA_FLAG_GLASS_BLEND) != 0u && texel.a * in.tint.a < 0.004) {
         discard;
     }
 
-    let albedo = texel.rgb * tint_lin * (1.0 - terrain_wetness * 0.38);
+    let is_glass = (alpha_flags & ALPHA_FLAG_GLASS_BLEND) != 0u;
+    var albedo = texel.rgb * tint_lin;
     var lit = albedo;
     var glass_fresnel = 0.0;
 
@@ -423,65 +637,103 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         if (in.is_billboard < 0.5 && !is_front) {
             N = -N;
         }
+        if (terrain_wetness > 0.001) {
+            albedo *= mix(1.0, 0.68, terrain_wetness);
+        }
         let L = u_pass.sun_dir.xyz;
         let ndotl = max(dot(N, L), 0.0);
 
-        if (u_pass.sky_ambient.w > 0.5) {
-            let intensity = 0.69 + 0.31 * ndotl;
-            lit = albedo * pow(intensity, 2.2);
-        } else {
-            var shadow = 1.0;
-            if (u_pass.sun_color.w > 0.001 && in.distance_to_camera < 185.0) {
-                let is_mirror = u_pass.camera_pos.w > 0.5;
-                let c0 = sample_cascade(
+        var shadow = 1.0;
+        if (u_pass.sun_color.w > 0.001 && in.distance_to_camera < 185.0) {
+            let is_mirror = u_pass.camera_pos.w > 0.5;
+            let c0 = sample_cascade(
+                in.world_pos,
+                N,
+                ndotl,
+                u_pass.light_vp_0,
+                u_pass.fog_params.z,
+                0,
+                is_mirror,
+                in.clip_position.xy,
+            );
+            if (c0.y >= 0.999) {
+                shadow = c0.x;
+            } else {
+                let c1 = sample_cascade(
                     in.world_pos,
                     N,
                     ndotl,
-                    u_pass.light_vp_0,
-                    u_pass.fog_params.z,
-                    0,
+                    u_pass.light_vp_1,
+                    u_pass.fog_params.w,
+                    1,
                     is_mirror,
                     in.clip_position.xy,
                 );
-                if (c0.y >= 0.999) {
-                    shadow = c0.x;
-                } else {
-                    let c1 = sample_cascade(
-                        in.world_pos,
-                        N,
-                        ndotl,
-                        u_pass.light_vp_1,
-                        u_pass.fog_params.w,
-                        1,
-                        is_mirror,
-                        in.clip_position.xy,
-                    );
-                    let s1 = mix(1.0, c1.x, c1.y);
-                    shadow = mix(s1, c0.x, c0.y);
-                }
-                shadow = mix(1.0, shadow, u_pass.sun_color.w);
+                let s1 = mix(1.0, c1.x, c1.y);
+                shadow = mix(s1, c0.x, c0.y);
             }
-            let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
-            lit = albedo * (ambient + u_pass.sun_color.rgb * (u_pass.sun_dir.w * ndotl * shadow));
-            if (spec_strength >= 0.15) {
-                let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
-                let H = normalize(L + V);
-                let ndoth = max(dot(N, H), 0.0);
-                let ndotv = clamp(dot(N, V), 0.0, 1.0);
-                let refl_color = trace_reflection(in.world_pos, N, V, L, in.clip_position.xy);
-                if (spec_strength > 0.4) {
-                    // Laminated automotive glass
-                    let refl_weight = clamp(0.07 + 0.85 * pow(1.0 - ndotv, 4.5), 0.07, 0.88);
-                    lit = mix(lit, refl_color, refl_weight * 0.85) + refl_color * (refl_weight * 0.25);
-                    glass_fresnel = refl_weight * 0.65;
-                } else {
-                    // Automotive clearcoat paint (Schlick Fresnel F0=0.04)
-                    let fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
-                    let refl_weight = clamp(fresnel * 0.88, 0.04, 0.72);
-                    let spec = pow(ndoth, 96.0) * 0.12 * shadow * u_pass.sun_dir.w * smoothstep(0.0, 0.15, ndotl);
-                    lit = lit * (1.0 - refl_weight * 0.50) + refl_color * refl_weight + u_pass.sun_color.rgb * spec;
-                }
+            shadow = mix(1.0, shadow, u_pass.sun_color.w);
+        }
+        let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
+        let sun_rad = u_pass.sun_color.rgb * (u_pass.sun_dir.w * shadow);
+        lit = albedo * (ambient + sun_rad * ndotl);
+
+        let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
+        let ndotv = clamp(dot(N, V), 0.0, 1.0);
+        let eff_spec = max(spec_strength, terrain_wetness * 0.45);
+        if (eff_spec > 0.001 && ndotl > 0.0) {
+            let H = normalize(L + V);
+            let shininess = select(48.0, 96.0, eff_spec > 0.35 || terrain_wetness > 0.35);
+            lit += sun_rad * (pow(max(dot(N, H), 0.0), shininess) * eff_spec * 0.65);
+        }
+
+        if (u_draw.params.w <= 0.5) {
+            lit += eval_vehicle_lights_rt(
+                in.world_pos,
+                N,
+                V,
+                albedo,
+                terrain_wetness,
+                spec_strength,
+                in.is_billboard,
+                in.retroreflectivity,
+                is_front,
+            );
+        }
+        if (in.retroreflectivity > 0.001 && in.is_billboard < 0.5 && is_front && u_draw.params.w <= 0.5) {
+            let sheet_mask = retro_sheeting_mask(albedo);
+            let sheet_pat = eval_retro_sheeting_pattern(
+                in.world_pos,
+                N,
+                V,
+                L,
+                in.retroreflectivity,
+                in.distance_to_camera,
+            );
+            lit *= mix(1.0, sheet_pat.y, sheet_mask);
+            if (u_pass.sun_dir.w > 0.001 && ndotl > 0.02) {
+                let sun_retro_raw = eval_retroreflector_brdf(
+                    in.world_pos,
+                    N,
+                    V,
+                    L,
+                    albedo,
+                    in.retroreflectivity,
+                    in.distance_to_camera,
+                    is_front,
+                ) * u_pass.sun_color.rgb * (u_pass.sun_dir.w * shadow * 0.35);
+                lit += sun_retro_raw / (vec3<f32>(1.0) + sun_retro_raw * 0.08);
             }
+        }
+        if (is_glass) {
+            let env_refl = trace_reflection(in.world_pos, N, V, L, in.clip_position.xy);
+            let refl_weight = clamp(0.05 + 0.85 * pow(1.0 - ndotv, 5.0), 0.05, 0.88);
+            lit = mix(lit, env_refl, refl_weight * 0.78);
+            glass_fresnel = refl_weight * 0.60;
+        } else if (spec_strength >= 0.15) {
+            let env_refl = trace_reflection(in.world_pos, N, V, L, in.clip_position.xy);
+            let refl_w = clamp((0.04 + 0.38 * pow(1.0 - ndotv, 4.0)) * spec_strength, 0.0, 0.45);
+            lit = mix(lit, env_refl, refl_w);
         }
     }
 
@@ -494,7 +746,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         fog_end,
     );
     var out_alpha = 1.0;
-    if ((alpha_flags & ALPHA_FLAG_GLASS_BLEND) != 0u) {
+    if (is_glass) {
         out_alpha = clamp(texel.a * in.tint.a + glass_fresnel, 0.0, 1.0);
     }
     return vec4<f32>(color, out_alpha);

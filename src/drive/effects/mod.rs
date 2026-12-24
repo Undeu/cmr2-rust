@@ -27,7 +27,7 @@ const MAX_WAKE_NODES: usize = 64;
 const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.35;
 // The shared draw buffer allows 12,000 indices in one submission.
 const QUADS_PER_BATCH: usize = 2000;
-const MAX_MARKS: usize = 768;
+const MAX_MARKS: usize = 4096;
 const PADDING: usize = 1;
 const CELL: usize = 66;
 const COLUMNS: usize = 8;
@@ -123,6 +123,7 @@ enum Motion {
     Ground,
     BodySplash,
     Light,
+    Spark,
 }
 
 struct Particle {
@@ -147,7 +148,7 @@ impl Particle {
     }
 
     fn rendered_size(&self) -> f32 {
-        self.size + self.growth * self.age
+        (self.size + self.growth * self.age).max(0.0)
     }
 
     fn bounce(&mut self, hit: ParticleHit) {
@@ -189,12 +190,43 @@ pub(in crate::drive) struct ParticleScene<'a> {
     pub props: &'a [Prop],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkStyle {
+    Asphalt,
+    Gravel,
+    Soil,
+    Mud,
+    Snow,
+    Grass,
+    Ice,
+}
+
+impl MarkStyle {
+    pub(super) fn as_f32(self) -> f32 {
+        match self {
+            Self::Asphalt => 0.0,
+            Self::Gravel => 1.0,
+            Self::Soil => 2.0,
+            Self::Mud => 3.0,
+            Self::Snow => 4.0,
+            Self::Grass => 5.0,
+            Self::Ice => 6.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Mark {
     left: Vec3,
     right: Vec3,
-    surface: u16,
+    normal: Vec3,
+    v: f32,
+    style: MarkStyle,
+    color: Color,
     opacity: f32,
+    smear: f32,
+    wetness_gloss: f32,
+    lateral_bias: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -336,6 +368,28 @@ impl Effects {
         self.broken
     }
 
+    /// Aggregates active metallic sparks into a single dynamic point light `(pos, radius, color, intensity)`.
+    pub fn spark_dynamic_light(&self) -> (Vec3, f32, Vec3, f32) {
+        let mut weighted_pos = Vec3::ZERO;
+        let mut w_sum = 0.0_f32;
+        for p in &self.particles {
+            if p.motion == Motion::Spark && p.texture == SPARK {
+                let w = p.opacity().max(0.0);
+                if w > 0.001 {
+                    weighted_pos += p.position * w;
+                    w_sum += w;
+                }
+            }
+        }
+        if w_sum <= 0.01 {
+            return (Vec3::ZERO, 2.2, Vec3::ZERO, 0.0);
+        }
+        let pos = weighted_pos / w_sum + Vec3::Y * 0.10;
+        let radius = (2.2 + w_sum.sqrt() * 0.35).clamp(2.2, 3.8);
+        let intensity = 0.75 * (1.0 - (-w_sum * 0.18).exp());
+        (pos, radius, vec3(1.0, 0.60, 0.16), intensity)
+    }
+
     pub fn set_broken_windows(&mut self, broken: [bool; 4]) {
         self.broken = broken;
     }
@@ -355,16 +409,16 @@ impl Effects {
             let color = if rand::gen_range(0.0, 1.0) < 0.55 {
                 GOLD
             } else {
-                Color::new(1.0, 0.85, 0.45, 1.0)
+                Color::new(1.0, 0.92, 0.62, 1.0)
             };
             self.spawn(
                 world_pos + world_normal * 0.02 + jitter(0.04),
                 velocity,
                 SPARK,
-                Motion::Light,
+                Motion::Spark,
                 color,
-                rand::gen_range(0.08, 0.18),
-                -0.18,
+                rand::gen_range(0.008, 0.017),
+                -0.016,
                 rand::gen_range(0.18, 0.42),
             );
         }
@@ -564,6 +618,10 @@ impl Effects {
                     particle.velocity.z += (particle.age * 6.0 + particle.spin).cos() * STEP;
                 }
                 Motion::Light => particle.velocity.y -= 4.5 * STEP,
+                Motion::Spark => {
+                    particle.velocity.y -= GRAVITY * STEP;
+                    particle.velocity *= 1.0 - 1.4 * STEP;
+                }
                 Motion::Streak | Motion::Ground | Motion::BodySplash => {}
             }
             particle.position += particle.velocity * STEP;
@@ -1030,48 +1088,6 @@ impl Effects {
             let sidewall_count = emitter.sidewall_emission as usize;
             emitter.sidewall_emission -= sidewall_count as f32;
 
-            let marking = speed > 1.0
-                && slip > 3.0
-                && slip / speed.max(2.0) > 0.18
-                && !matches!(material, Surface::Water(_));
-            if marking {
-                let half_width = if contact.footprint.width_m > 0.0 {
-                    0.5 * contact.footprint.width_m.clamp(0.08, 0.45)
-                } else {
-                    0.10
-                };
-                let side = normal.cross(forward) * half_width;
-                let edge = |point: Vec3| {
-                    terrain
-                        .ground(point.xz(), point.y)
-                        .map_or(point, |hit| point.with_y(hit.height + 0.025))
-                };
-                let mark = Mark {
-                    left: edge(position - side),
-                    right: edge(position + side),
-                    surface: id,
-                    opacity: (slip * 0.085 * load).clamp(0.10, 0.65) * (1.0 - wetness * 0.5),
-                };
-                let mut next = mark;
-                if let Some(previous) = emitter.mark.filter(|old| old.surface == id) {
-                    let distance = (mark.left - previous.left).length();
-                    if (0.11..=1.8).contains(&distance) {
-                        if self.marks.len() == MAX_MARKS {
-                            self.marks.pop_front();
-                        }
-                        self.marks.push_back(MarkSegment {
-                            start: previous,
-                            end: mark,
-                        });
-                    } else if distance < 0.11 {
-                        next = previous;
-                    }
-                }
-                emitter.mark = Some(next);
-            } else {
-                emitter.mark = None;
-            }
-
             let sampled_ground = if !matches!(material, Surface::Hard | Surface::Water(_))
                 || id == ICE
             {
@@ -1079,6 +1095,189 @@ impl Effects {
             } else {
                 None
             };
+
+            let mark_style = match material {
+                Surface::Water(_) => None,
+                Surface::Hard if id == ICE => Some(MarkStyle::Ice),
+                Surface::Hard => Some(MarkStyle::Asphalt),
+                Surface::Gravel => Some(MarkStyle::Gravel),
+                Surface::Soil => Some(MarkStyle::Soil),
+                Surface::Mud => Some(MarkStyle::Mud),
+                Surface::Snow => Some(MarkStyle::Snow),
+                Surface::Grass => Some(MarkStyle::Grass),
+            };
+            let slip_ratio = slip / speed.max(2.0);
+            let marking = match mark_style {
+                None => false,
+                Some(MarkStyle::Asphalt) => speed > 1.0 && slip > 2.2 && slip_ratio > 0.14,
+                Some(MarkStyle::Gravel) => speed > 1.0 && slip > 1.2 && slip_ratio > 0.09,
+                Some(MarkStyle::Soil) => speed > 1.0 && slip > 1.0 && slip_ratio > 0.08,
+                Some(MarkStyle::Mud) => speed > 0.8 && load > 0.15,
+                Some(MarkStyle::Snow) => speed > 0.8 && load > 0.15,
+                Some(MarkStyle::Grass) => speed > 1.0 && slip > 1.3 && slip_ratio > 0.10,
+                Some(MarkStyle::Ice) => speed > 1.0 && slip > 1.2 && slip_ratio > 0.10,
+            };
+            let base_half_width = if contact.footprint.width_m > 0.0 {
+                0.5 * contact.footprint.width_m.clamp(0.08, 0.45)
+            } else {
+                0.10
+            };
+            let edge = |point: Vec3| {
+                terrain
+                    .ground(point.xz(), point.y)
+                    .map_or(point, |hit| point.with_y(hit.height + 0.012))
+            };
+            if let (true, Some(style)) = (marking, mark_style) {
+                let slip_norm = ((slip - 1.0) / 8.0).clamp(0.0, 1.0);
+                let smear = smootherstep(0.0, 1.0, ((slip - 1.8) / 7.5).clamp(0.0, 1.0));
+                let lateral_bias = (lateral_speed / speed.max(2.5)).clamp(-1.0, 1.0);
+                let (width_scale, target_opacity, color, wetness_gloss) = match style {
+                    MarkStyle::Asphalt => {
+                        let ramp = smootherstep(2.2, 6.2, slip);
+                        let c = if wetness > 0.25 {
+                            Color::new(0.05, 0.055, 0.065, 1.0)
+                        } else {
+                            Color::new(0.06, 0.06, 0.07, 1.0)
+                        };
+                        let op = (0.18 + 0.68 * ramp) * load * (1.0 - wetness * 0.40);
+                        (1.12, op.clamp(0.0, 0.86), c, (0.12 + wetness * 0.78).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Gravel => {
+                        let ramp = smootherstep(1.2, 5.5, slip);
+                        let g = sampled_ground.unwrap_or(Color::new(0.58, 0.50, 0.40, 1.0));
+                        let c = Color::new(g.r * 0.50, g.g * 0.46, g.b * 0.41, 1.0);
+                        let op = (0.16 + 0.42 * ramp) * load * (1.0 + wetness * 0.25);
+                        (1.38, op.clamp(0.0, 0.60), c, (wetness * 0.35).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Soil => {
+                        let ramp = smootherstep(1.0, 5.5, slip);
+                        let g = sampled_ground.unwrap_or(Color::new(0.45, 0.34, 0.24, 1.0));
+                        let c = Color::new(g.r * 0.48, g.g * 0.44, g.b * 0.39, 1.0);
+                        let op = (0.12 + 0.38 * ramp) * load;
+                        (1.32, op.clamp(0.0, 0.54), c, (wetness * 0.45).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Mud => {
+                        let g = sampled_ground.unwrap_or(Color::new(0.32, 0.22, 0.14, 1.0));
+                        let c = Color::new(g.r * 0.40, g.g * 0.35, g.b * 0.28, 1.0);
+                        let op = (0.26 + 0.40 * slip_norm) * load;
+                        (1.30, op.clamp(0.0, 0.68), c, (0.75 + 0.20 * wetness).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Snow => {
+                        let g = sampled_ground.unwrap_or(Color::new(0.86, 0.90, 0.96, 1.0));
+                        let c = Color::new(g.r * 0.66, g.g * 0.72, g.b * 0.82, 1.0);
+                        let op = (0.28 + 0.36 * slip_norm) * load;
+                        (1.28, op.clamp(0.0, 0.64), c, (0.22 + 0.16 * smear).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Grass => {
+                        let ramp = smootherstep(1.3, 6.0, slip);
+                        let g = sampled_ground.unwrap_or(Color::new(0.34, 0.44, 0.20, 1.0));
+                        let darkened = Color::new(g.r * 0.58, g.g * 0.56, g.b * 0.48, 1.0);
+                        let earth = Color::new(0.24, 0.19, 0.12, 1.0);
+                        let c = blend_rgb(darkened, earth, 0.28 + 0.48 * smear);
+                        let op = (0.12 + 0.36 * ramp) * load;
+                        (1.32, op.clamp(0.0, 0.50), c, (wetness * 0.35).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Ice => {
+                        let ramp = smootherstep(1.2, 5.5, slip);
+                        let c = Color::new(0.82, 0.90, 0.96, 1.0);
+                        let op = (0.10 + 0.26 * ramp) * load;
+                        (1.15, op.clamp(0.0, 0.38), c, 0.65)
+                    }
+                };
+                let side = normal.cross(forward) * (base_half_width * width_scale);
+                let mut mark = Mark {
+                    left: edge(position - side),
+                    right: edge(position + side),
+                    normal,
+                    v: 0.0,
+                    style,
+                    color,
+                    opacity: target_opacity,
+                    smear,
+                    wetness_gloss,
+                    lateral_bias,
+                };
+                let center = (mark.left + mark.right) * 0.5;
+                match emitter.mark {
+                    Some(previous) if previous.style == style => {
+                        let prev_center = (previous.left + previous.right) * 0.5;
+                        let distance = (center - prev_center).length();
+                        if (0.11..=1.8).contains(&distance) {
+                            mark.v = previous.v + distance;
+                            if self.marks.len() == MAX_MARKS {
+                                self.marks.pop_front();
+                            }
+                            self.marks.push_back(MarkSegment {
+                                start: previous,
+                                end: mark,
+                            });
+                            emitter.mark = Some(mark);
+                        } else if distance > 1.8 {
+                            mark.v = 0.0;
+                            mark.opacity = 0.0;
+                            emitter.mark = Some(mark);
+                        }
+                    }
+                    Some(previous) => {
+                        if previous.opacity > 0.02 {
+                            let prev_center = (previous.left + previous.right) * 0.5;
+                            let distance = (center - prev_center).length();
+                            if (0.06..=1.8).contains(&distance) {
+                                let mut close = mark;
+                                close.style = previous.style;
+                                close.color = previous.color;
+                                close.v = previous.v + distance;
+                                close.opacity = 0.0;
+                                if self.marks.len() == MAX_MARKS {
+                                    self.marks.pop_front();
+                                }
+                                self.marks.push_back(MarkSegment {
+                                    start: previous,
+                                    end: close,
+                                });
+                            }
+                        }
+                        mark.v = 0.0;
+                        mark.opacity = 0.0;
+                        emitter.mark = Some(mark);
+                    }
+                    None => {
+                        mark.v = 0.0;
+                        mark.opacity = 0.0;
+                        emitter.mark = Some(mark);
+                    }
+                }
+            } else if let Some(previous) = emitter.mark.take() {
+                if previous.opacity > 0.02 {
+                    let side = normal.cross(forward) * (base_half_width * 1.15);
+                    let left = edge(position - side);
+                    let right = edge(position + side);
+                    let center = (left + right) * 0.5;
+                    let prev_center = (previous.left + previous.right) * 0.5;
+                    let distance = (center - prev_center).length();
+                    if (0.06..=1.8).contains(&distance) {
+                        let close = Mark {
+                            left,
+                            right,
+                            normal,
+                            v: previous.v + distance,
+                            style: previous.style,
+                            color: previous.color,
+                            opacity: 0.0,
+                            smear: previous.smear,
+                            wetness_gloss: previous.wetness_gloss,
+                            lateral_bias: previous.lateral_bias,
+                        };
+                        if self.marks.len() == MAX_MARKS {
+                            self.marks.pop_front();
+                        }
+                        self.marks.push_back(MarkSegment {
+                            start: previous,
+                            end: close,
+                        });
+                    }
+                }
+            }
 
             // Emit continuous distance-spaced volumetric wheel smoke veils.
             if smoke_count > 0 {
@@ -1576,11 +1775,11 @@ impl Effects {
                 hit.position,
                 velocity + Vec3::Y * 2.4 + jitter(5.0),
                 SPARK,
-                Motion::Light,
-                Color::new(1.0, 0.60, 0.21, 0.91),
-                0.09,
-                -0.09,
-                0.45,
+                Motion::Spark,
+                Color::new(1.0, 0.78, 0.34, 0.96),
+                rand::gen_range(0.009, 0.019),
+                -0.014,
+                rand::gen_range(0.24, 0.48),
             );
         }
         if !shards {

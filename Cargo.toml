@@ -8,10 +8,9 @@ edition = "2024"
 
 [features]
 demo = ["rodio/vorbis", "dep:sdl3-sys"]
-acoustics = ["dep:audionimbus"]
 
 [dependencies]
-audionimbus = { version = "0.18.0", default-features = false, features = ["static", "linking-dynamic", "auto-install"], optional = true }
+audionimbus = { version = "0.18.0", default-features = false, features = ["static", "linking-dynamic", "auto-install"] }
 bytemuck = { version = "1", features = ["derive"] }
 cmr2-formats = { path = "crates/cmr2-formats" }
 flate2 = "1.1.9"

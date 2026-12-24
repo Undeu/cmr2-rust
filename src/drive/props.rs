@@ -636,7 +636,7 @@ fn apply_fallen_pole_bump(
     let arm = point - center;
     let up_dv = (0.12 * horiz_speed).clamp(0.25, 1.35);
     let impulse = Vec3::Y * (up_dv * chassis.mass_kg);
-    car.velocity += chassis.inverse_mass() * impulse;
+    car.velocity += chassis.inverse_mass(pose.rotation, impulse);
     car.angular_speed +=
         pose.rotation.conjugate() * chassis.inverse_inertia(pose.rotation, arm.cross(impulse));
     let bump_energy_j = (0.5 * chassis.mass_kg * up_dv * up_dv * 0.35).min(1_200.0);
@@ -668,7 +668,7 @@ fn apply_drag_at(car: &mut Car, pose: CarPose, axles: Axles, point: Vec3, loss: 
     let stopping_impulse =
         local_speed.length() / chassis.inverse_mass_at(pose.rotation, arm, direction);
     let impulse = -direction * impulse.min(stopping_impulse * 0.35);
-    let delta = chassis.inverse_mass() * impulse;
+    let delta = chassis.inverse_mass(pose.rotation, impulse);
     car.velocity.x += delta.x;
     car.velocity.z += delta.z;
     car.angular_speed +=

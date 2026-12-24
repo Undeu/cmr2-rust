@@ -12,7 +12,6 @@ pub(super) fn studio_lighting() -> LightingParams {
         sky_zenith: vec3(0.42, 0.44, 0.47),
         sky_horizon: vec3(0.36, 0.37, 0.39),
         sun_disc_alpha: 0.0,
-        lighting_classic: false,
         light_vp: [Mat4::IDENTITY; 2],
         csm_texel_size: [0.0; 2],
         terrain_wetness: 0.0,
@@ -51,7 +50,11 @@ impl SetupCar {
         let textures = source
             .textures
             .into_iter()
-            .map(|(name, bytes)| Ok((name, car_texture(bytes)?)))
+            .map(|(name, bytes)| {
+                let img = car_image(bytes)?;
+                let tex = Texture2D::from_image_3d(&img, false);
+                Ok((name, tex))
+            })
             .collect::<Result<HashMap<_, _>>>()?;
         let mut body = Vec::new();
         let mut wheels: [Vec<Part>; 3] = Default::default();

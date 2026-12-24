@@ -164,6 +164,7 @@ pub(super) fn load(folder: &Path, timed: bool, spawn_target: MapSpawn) -> Result
         }
         match layer.kind {
             Kind::Terrain => ground.push(GroundMaterial {
+                name: layer.image.clone().unwrap_or_else(|| layer.name.clone()),
                 repeat: layer.repeat,
                 texture,
                 vertices: ground_vertices,
@@ -172,7 +173,12 @@ pub(super) fn load(folder: &Path, timed: bool, spawn_target: MapSpawn) -> Result
                 if layer.repeat {
                     return Err(format!("{} : répétition réservée au terrain", check_lbl()).into());
                 }
-                scenery.push(SceneryMaterial { texture, cells });
+                scenery.push(SceneryMaterial {
+                    name: layer.image.clone().unwrap_or_else(|| layer.name.clone()),
+                    texture,
+                    retroreflectivity: 0.0,
+                    cells,
+                });
             }
             Kind::Collision => {}
         }
@@ -273,6 +279,7 @@ pub(super) fn load(folder: &Path, timed: bool, spawn_target: MapSpawn) -> Result
             stage: StageModel {
                 ground,
                 scenery,
+                cloth_banners: Vec::new(),
                 props,
                 road_cables: Vec::new(),
                 sky: None,

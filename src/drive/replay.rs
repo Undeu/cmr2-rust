@@ -78,6 +78,8 @@ pub(crate) struct ReplayCarSample {
     pub surface: u16,
     pub rpm: f32,
     pub gear: i8,
+    #[serde(default)]
+    pub service_brake: f32,
 }
 
 impl ReplayCarSample {
@@ -107,6 +109,7 @@ impl ReplayCarSample {
             surface: car.surface,
             rpm: car.powertrain.engine.rpm(),
             gear: car.powertrain.gear() as i8,
+            service_brake: car.powertrain.service_brake_pedal(),
         }
     }
 
@@ -149,6 +152,7 @@ impl ReplayCarSample {
             surface: next.surface,
             rpm: self.rpm.lerp(next.rpm, t),
             gear: next.gear,
+            service_brake: next.service_brake,
         }
     }
 
@@ -175,6 +179,7 @@ impl ReplayCarSample {
             shifter: self.cockpit[4],
         };
         car.surface = self.surface;
+        car.powertrain.set_service_brake_pedal(self.service_brake);
         car
     }
 }
@@ -232,19 +237,7 @@ impl SavedReplay {
 }
 
 pub(crate) fn ghost_replay_path(stage_id: &str, car_id: &str) -> PathBuf {
-    let safe_stage: String = stage_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let safe_car: String = car_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    #[cfg(feature = "demo")]
-    let root = crate::demo::data_dir().join("replays");
-    #[cfg(not(feature = "demo"))]
-    let root = PathBuf::from("target/replays");
-    root.join(format!("{safe_stage}-{safe_car}-best.cmr2rep.gz"))
+    crate::storage::time_trial_ghost_path(stage_id, car_id)
 }
 
 pub(super) struct Replay {

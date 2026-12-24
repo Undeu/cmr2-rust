@@ -3,6 +3,7 @@ pub(crate) mod atmosphere;
 mod body_contact;
 mod camera;
 pub(crate) mod championship_calendar;
+pub(crate) mod cloth;
 pub(crate) mod damage;
 mod development;
 mod effects;
@@ -47,7 +48,7 @@ use crate::{Result, archive, collision_mesh, decode};
 #[cfg(test)]
 use crate::car_materials;
 use engine_audio::{AudioSource, CarAudio, EngineAudio};
-use exhaust::{EXHAUST_TICK, Exhaust};
+use exhaust::Exhaust;
 use frame_log::{FrameLog, FrameTiming, SuspensionLog};
 use scene::Scene;
 pub(crate) use scene::SetupCar;
@@ -73,8 +74,18 @@ use session::{
     DriveSession, apply_step_impacts, billboard_basis, bound_controls, camera_target,
     chase_camera, play_fireworks, reset_replay_effects,
 };
-#[cfg(feature = "acoustics")]
 use session::acoustic_camera;
+
+fn listener_cone_and_distance(car_pose: obstacles::CarPose, eye: Vec3) -> (f32, f32) {
+    let local = car_pose.rotation.inverse() * (eye - car_pose.position);
+    let dist = local.length();
+    let angle = if dist > 1e-4 {
+        (-local.z / dist).clamp(-1.0, 1.0).acos().to_degrees()
+    } else {
+        15.0
+    };
+    (angle, dist)
+}
 
 async fn drive(
     terrain: Terrain,
@@ -144,6 +155,8 @@ async fn drive(
         race.championship_finale,
         installed_stage,
     );
+    spawn.surface_wetness = particles.wetness().clamp(0.0, 1.0);
+    car.surface_wetness = spawn.surface_wetness;
     if let Some(exhaust_pos) = scene.exhaust_position {
         particles.set_exhaust_pose(exhaust_pos, scene.exhaust_direction);
     }
@@ -176,9 +189,7 @@ async fn drive(
         spawn.powertrain.engine.spec.idle_rpm,
         spawn.powertrain.engine.spec.redline_rpm,
         &mut exhaust,
-        #[cfg(feature = "acoustics")]
         engine_audio::acoustics::Geometry::new(&terrain, &obstacles),
-        #[cfg(feature = "acoustics")]
         race.binaural(),
     )
     .inspect_err(|error| eprintln!("Sortie audio indisponible : {error}"))
@@ -226,9 +237,7 @@ async fn drive(
     let head_motion = camera::CockpitHeadMotion::default();
     let free_camera = camera::FreeCamera::default();
     let last_camera_mode = camera::CameraMode::from_index(race.camera);
-    #[cfg(feature = "acoustics")]
     let (acoustic_enabled, trackside, audio_cut, previous_view) = (true, false, 0_u32, None);
-    #[cfg(feature = "acoustics")]
     let trackside_eye = {
         let direction = spawn.forward();
         let ahead = vec3(direction.x, 0.0, direction.y);
@@ -242,7 +251,7 @@ async fn drive(
     let mut replay = route.as_ref().map(|_| Replay::new(spawn));
     let stage_id = race.stage_label.clone();
     let car_id = race.vehicle_label.clone();
-    let ghost_path = (!automated_review && route.is_some())
+    let ghost_path = (!automated_review && route.is_some() && race.time_trial)
         .then(|| ghost_replay_path(&stage_id, &car_id));
     let ghost = ghost_path
         .as_ref()
@@ -359,15 +368,10 @@ async fn drive(
         harnesses,
         #[cfg(not(feature = "demo"))]
         map_review,
-        #[cfg(feature = "acoustics")]
         acoustic_enabled,
-        #[cfg(feature = "acoustics")]
         trackside,
-        #[cfg(feature = "acoustics")]
         audio_cut,
-        #[cfg(feature = "acoustics")]
         previous_view,
-        #[cfg(feature = "acoustics")]
         trackside_eye,
         initial_car,
         stage_label,
@@ -402,9 +406,7 @@ async fn drive(
                     replay_started,
                     finish_impacts,
                     review_loops,
-                    #[cfg(feature = "acoustics")]
                     acoustic_enabled,
-                    #[cfg(feature = "acoustics")]
                     audio_cut,
                     ..
                 } = &mut *session;
@@ -480,6 +482,7 @@ async fn drive(
                     // The timing gate stops the clock and recording. The scene
                     // keeps running with locked wheels in the arrival shot.
                     let previous = *car;
+                    car.surface_wetness = particles.wetness().clamp(0.0, 1.0);
                     if !car.step(
                         Controls::finish_wheel_lock(),
                         terrain,
@@ -534,7 +537,7 @@ async fn drive(
                     .step(&recorded, terrain, Some(obstacles.at(*billboard)), STEP);
                 scene.sync_panel_collider();
                 finish_impacts.accumulate(recorded.impacts);
-                scene.trigger_exhaust(flashes);
+                scene.trigger_exhaust(&recorded, flashes);
                 scene.advance_exhaust(&recorded, exhaust_elapsed);
                 particles.tick(
                     &recorded,
@@ -582,10 +585,10 @@ async fn drive(
                         let mut cam_eye = if replay.camera() == ReplayCamera::ChaseNear {
                             camera::near_chase_eye(base_eye, tgt, center)
                         } else {
-                            camera::closer_chase_eye(base_eye, tgt, center)
+                            camera::far_chase_eye(base_eye, tgt, center)
                         };
                         if let Some(ground) = terrain.ground(cam_eye.xz(), recorded.position.y) {
-                            cam_eye.y = cam_eye.y.max(ground.height + 1.1);
+                            cam_eye.y = cam_eye.y.max(ground.height + 0.80);
                         }
                         (recorded, cam_eye, tgt, Vec3::Y, camera::CHASE_FOVY, 0.12, false, false)
                     }
@@ -611,7 +614,6 @@ async fn drive(
                 }
             };
             if let Some(audio) = &audio {
-                #[cfg(feature = "acoustics")]
                 {
                     if _cut {
                         *audio_cut = audio_cut.wrapping_add(1);
@@ -625,6 +627,8 @@ async fn drive(
                         *acoustic_enabled,
                     ));
                 }
+                let (cone_angle, listener_dist) = listener_cone_and_distance(recorded.pose(), eye);
+                audio.set_listener_context(cockpit_view, cone_angle, listener_dist);
                 let (car_audio, exhaust_sound) = if holding {
                     (CarAudio::from(&*car), exhaust.sound())
                 } else {
@@ -677,7 +681,7 @@ async fn drive(
                 *billboard,
                 props,
                 1.0,
-                ((*exhaust_elapsed + *elapsed) / EXHAUST_TICK).min(1.0),
+                (*elapsed / STEP).min(1.0),
                 particles,
                 (target - eye).normalize_or_zero(),
                 cockpit_view,
@@ -732,7 +736,8 @@ async fn drive(
         let real_frame_time = get_frame_time();
         let frame_time = real_frame_time.min(0.1);
         let mut reset = matches!(signal, RaceInput::Restart);
-        let paused = matches!(signal, RaceInput::Pause) || session.free_camera.is_active();
+        let paused = matches!(signal, RaceInput::Pause)
+            || session.free_camera.is_active();
         let (input, particle_time, physics_steps, impacts, f9_pressed, driving, map_review_active) = {
             let DriveSession {
                 terrain,
@@ -865,6 +870,10 @@ async fn drive(
                     *elapsed -= STEP;
                     let already_at_launch_rpm = car.powertrain.holding_launch_rpm(input.accelerate);
                     car.powertrain.stage_start(input.accelerate);
+                    let launch_flash = exhaust.update_launch(
+                        car.powertrain.holding_launch_rpm(input.accelerate),
+                    );
+                    scene.trigger_exhaust(car, launch_flash);
                     scene.advance_exhaust(car, exhaust_elapsed);
                     let particle_start = Instant::now();
                     particles.tick(car, terrain, *weather_eye, false, None);
@@ -882,6 +891,7 @@ async fn drive(
                 race.tick(real_frame_time);
                 if remaining > 0.0 && race.countdown() == Some(0.0) {
                     *elapsed = 0.0;
+                    exhaust.update_launch(false);
                     car.powertrain.release_start();
                 }
             }
@@ -903,6 +913,7 @@ async fn drive(
             physics_steps += 1;
             *previous_car = *car;
             input.shift = race.manual.then(|| race.take_shift());
+            car.surface_wetness = particles.wetness().clamp(0.0, 1.0);
             if !car.step(
                 input,
                 terrain,
@@ -913,7 +924,7 @@ async fn drive(
                 reset = true;
             } else {
                 let flashes = exhaust.update(&car.powertrain);
-                scene.trigger_exhaust(flashes);
+                scene.trigger_exhaust(car, flashes);
                 scene.advance_exhaust(car, exhaust_elapsed);
                 step_props(
                     props,
@@ -1137,15 +1148,10 @@ async fn drive(
                 harnesses,
                 #[cfg(not(feature = "demo"))]
                 map_review,
-                #[cfg(feature = "acoustics")]
                 acoustic_enabled,
-                #[cfg(feature = "acoustics")]
                 trackside,
-                #[cfg(feature = "acoustics")]
                 audio_cut,
-                #[cfg(feature = "acoustics")]
                 previous_view,
-                #[cfg(feature = "acoustics")]
                 trackside_eye,
                 setup,
                 installed_stage,
@@ -1268,10 +1274,10 @@ async fn drive(
             camera_eye = if camera_mode == camera::CameraMode::ChaseNear {
                 camera::near_chase_eye(camera_eye, target, car_center)
             } else {
-                camera::closer_chase_eye(camera_eye, target, car_center)
+                camera::far_chase_eye(camera_eye, target, car_center)
             };
             if let Some(ground) = terrain.ground(camera_eye.xz(), render_car.position.y) {
-                camera_eye.y = camera_eye.y.max(ground.height + 1.1);
+                camera_eye.y = camera_eye.y.max(ground.height + 0.80);
             }
             fovy = camera::CHASE_FOVY;
         }
@@ -1329,7 +1335,6 @@ async fn drive(
             z_near = 0.08;
         }
         let camera_end = Instant::now();
-        #[cfg(feature = "acoustics")]
         {
             if !paused && is_key_pressed(KeyCode::F6) {
                 *acoustic_enabled = !*acoustic_enabled;
@@ -1391,11 +1396,17 @@ async fn drive(
                 );
             }
         }
+        let trackside_active = *trackside;
         let mut cockpit_view = !map_review_active
             && !free_camera.is_active()
             && camera_mode == camera::CameraMode::Cockpit
             && !rear_view
-            && !*trackside;
+            && !trackside_active;
+        if let Some(audio) = &audio {
+            let (cone_angle, listener_dist) =
+                listener_cone_and_distance(render_car.pose(), camera_eye);
+            audio.set_listener_context(cockpit_view, cone_angle, listener_dist);
+        }
         let mut mirrors_enabled = *env_mirrors_enabled
             && !map_review_active
             && !free_camera.is_active()
@@ -1404,7 +1415,7 @@ async fn drive(
                 camera::CameraMode::Hood | camera::CameraMode::Bumper
             )
             && !rear_view
-            && !*trackside;
+            && !trackside_active;
         let view_distance = if harnesses.perf_bench_active() {
             crate::frontend::ViewDistance::Infinite
         } else {
@@ -1436,6 +1447,9 @@ async fn drive(
         if !paused && !*automated_review {
             scene.advance_atmosphere_clock(frame_time);
         }
+        if !paused && !harnesses.cloth_review_active() {
+            scene.step_cloth(frame_time, render_car.position);
+        }
         scene.prepare_frame(&particles);
         scene.render_shadows(&render_car, target, view_forward, &props, fraction, &particles);
         if mirrors_enabled {
@@ -1464,7 +1478,7 @@ async fn drive(
             ..Default::default()
         };
         let camera_vp = camera.matrix();
-        let mut lens_profile = if *trackside {
+        let mut lens_profile = if trackside_active {
             LensCameraProfile::ReplayTv
         } else if cockpit_view {
             LensCameraProfile::Cockpit
@@ -1507,13 +1521,15 @@ async fn drive(
             *billboard,
             props,
             fraction,
-            ((*exhaust_elapsed + *elapsed) / EXHAUST_TICK).min(1.0),
+            fraction,
             particles,
             (camera.target - camera.position).normalize_or_zero(),
             cockpit_view,
             view_distance,
         );
         if !map_review_active
+            && race.time_trial
+            && race.ghost_car_enabled()
             && race.elapsed() > 0.0
             && let Some(sample) = ghost.as_ref().and_then(|g| g.sample_at(race.elapsed()))
         {

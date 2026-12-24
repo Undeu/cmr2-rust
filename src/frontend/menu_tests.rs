@@ -32,7 +32,12 @@ use super::*;
             service: Vec::new(),
             credits: String::new(),
         };
-        for (car, id) in [(5, None), (9, Some("mini")), (11, Some("stratos"))] {
+        for (car, id) in [
+            (4, Some("impreza")),
+            (5, None),
+            (9, Some("mini")),
+            (11, Some("stratos")),
+        ] {
             let mut selection = Selection {
                 car,
                 ..Selection::default()
@@ -132,15 +137,15 @@ use super::*;
             assert_eq!(greece_rally.drive_stage(i), Some(expected));
         }
 
-        // Unfinished countries are not yet playable in Single Rally.
+        // Countries with only ES01 implemented are playable for ES01 in Single Rally.
         let france_rally = Selection {
             country: 2,
             stage: 0,
             mode: 0x0d,
             ..Selection::default()
         };
-        assert!(france_rally.rally_stages().is_empty());
-        assert!(!france_rally.playable());
+        assert_eq!(france_rally.rally_stages(), &[0]);
+        assert!(france_rally.playable());
 
         let mut progress = SingleRallyProgress::default();
         progress.record_stage(DriveStage::Finland, 142.5);
@@ -309,7 +314,7 @@ use super::*;
         assert_eq!(france.front_power_percent(), 50);
         assert_eq!(france.front_brake_percent(), 64);
         assert_eq!(france.brake_power_percent(), 160);
-        assert_eq!(france.steering_rate_percent(), 91);
+        assert_eq!(france.steering_rate_percent(), 46);
         for adjustment in Adjustment::ALL.into_iter().skip(1) {
             assert_eq!(
                 france.position_from(adjustment, stock),
@@ -341,7 +346,7 @@ use super::*;
     #[test]
     fn rally_setups_keep_each_stage_and_round_trip_the_new_detent_ends() -> crate::Result<()> {
         let mut settings: Settings = serde_json::from_str(
-            r#"{"sdk_setups":{"stratos":{"tires":"dry_tarmac","suspension":10}}}"#,
+            r#"{"sdk_setups":{"stratos":{"tires":"dry_tarmac","gearing":-12.5,"suspension":10,"brake_power":20,"steering":-1}}}"#,
         )?;
         let stratos = Some("stratos");
         let france = DriveStage::France;
@@ -393,13 +398,13 @@ use super::*;
             );
         }
         for (gearing, expected) in [
-            (-15.0, 152.5),
+            (-15.0, 160.0),
+            (-12.5, 152.5),
             (-10.0, 145.0),
-            (-7.5, 137.5),
+            (-7.5, 145.0),
             (-5.0, 130.0),
-            (-2.5, 122.5),
-            (0.0, 122.5),
-            (10.0, 122.5),
+            (0.0, 130.0),
+            (10.0, 130.0),
         ] {
             let legacy: Settings =
                 serde_json::from_value(serde_json::json!({ "car_setup": { "gearing": gearing } }))
@@ -532,22 +537,23 @@ use super::*;
             selection.mode = 0x10;
             assert!(selection.playable());
             selection.mode = 0x0d;
-            assert_eq!(selection.playable(), country == 1);
+            assert!(selection.playable());
             selection.mode = 0x0f;
             selection.stage = 1;
             assert_eq!(selection.playable(), country == 1);
 
-            let stock_206 = stage.default_206_setup();
-            let stock_stratos = stage.default_car_setup(Some("stratos"), Default::default());
-            if tarmac {
-                assert_eq!(stock_206, DriveStage::France.default_206_setup());
-                assert_eq!(
-                    stock_stratos,
-                    DriveStage::France.default_car_setup(Some("stratos"), Default::default())
-                );
-            } else {
-                assert_eq!(stock_206, DriveStage::Finland.default_206_setup());
-            }
+        let stock_206 = stage.default_206_setup();
+        let stock_stratos = stage.default_car_setup(Some("stratos"), Default::default());
+        if tarmac {
+            assert!(stock_206.is_tarmac_suspension());
+            assert_eq!(stock_206.tires, crate::drive::Tires::DryTarmac);
+            assert_eq!(
+                stock_stratos,
+                DriveStage::France.default_car_setup(Some("stratos"), Default::default())
+            );
+        } else {
+            assert!(!stock_206.is_tarmac_suspension());
+        }
 
             let mut edited = stock_206;
             edited.set_position_from(Adjustment::Steering, 1, stock_206);
@@ -652,6 +658,20 @@ use super::*;
         assert_eq!(Page::Hdr.title_text(&text.menu), "HDR");
         assert_eq!(legacy.time_of_day, 0);
         assert_eq!(Settings::default().view_distance(), ViewDistance::Infinite);
+        assert!(Settings::default().ghost_car);
+        assert!(legacy.ghost_car);
+        let gfx = rows(Page::Graphics, &text, &legacy, &rally);
+        assert!(gfx.iter().any(|row| {
+            row.label == "Voiture fantôme"
+                && matches!(row.action, Some(Action::Change(Setting::GhostCar, 2)))
+        }));
+        let mut tt = Selection::default();
+        tt.mode = 0x10;
+        assert!(tt.is_time_trial());
+        for mode in [0x0c, 0x0d, 0x0f] {
+            tt.mode = mode;
+            assert!(!tt.is_time_trial());
+        }
 
         for lang in 0..5 {
             let mut s = Settings::default();
@@ -710,12 +730,13 @@ use super::*;
                 .position_from(Adjustment::Gearing, stock_stratos),
             1
         );
+        let stock_mini = DriveStage::Finland.default_car_setup(Some("mini"), Default::default());
         assert_eq!(
             loaded
                 .saved_setup(Some("mini"), DriveStage::Finland)
                 .unwrap()
-                .position_from(Adjustment::Gearing, CarSetup::default()),
-            1
+                .position_from(Adjustment::Gearing, stock_mini),
+            custom_stratos.position_from(Adjustment::Gearing, stock_mini)
         );
         // Round-trip via unified `setups` map.
         let bytes = serde_json::to_vec(&loaded).unwrap();
@@ -764,4 +785,45 @@ use super::*;
         }
         assert!(!champ.advance_round());
         assert!(champ.finished);
+    }
+
+    #[test]
+    fn all_cars_and_rallies_center_every_slider_and_round_trip_extremes() {
+        let cars = [None, Some("stratos"), Some("impreza"), Some("mini")];
+        let rallies = [
+            DriveStage::Finland,
+            DriveStage::Greece,
+            DriveStage::France,
+            DriveStage::Sweden,
+            DriveStage::Australia,
+            DriveStage::Kenya,
+            DriveStage::Italy,
+            DriveStage::Uk,
+        ];
+        for car in cars {
+            for stage in rallies {
+                let stock = stage.default_car_setup(car, Default::default());
+                for item in Adjustment::ALL.into_iter().skip(1) {
+                    assert_eq!(
+                        stock.position_from(item, stock),
+                        item.last_position() / 2,
+                        "car={car:?} stage={stage:?} item={item:?}"
+                    );
+                }
+                for pos in [0, 1] {
+                    let mut extreme = stock;
+                    for item in Adjustment::ALL.into_iter().skip(1) {
+                        let target = if pos == 0 { 0 } else { item.last_position() };
+                        extreme.set_position_from(item, target, stock);
+                    }
+                    let json = serde_json::to_string(&extreme).unwrap();
+                    let decoded: CarSetup = serde_json::from_str(&json).unwrap();
+                    let restored = decoded.fit_range(stock);
+                    assert_eq!(
+                        restored, extreme,
+                        "car={car:?} stage={stage:?} extreme={pos}"
+                    );
+                }
+            }
+        }
     }

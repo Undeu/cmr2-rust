@@ -15,6 +15,10 @@ const INCLUDES: &[(&str, &str)] = &[
         "common_effects_preamble.wgsl",
         include_str!("../shaders/common_effects_preamble.wgsl"),
     ),
+    (
+        "common_vehicle_lights.wgsl",
+        include_str!("../shaders/common_vehicle_lights.wgsl"),
+    ),
 ];
 
 pub(super) fn preprocess_wgsl(source: &str) -> String {

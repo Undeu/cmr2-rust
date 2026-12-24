@@ -39,6 +39,7 @@ pub(in crate::drive) struct CarGeometry {
     pub(in crate::drive) panels: Option<crate::drive::panels::PanelsSpec>,
     pub(super) exhaust_position: Option<Vec3>,
     pub(super) installed_exhaust: Option<String>,
+    pub(super) cin_stem: Option<String>,
     pub(super) parts: Vec<PartGeometry>,
 }
 
@@ -101,7 +102,14 @@ pub(super) struct Part {
 }
 
 impl Part {
-    pub(super) fn load(part: PartGeometry, textures: &HashMap<String, Texture2D>) -> Result<Self> {
+    pub(super) fn load(mut part: PartGeometry, textures: &HashMap<String, Texture2D>) -> Result<Self> {
+        if part.alpha == Alpha::Glass && part.texture.ends_with("glidf") {
+            // Separate coplanar inner glass from outer glass by 3 mm to prevent Z-fighting.
+            for v in &mut part.vertices {
+                let inward = (vec3(0.0, v.position.y * 0.5, 0.0) - v.position).normalize_or_zero();
+                v.position += inward * 0.003;
+            }
+        }
         let texture = if part.texture.is_empty() {
             None
         } else {
@@ -252,7 +260,7 @@ fn alpha_for_material(name: Option<&str>) -> Alpha {
     match name {
         Some(
             "ap2glidf" | "ap2glodf" | "alsglidf" | "alsglodf" | "amcglidf" | "amcglodf"
-            | "sdk_glass",
+            | "asiglidf" | "asiglodf" | "sdk_glass",
         ) => Alpha::Glass,
         Some(crate::car::EXHAUST_MATERIAL | "ap2intdf") => Alpha::Mask,
         _ => Alpha::Opaque,
@@ -954,6 +962,7 @@ pub(super) fn build_car_geometry(
         panels: package.and_then(|package| package.vehicle.panels.clone()),
         exhaust_position,
         installed_exhaust: package.and_then(|package| package.vehicle.installed_exhaust.clone()),
+        cin_stem: package.and_then(|package| package.vehicle.cin_stem()),
         parts,
     })
 }

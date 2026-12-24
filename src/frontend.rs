@@ -108,6 +108,7 @@ fn is_automated_review() -> bool {
         || std::env::var_os("CMR2_GRAPHICS_REVIEW").is_some()
         || std::env::var_os("CMR2_MAP_REVIEW").is_some()
         || std::env::var_os("CMR2_COCKPIT_REVIEW").is_some()
+        || std::env::var_os("CMR2_RETRO_REVIEW").is_some()
 }
 
 fn run_window(game: &Path, skip_intro: bool, launch: Launch) -> Result<()> {
@@ -137,7 +138,7 @@ fn run_window(game: &Path, skip_intro: bool, launch: Launch) -> Result<()> {
         window_resizable: true,
         high_dpi: true,
         fullscreen: settings.fullscreen,
-        sample_count: if cfg!(feature = "demo") { 1 } else { 4 },
+        sample_count: 4,
         hdr,
     };
     crate::gfx::run_window(
@@ -296,16 +297,12 @@ impl Menu {
     fn open(&mut self, page: Page) {
         self.path.push((self.page, self.index));
         let index = match page {
-            Page::Cars if cfg!(feature = "demo") => [5, 9, 11]
+            Page::Cars if cfg!(feature = "demo") => [4, 5, 9, 11]
                 .iter()
                 .position(|&id| id == self.rally.car)
                 .unwrap_or(0),
             Page::Cars if self.rally.class > 0 => 0,
             Page::Stage => self.rally.stage,
-            Page::Country if cfg!(feature = "demo") => [0, 2, 3]
-                .iter()
-                .position(|&id| id == self.rally.country)
-                .unwrap_or(0),
             Page::Country => self.rally.country,
             Page::Transmission => self.rally.transmission,
             Page::Weather => self.rally.weather,
@@ -433,6 +430,7 @@ fn change(config: &mut Settings, menu: &mut Menu, setting: Setting, count: usize
         }
         Setting::Units => config.miles = !config.miles,
         Setting::Dash => config.dash = step(config.dash),
+        Setting::GhostCar => config.ghost_car = !config.ghost_car,
         Setting::View => config.view = step(config.view),
         Setting::HdrMode => {
             config.hdr_mode = step(config.hdr_mode);
@@ -482,7 +480,10 @@ fn change(config: &mut Settings, menu: &mut Menu, setting: Setting, count: usize
         }
         Setting::Difficulty => {
             menu.rally.difficulty = menu.index;
-            if menu.rally.is_single_rally() {
+            if cfg!(feature = "demo") {
+                menu.rally.players = 1;
+                menu.open(Page::Cars);
+            } else if menu.rally.is_single_rally() {
                 menu.open(Page::Players);
             } else {
                 menu.open(Page::Class);
@@ -668,7 +669,7 @@ async fn frontend(
 ) -> Result<()> {
     set_rt_reflections_enabled(config.rt_reflections);
     set_lens_effects_enabled(config.lens_effects);
-    let mut pads = Gamepads::new();
+    let mut pads = Gamepads::new_deferred();
     let mut assets = Assets::new(game);
     let view = View::load(&mut assets)?;
     let mut text = assets.strings(config.language)?;
@@ -1046,7 +1047,10 @@ async fn frontend(
                             menu.rally.stage = 0;
                         }
                         menu.rally.country = index;
-                        if cfg!(feature = "demo") || menu.rally.is_single_rally() {
+                        let playable_stages = (0..menu::COUNTRIES[index].1)
+                            .filter(|&s| menu.rally.drive_stage(s).is_some())
+                            .count();
+                        if menu.rally.is_single_rally() || (cfg!(feature = "demo") && playable_stages <= 1) {
                             menu.rally.stage = 0;
                             menu.service_preview_stage = 0;
                             if menu.rally.is_single_rally() && !cfg!(feature = "demo") {
@@ -1348,6 +1352,7 @@ async fn frontend(
                             let (result, pause_snap) = match overlay {
                                 Ok(mut overlay) => {
                                     overlay.manual = !sdk && menu.rally.transmission == 0;
+                                    overlay.time_trial = !sdk && menu.rally.is_time_trial();
                                     overlay.weather_choice = Some(menu.rally.weather);
                                     overlay.stage_label = active_stage.name().to_owned();
                                     overlay.difficulty = menu.rally.difficulty;

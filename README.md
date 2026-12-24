@@ -15,7 +15,7 @@ Pour reconstruire la démo depuis PowerShell 7, utiliser l’installation PC, Ru
 ## Développement
 
 ```powershell
-$env:LIBCLANG_PATH = 'C:\Rust\cmr2-rust\target\acoustics-tools\clang\native'
+$env:LIBCLANG_PATH = 'C:\Code\Rust\cmr2-rust\target\acoustics-tools\clang\native'
 cargo build --release --locked --features acoustics
 cargo run --release --locked --features acoustics -- --play
 cargo run --release --locked --features acoustics -- --drive
@@ -285,8 +285,8 @@ relever. Les nouveaux écrans utilisent une présentation Rust propre au projet.
 Pour contrôler le rendu dans le moteur sans modifier les préférences :
 
 ```powershell
-$env:CMR2_FINISH_REVIEW = 'C:\Rust\cmr2-rust\target\references\finish-review'
-& 'C:\Rust\cmr2-rust\target\release\cmr2-import.exe' --play --skip-intro
+$env:CMR2_FINISH_REVIEW = 'C:\Code\Rust\cmr2-rust\target\references\finish-review'
+& 'C:\Code\Rust\cmr2-rust\target\release\cmr2-import.exe' --play --skip-intro
 Remove-Item Env:CMR2_FINISH_REVIEW
 ```
 

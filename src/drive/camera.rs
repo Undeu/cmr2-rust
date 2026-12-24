@@ -41,6 +41,13 @@ pub(super) fn closer_chase_eye(eye: Vec3, target: Vec3, car_center: Vec3) -> Vec
     eye + axis * depth * (1.0 - depth_scale)
 }
 
+pub(super) fn far_chase_eye(eye: Vec3, target: Vec3, car_center: Vec3) -> Vec3 {
+    let far_eye = closer_chase_eye(eye, target, car_center);
+    let axis = (target - far_eye).normalize_or_zero();
+    let depth = (car_center - far_eye).dot(axis);
+    far_eye + axis * (depth * 0.11)
+}
+
 pub(super) fn near_chase_eye(eye: Vec3, target: Vec3, car_center: Vec3) -> Vec3 {
     let far_eye = closer_chase_eye(eye, target, car_center);
     let axis = (target - far_eye).normalize_or_zero();
@@ -438,8 +445,10 @@ mod tests {
         let eye = vec3(0.0, 2.85, -6.9);
         let target = vec3(0.0, 0.95, 4.1);
         let center = Vec3::Y * 0.3;
-        let far = closer_chase_eye(eye, target, center);
+        let base_far = closer_chase_eye(eye, target, center);
+        let far = far_chase_eye(eye, target, center);
         let near = near_chase_eye(eye, target, center);
+        assert!(far.distance(center) < base_far.distance(center));
         assert!(near.distance(center) < far.distance(center));
         assert!(near.distance(center) > 2.0);
     }

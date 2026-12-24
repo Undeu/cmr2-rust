@@ -140,6 +140,31 @@ impl CockpitFilterSpec {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct TarmacTransmissionSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gears: Option<[f32; 6]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    primary_ratio: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    final_drive: Option<f32>,
+}
+
+impl TarmacTransmissionSpec {
+    fn apply(self, transmission: &mut TransmissionSpec) {
+        if let Some(gears) = self.gears {
+            transmission.gears = gears;
+        }
+        if let Some(primary_ratio) = self.primary_ratio {
+            transmission.primary_ratio = primary_ratio;
+        }
+        if let Some(final_drive) = self.final_drive {
+            transmission.final_drive = final_drive;
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Vehicle {
@@ -163,6 +188,8 @@ pub(super) struct Vehicle {
     pub tarmac_suspension: Option<[TarmacAxle; 2]>,
     engine: EngineSpec,
     transmission: TransmissionSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tarmac_transmission: Option<TarmacTransmissionSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tarmac_front_differential: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +345,7 @@ pub(super) fn export_206_profile(folder: &Path) -> Result<()> {
         tarmac_suspension: Some(tarmac_206()),
         engine: EngineSpec::default(),
         transmission,
+        tarmac_transmission: None,
         // Preload (Nm), power and coast coefficients of the front plate pack.
         tarmac_front_differential: Some([16.8, 0.27, 0.0245]),
         tarmac_rear_differential: Some([41.0, 0.31, 0.06]),
@@ -405,7 +433,21 @@ impl Package {
                     false,
                     Some(stem),
                 )?;
-                let textures = extract_c3d_textures(&parsed.textures, &archive)?;
+                let mut textures = extract_c3d_textures(&parsed.textures, &archive)?;
+                if let Ok(entries) = std::fs::read_dir(&directory) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_file()
+                            && path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+                            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                        {
+                            textures.insert(name.to_ascii_lowercase(), std::fs::read(&path)?);
+                        }
+                    }
+                }
                 (CarMeshSource::C3d(parsed), textures)
             }
         };
@@ -523,6 +565,16 @@ impl Vehicle {
         })
     }
 
+    pub fn cin_stem(&self) -> Option<String> {
+        if let Some(stem) = &self.installed_exhaust {
+            return Some(stem.clone());
+        }
+        match &self.model {
+            Model::Installed { stem, .. } if stem.len() >= 3 => Some(stem[..3].to_string()),
+            _ => None,
+        }
+    }
+
     pub fn cockpit_stem(&self) -> Option<String> {
         let stem = match &self.model {
             Model::Installed { stem, .. } => Some(stem.as_str()),
@@ -558,6 +610,9 @@ impl Vehicle {
     pub fn powertrain(&self, setup: CarSetup) -> Powertrain {
         let mut transmission = self.transmission;
         if setup.is_tarmac_suspension() {
+            if let Some(tarmac) = self.tarmac_transmission {
+                tarmac.apply(&mut transmission);
+            }
             for (settings, tarmac) in transmission
                 .differential
                 .iter_mut()
@@ -659,6 +714,9 @@ impl Vehicle {
             return Err("Carrossage ou pincement asphalte invalide".into());
         }
         let c = self.chassis;
+        if c.drag_area_m2.is_some_and(|area| !nonnegative(area)) {
+            return Err("Surface de traînée aérodynamique invalide".into());
+        }
         if c.steering_compliance_scale.is_some_and(|scale| !positive(scale)) {
             return Err("Souplesse de crémaillère invalide".into());
         }
@@ -683,6 +741,11 @@ impl Vehicle {
         }
         self.engine.validate()?;
         self.transmission.validate()?;
+        if let Some(tarmac) = self.tarmac_transmission {
+            let mut tarmac_tx = self.transmission;
+            tarmac.apply(&mut tarmac_tx);
+            tarmac_tx.validate()?;
+        }
         if ![self.tarmac_front_differential, self.tarmac_rear_differential]
             .into_iter()
             .flatten()
@@ -827,6 +890,18 @@ mod tests {
         let mut bad = base_vehicle();
         bad.chassis.aero_n_at_150_kmh[0] = -1.0;
         assert!(bad.validate().is_err());
+
+        let mut ok = base_vehicle();
+        ok.chassis.drag_area_m2 = Some(0.0);
+        assert!(ok.validate().is_ok());
+        ok.chassis.drag_area_m2 = Some(0.82);
+        assert!(ok.validate().is_ok());
+
+        for invalid in [-0.01, f32::NAN, f32::INFINITY] {
+            let mut bad = base_vehicle();
+            bad.chassis.drag_area_m2 = Some(invalid);
+            assert!(bad.validate().is_err(), "drag_area_m2={invalid} should be rejected");
+        }
 
         let mut bad = base_vehicle();
         bad.front_brake_share = 1.1;
@@ -998,6 +1073,7 @@ mod tests {
         for car_path in [
             root.join("cars/mini/car.json"),
             root.join("cars/stratos/car.json"),
+            root.join("cars/impreza/car.json"),
             default_package().join("car.json"),
         ] {
             if car_path.is_file() {
@@ -1011,6 +1087,7 @@ mod tests {
         for susp_path in [
             root.join("cars/mini/suspension.json"),
             root.join("cars/stratos/suspension.json"),
+            root.join("cars/impreza/suspension.json"),
             root.join("cars/206/suspension.json"),
             default_package().join("suspension.json"),
         ] {
@@ -1044,6 +1121,11 @@ mod tests {
         bad_car.as_object_mut().unwrap().insert("unknown_field".into(), serde_json::json!(true));
         assert!(validate_against_schema(&car_schema, &car_schema, &bad_car, "bad_car").is_err());
 
+        let mut bad_drag: serde_json::Value =
+            serde_json::from_str(include_str!("../../cars/mini/car.json")).unwrap();
+        bad_drag["chassis"]["drag_area_m2"] = serde_json::json!(-0.1);
+        assert!(validate_against_schema(&car_schema, &car_schema, &bad_drag, "bad_drag").is_err());
+
         let mut missing_req: serde_json::Value =
             serde_json::from_str(include_str!("../../cars/mini/suspension.json")).unwrap();
         missing_req.as_object_mut().unwrap().remove("steering");
@@ -1051,5 +1133,20 @@ mod tests {
             validate_against_schema(&suspension_schema, &suspension_schema, &missing_req, "bad_susp")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn impreza_selects_gravel_and_tarmac_transmissions() {
+        let impreza: Vehicle =
+            serde_json::from_str(include_str!("../../cars/impreza/car.json")).unwrap();
+        impreza.validate().unwrap();
+
+        let gravel = impreza.powertrain(CarSetup::default()).spec();
+        assert!((gravel.final_drive - 5.65).abs() < 1e-6);
+        assert!((gravel.gears[0] - 3.077).abs() < 1e-6);
+
+        let tarmac = impreza.powertrain(CarSetup::france()).spec();
+        assert!((tarmac.final_drive - 6.55).abs() < 1e-6);
+        assert!((tarmac.gears[0] - 2.923).abs() < 1e-6);
     }
 }

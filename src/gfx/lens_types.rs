@@ -188,18 +188,19 @@ impl LensTuningConfig {
     }
 
     pub fn default_path() -> std::path::PathBuf {
-        #[cfg(feature = "demo")]
-        {
-            crate::demo::data_dir().join("lens-tuning.json")
-        }
-        #[cfg(not(feature = "demo"))]
-        {
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/lens-tuning.json")
-        }
+        crate::storage::lens_tuning_path()
     }
 
     pub fn load_default() -> Option<Self> {
-        let raw = std::fs::read_to_string(Self::default_path()).ok()?;
+        let raw = std::fs::read_to_string(Self::default_path()).ok().or_else(|| {
+            #[cfg(not(feature = "demo"))]
+            if std::env::var_os("CMR2_USER_DATA_DIR").is_none() {
+                let legacy =
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(Self::DEFAULT_PATH);
+                return std::fs::read_to_string(legacy).ok();
+            }
+            None
+        })?;
         serde_json::from_str::<Self>(&raw).ok()
     }
 

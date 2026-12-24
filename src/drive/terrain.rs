@@ -85,7 +85,6 @@ impl SurfaceKind {
     }
 
     /// Maps each semantic terrain surface to its acoustic material family.
-    #[cfg(feature = "acoustics")]
     pub const fn acoustic_surface(self) -> AcousticSurface {
         match self {
             Self::Gravel => AcousticSurface::Gravel,
@@ -105,7 +104,6 @@ impl SurfaceKind {
     }
 }
 
-#[cfg(feature = "acoustics")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum AcousticSurface {
     Gravel,
@@ -183,7 +181,6 @@ fn cell(point: Vec2) -> IVec2 {
 }
 
 impl Terrain {
-    #[cfg(feature = "acoustics")]
     pub fn acoustic_mesh(&self) -> (&[Vec3], impl Iterator<Item = ([usize; 3], u16)> + '_) {
         (
             &self.vertices,

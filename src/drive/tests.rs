@@ -10,15 +10,19 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let data = DriveData::load(&game, true)?;
     let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
-    for (id, layout) in [("stratos", DriveLayout::Rwd), ("mini", DriveLayout::Fwd)] {
+    for (id, layout) in [
+        ("stratos", DriveLayout::Rwd),
+        ("mini", DriveLayout::Fwd),
+        ("impreza", DriveLayout::Awd),
+    ] {
         let package = vehicle::Package::load(&game, id)?;
         let (geometry, _) = package.model()?;
         let axles = geometry.axles;
         println!("{id}: visual wheel widths (m) = {:?}", axles.wheel_widths);
-        let [front_track, rear_track, wheelbase] = if id == "stratos" {
-            [1.430, 1.460, 2.180]
-        } else {
-            [1.242, 1.203, 2.035]
+        let [front_track, rear_track, wheelbase] = match id {
+            "stratos" => [1.430, 1.460, 2.180],
+            "mini" => [1.242, 1.203, 2.035],
+            _ => [1.478, 1.478, 2.520],
         };
         let [fl, fr, rl, rr] = axles.wheels.map(|wheel| wheel.hub);
         assert!((fl.x - fr.x - front_track).abs() < 1e-6, "{id}");
@@ -44,16 +48,21 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         assert!((neutral.static_ride_height() - axles.static_ride_height() - 0.005).abs() < 1e-6);
         let powertrain = package.vehicle.powertrain(setup);
         let [power, brake] = powertrain.front_setup_shares();
-        assert_eq!(power, if layout == DriveLayout::Rwd { 0.0 } else { 1.0 });
+        let expected_power = match layout {
+            DriveLayout::Rwd => 0.0,
+            DriveLayout::Fwd => 1.0,
+            DriveLayout::Awd => 0.5,
+        };
+        assert_eq!(power, expected_power);
         assert!(
             (brake - package.vehicle.powertrain(stock).front_setup_shares()[1] - 0.03).abs() < 1e-6
         );
         let mut car = Car::at_start(data.position, data.heading, data.ground, axles)
             .with_sdk_setup(setup, powertrain);
-        let [driven, free] = if layout == DriveLayout::Rwd {
-            [2, 0]
-        } else {
-            [0, 2]
+        let (driven, free) = match layout {
+            DriveLayout::Rwd => (2, Some(0)),
+            DriveLayout::Fwd => (0, Some(2)),
+            DriveLayout::Awd => (0, None),
         };
         let mut peak_torque = 0.0_f32;
         for tick in 0..360 {
@@ -67,8 +76,10 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
                 "{id}, pas {tick}"
             );
             let torques = car.powertrain.shaft_torque;
-            assert_eq!(&torques[free..free + 2], &[0.0; 2], "{id}");
-            assert_eq!(car.powertrain.diff_torque[0], 0.0, "{id}");
+            if let Some(free) = free {
+                assert_eq!(&torques[free..free + 2], &[0.0; 2], "{id}");
+                assert_eq!(car.powertrain.diff_torque[0], 0.0, "{id}");
+            }
             peak_torque = peak_torque.max(torques[driven].abs());
             if tick == 119 {
                 assert!(
@@ -980,7 +991,6 @@ fn loads_installed_finland_5_to_10_and_follows_route_to_finish() -> Result<()> {
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
         assert!(!data.stage.scenery.is_empty());
-        #[cfg(feature = "acoustics")]
         for (_, surface) in data.terrain.acoustic_mesh().1 {
             assert!(
                 matches!(
@@ -1125,7 +1135,6 @@ fn loads_installed_greece_2_to_11_and_follows_route_to_finish() -> Result<()> {
             "{} ne doit pas conserver de faces de décor invisibles",
             stage.name()
         );
-        #[cfg(feature = "acoustics")]
         for (_, surface) in data.terrain.acoustic_mesh().1 {
             assert!(
                 matches!(
@@ -1224,7 +1233,6 @@ fn loads_installed_first_stages_of_other_rallies_and_follows_route_to_finish() -
                 "Grèce 1 ne doit pas conserver de faces de décor invisibles"
             );
         }
-        #[cfg(feature = "acoustics")]
         for (_, surface) in data.terrain.acoustic_mesh().1 {
             assert!(
                 matches!(
@@ -1791,4 +1799,68 @@ fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
         }
     }
     Err("Arrivée de France 1 non atteinte".into())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn italy_1_uncovered_embankments_block_car() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    let data = DriveData::load_installed(&game, true, Stage::Italy)?;
+    let setup = Stage::Italy.default_206_setup();
+    let (geometry, _) = package.model_for_tires(setup.tires)?;
+    let mut axles = geometry.axles;
+    axles.apply_suspension_setup(setup);
+    let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
+
+    for (label, start, max_x) in [
+        (
+            "premier virage (gr5_t3)",
+            vec3(-991.5, 19.0, 767.0),
+            -987.5,
+        ),
+        (
+            "entrée d’épingle (gr5_t3/gr5_t4)",
+            vec3(-995.0, 24.5, 971.0),
+            -991.5,
+        ),
+    ] {
+        let ground = data
+            .terrain
+            .ground(start.xz(), start.y)
+            .ok_or_else(|| format!("Sol absent près de {label} en Italie 1"))?;
+        let mut car = Car::at_start_with_setup(
+            start,
+            std::f32::consts::FRAC_PI_2,
+            ground,
+            axles,
+            setup,
+            package.vehicle.powertrain(setup),
+        );
+        car.set_rolling_velocity(vec2(12.0, 0.0), axles);
+        let mut hit = false;
+        for _ in 0..90 {
+            car.step(
+                Controls::default(),
+                &data.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            );
+            if car.scenery_hits > 0 {
+                hit = true;
+            }
+            assert!(
+                car.position.x < max_x,
+                "Italie 1 {label} : la voiture a traversé le talus (x={:.2}, limite {max_x:.2})",
+                car.position.x
+            );
+        }
+        assert!(
+            hit,
+            "Italie 1 {label} : le talus hors HPC doit bloquer la voiture"
+        );
+    }
+    Ok(())
 }

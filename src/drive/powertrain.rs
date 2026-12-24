@@ -257,6 +257,7 @@ pub(super) struct Powertrain {
     blip: bool,
     launch_release_ticks: u8,
     gear_lash_angle: f32,
+    service_brake_pedal: f32,
 }
 
 #[cfg(test)]
@@ -326,10 +327,16 @@ impl Powertrain {
             blip: false,
             launch_release_ticks: 0,
             gear_lash_angle: 0.0,
+            service_brake_pedal: 0.0,
         }
     }
     fn reduction(&self, gear: i8) -> f32 {
         self.spec.reduction(gear) * self.final_drive_scale
+    }
+
+    #[cfg(test)]
+    pub(super) fn spec(&self) -> TransmissionSpec {
+        self.spec
     }
 
     pub fn front_setup_shares(&self) -> [f32; 2] {
@@ -361,6 +368,16 @@ impl Powertrain {
 
     pub fn is_shifting(self) -> bool {
         self.shift_remaining > 0.0
+    }
+
+    /// Actual service braking command (0..=1), independent from the raw brake trigger
+    /// when auto-reverse repurposes that trigger as reverse throttle.
+    pub fn service_brake_pedal(&self) -> f32 {
+        self.service_brake_pedal
+    }
+
+    pub fn set_service_brake_pedal(&mut self, value: f32) {
+        self.service_brake_pedal = value.clamp(0.0, 1.0);
     }
 
     fn launch_rpm(&self) -> f32 {
@@ -466,6 +483,7 @@ impl Powertrain {
         } else {
             controls.brake
         };
+        self.service_brake_pedal = pedal.clamp(0.0, 1.0);
         // Give the first part of the pedal enough travel for braking in a bend.
         let brake_demand = pedal * (0.45 + 0.55 * pedal);
         let brakes = self.brake_shares.map(|share| {
@@ -1177,6 +1195,7 @@ mod tests {
             speed: vec2(speed, 0.0),
             chassis_response: Vec2::ZERO,
             load,
+            reference_load: tarmac_hard::REFERENCE_LOAD,
             free_radius: radius,
             loaded_radius: radius - 0.01,
             camber: 0.0,
@@ -1328,5 +1347,32 @@ mod tests {
             ..CentreDifferentialSpec::default()
         });
         assert!(bad_centre.validate().is_err());
+    }
+
+    #[test]
+    fn service_brake_pedal_follows_function_not_raw_trigger_in_reverse() {
+        let mut drive = Powertrain::default();
+        let brake_trigger = Controls {
+            brake: 1.0,
+            ..Controls::default()
+        };
+        // Forward gear: pressing brake lights the brake lamps.
+        drive.step(brake_trigger, 10.0, 10.0, [30.0; 4], |_, r| r.spin_rate(0.0, 0.0));
+        assert_eq!(drive.service_brake_pedal(), 1.0);
+
+        // Engage reverse and hold brake trigger while reversing: brake trigger acts as reverse
+        // throttle, so service braking is 0.0 (brake lamps must be OFF).
+        drive.selected_gear = -1;
+        drive.shift_remaining = 0.0;
+        drive.step(brake_trigger, -2.0, 2.0, [-6.0; 4], |_, r| r.spin_rate(0.0, 0.0));
+        assert_eq!(drive.service_brake_pedal(), 0.0);
+
+        // In reverse, pressing throttle brakes the car: service braking is > 0.0 (lamps ON).
+        let throttle_brake = Controls {
+            accelerate: 0.8,
+            ..Controls::default()
+        };
+        drive.step(throttle_brake, -2.0, 2.0, [-6.0; 4], |_, r| r.spin_rate(0.0, 0.0));
+        assert_eq!(drive.service_brake_pedal(), 0.8);
     }
 }

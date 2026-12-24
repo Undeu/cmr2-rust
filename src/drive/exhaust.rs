@@ -1,3 +1,5 @@
+use std::f32::consts::PI;
+
 use crate::gfx::rand::rand;
 
 use super::{engine::REDLINE_RPM, physics::STEP, powertrain::Powertrain};
@@ -6,20 +8,310 @@ pub(super) const PLAYBACK_HZ: f32 = 22_050.0;
 pub(super) const EXHAUST_TICK: f32 = 1.0 / 25.0;
 pub(super) const SHIFT_POP: usize = 4;
 
+const FFT_SIZE: usize = 256;
+const FFT_HALF: usize = FFT_SIZE / 2;
+const HOP_SAMPLES: usize = 44; // ~2.0 ms at 22 050 Hz
+const MIN_PEAK_DIST_FRAMES: usize = 18; // ~36 ms
+const PEAK_ENERGY_WINDOW_FRAMES: usize = 12; // ~24 ms
+const ATTACK_BACKTRACK_FRAMES: usize = 6; // ~12 ms
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DetonationEvent {
+    pub time_s: f32,
+    pub intensity: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct DetonationTrack {
+    pub duration_s: f32,
+    pub events: Vec<DetonationEvent>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ExhaustSound {
     pub detonation: u32,
     pub chatter: u32,
 }
 
+/// Pure-Rust in-place radix-2 Cooley-Tukey FFT on `FFT_SIZE` complex samples.
+fn fft_256(re: &mut [f32; FFT_SIZE], im: &mut [f32; FFT_SIZE]) {
+    let mut j = 0usize;
+    for i in 1..FFT_SIZE {
+        let mut bit = FFT_SIZE >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+
+    let mut len = 2usize;
+    while len <= FFT_SIZE {
+        let half = len >> 1;
+        let angle = -2.0 * PI / len as f32;
+        let wlen_re = angle.cos();
+        let wlen_im = angle.sin();
+        let mut i = 0usize;
+        while i < FFT_SIZE {
+            let mut w_re = 1.0_f32;
+            let mut w_im = 0.0_f32;
+            for k in 0..half {
+                let u_idx = i + k;
+                let v_idx = u_idx + half;
+                let v_re = re[v_idx] * w_re - im[v_idx] * w_im;
+                let v_im = re[v_idx] * w_im + im[v_idx] * w_re;
+                re[v_idx] = re[u_idx] - v_re;
+                im[v_idx] = im[u_idx] - v_im;
+                re[u_idx] += v_re;
+                im[u_idx] += v_im;
+                let next_w_re = w_re * wlen_re - w_im * wlen_im;
+                let next_w_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = next_w_re;
+                w_im = next_w_im;
+            }
+            i += len;
+        }
+        len <<= 1;
+    }
+}
+
+struct RawEvent {
+    time_s: f32,
+    strength: f32,
+}
+
+fn detect_raw_events(samples: &[f32], sample_rate: f32, single_peak: bool) -> Vec<RawEvent> {
+    if samples.len() < 64 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return Vec::new();
+    }
+    let max_abs = samples.iter().fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+    if max_abs < 0.01 {
+        return Vec::new();
+    }
+
+    let padded_len = samples.len() + FFT_SIZE;
+    let n_frames = if padded_len >= FFT_SIZE {
+        (padded_len - FFT_SIZE) / HOP_SAMPLES + 1
+    } else {
+        1
+    };
+
+    let window: [f32; FFT_SIZE] = std::array::from_fn(|i| {
+        0.5 * (1.0 - (2.0 * PI * i as f32 / (FFT_SIZE - 1) as f32).cos())
+    });
+
+    let bin_hz = sample_rate / FFT_SIZE as f32;
+    let flux_lo = ((430.0 / bin_hz).ceil() as usize).clamp(1, FFT_HALF);
+    let flux_hi = ((8_000.0 / bin_hz).floor() as usize).clamp(flux_lo, FFT_HALF);
+    let hf_lo = ((600.0 / bin_hz).ceil() as usize).clamp(1, FFT_HALF);
+    let hf_hi = ((8_000.0 / bin_hz).floor() as usize).clamp(hf_lo, FFT_HALF);
+    let hf_count = (hf_hi - hf_lo + 1) as f32;
+
+    let mut prev_log = vec![0.0_f32; flux_hi - flux_lo + 1];
+    let mut odf = Vec::with_capacity(n_frames);
+    let mut hf_rms = Vec::with_capacity(n_frames);
+    let mut tot_rms = Vec::with_capacity(n_frames);
+
+    let mut re = [0.0_f32; FFT_SIZE];
+    let mut im = [0.0_f32; FFT_SIZE];
+
+    for frame in 0..n_frames {
+        let start = frame * HOP_SAMPLES;
+        let mut sum_sq = 0.0_f32;
+        for i in 0..FFT_SIZE {
+            let src_idx = start + i;
+            let s = if src_idx >= FFT_HALF && src_idx < FFT_HALF + samples.len() {
+                samples[src_idx - FFT_HALF]
+            } else {
+                0.0
+            };
+            sum_sq += s * s;
+            re[i] = s * window[i];
+            im[i] = 0.0;
+        }
+        tot_rms.push((sum_sq / FFT_SIZE as f32).sqrt());
+
+        fft_256(&mut re, &mut im);
+
+        let mut flux = 0.0_f32;
+        for (idx, bin) in (flux_lo..=flux_hi).enumerate() {
+            let mag = (re[bin] * re[bin] + im[bin] * im[bin]).sqrt();
+            let log_m = (1.0 + 10.0 * mag).ln();
+            let diff = (log_m - prev_log[idx]).max(0.0);
+            flux += diff;
+            prev_log[idx] = log_m;
+        }
+
+        let mut hf_sq = 0.0_f32;
+        for bin in hf_lo..=hf_hi {
+            hf_sq += re[bin] * re[bin] + im[bin] * im[bin];
+        }
+        let hf = (hf_sq / hf_count).sqrt();
+        hf_rms.push(hf);
+        odf.push(flux * (hf + 1e-9).sqrt());
+    }
+
+    let max_odf = odf.iter().copied().fold(0.0_f32, f32::max);
+    if max_odf < 1e-6 {
+        return Vec::new();
+    }
+
+    let mut picked: Vec<usize> = Vec::new();
+    if single_peak {
+        if let Some((idx, _)) = odf
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        {
+            picked.push(idx);
+        }
+    } else {
+        let threshold = 0.14 * max_odf;
+        for i in 0..n_frames {
+            let val = odf[i];
+            if val < threshold {
+                continue;
+            }
+            let lo = i.saturating_sub(MIN_PEAK_DIST_FRAMES);
+            let hi = (i + MIN_PEAK_DIST_FRAMES + 1).min(n_frames);
+            let is_local_max = odf[lo..hi].iter().all(|&v| val >= v);
+            if is_local_max
+                && picked
+                    .last()
+                    .is_none_or(|&prev| i - prev >= MIN_PEAK_DIST_FRAMES)
+            {
+                picked.push(i);
+            }
+        }
+    }
+
+    picked
+        .into_iter()
+        .map(|i| {
+            let e_hi = (i + PEAK_ENERGY_WINDOW_FRAMES).min(n_frames);
+            let peak_hf = hf_rms[i..e_hi].iter().copied().fold(0.0_f32, f32::max);
+            let peak_rms = tot_rms[i..e_hi].iter().copied().fold(0.0_f32, f32::max);
+            let bt_lo = i.saturating_sub(ATTACK_BACKTRACK_FRAMES);
+            let mut atk = i;
+            for (j, &hf) in hf_rms.iter().enumerate().take(i + 1).skip(bt_lo) {
+                if hf >= 0.30 * peak_hf {
+                    atk = j;
+                    break;
+                }
+            }
+            let time_s = (atk * HOP_SAMPLES) as f32 / sample_rate;
+            let strength = peak_hf * (peak_rms + 1e-9).sqrt();
+            RawEvent { time_s, strength }
+        })
+        .collect()
+}
+
+/// Analyzes the 5 backfire tracks (`det1..det4`, `shift_pop`) using spectral
+/// flux + HF crack energy to extract exact attack timecodes and normalized
+/// intensities. Overrun tracks `0..SHIFT_POP` share a bank-wide maximum so
+/// quieter crackles stay proportionally weaker than the loudest bangs.
+pub(super) fn analyze_bank(tracks: [&[f32]; 5], sample_rate: f32) -> [DetonationTrack; 5] {
+    let raw: [Vec<RawEvent>; 5] = std::array::from_fn(|i| {
+        detect_raw_events(tracks[i], sample_rate, i == SHIFT_POP)
+    });
+
+    let bank_max = raw[..SHIFT_POP]
+        .iter()
+        .flat_map(|events| events.iter())
+        .map(|e| e.strength)
+        .fold(0.0_f32, f32::max);
+
+    std::array::from_fn(|i| {
+        let duration_s = if sample_rate > 0.0 {
+            tracks[i].len() as f32 / sample_rate
+        } else {
+            0.0
+        };
+        let norm = if i == SHIFT_POP {
+            raw[i].iter().map(|e| e.strength).fold(0.0_f32, f32::max)
+        } else {
+            bank_max
+        };
+        let events = if norm > 1e-6 {
+            raw[i]
+                .iter()
+                .map(|e| DetonationEvent {
+                    time_s: e.time_s,
+                    intensity: (e.strength / norm).clamp(0.0, 1.0),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        DetonationTrack { duration_s, events }
+    })
+}
+
+pub(super) fn flame_probability(intensity: f32, is_shift: bool) -> f32 {
+    let intensity = intensity.clamp(0.0, 1.0);
+    if is_shift {
+        (0.80 + 0.12 * intensity).clamp(0.0, 0.94)
+    } else if intensity < 0.15 {
+        0.0
+    } else {
+        (intensity.powf(1.6) * 0.88).clamp(0.05, 0.92)
+    }
+}
+
+pub(super) fn sample_flame_intensity(sound_intensity: f32, is_shift: bool) -> f32 {
+    let s = sound_intensity.clamp(0.0, 1.0);
+    let flare_prob = if s < 0.30 {
+        0.0
+    } else {
+        ((s - 0.30) / 0.70).powf(1.5) * 0.14 + if is_shift { 0.04 } else { 0.0 }
+    };
+    let flare_roll = (rand() % 10_000) as f32 / 10_000.0;
+    if flare_roll < flare_prob {
+        let u3 = (rand() % 10_000) as f32 / 10_000.0;
+        return (0.82 + 0.18 * u3).clamp(0.82, 1.0);
+    }
+
+    let mut base = (0.08 + 0.54 * s.powf(1.25)).clamp(0.06, 0.68);
+    if is_shift {
+        base = (base + 0.04).min(0.72);
+    }
+    let u1 = (rand() % 10_000) as f32 / 10_000.0;
+    let u2 = (rand() % 10_000) as f32 / 10_000.0;
+    let noise = (u1 - 0.5) * 1.7 + (u2 - 0.5) * 0.3;
+    let spread = 0.22 + 0.38 * s;
+    (base + noise * spread).clamp(0.06, 0.78)
+}
+
+fn encode_flash(intensity: f32) -> u8 {
+    ((intensity.clamp(0.0, 1.0) * 255.0).round() as u8).max(1)
+}
+
+fn roll_flame(intensity: f32, is_shift: bool) -> u8 {
+    let prob = flame_probability(intensity, is_shift);
+    if prob > 0.0 && (rand() % 10_000) as f32 / 10_000.0 < prob {
+        encode_flash(sample_flame_intensity(intensity, is_shift))
+    } else {
+        0
+    }
+}
+
 pub(super) struct Exhaust {
-    durations: [f32; 5],
+    tracks: [DetonationTrack; 5],
     gear: i8,
     overrun: bool,
     quiet: bool,
     timer: f32,
+    overrun_gap: f32,
+    last_overrun_sample: u32,
+    overrun_gain: u8,
     remaining: f32,
     sample: u32,
+    voice_elapsed_s: f32,
+    next_event: usize,
     sequence: u32,
     gain: u8,
     high_revs: bool,
@@ -27,61 +319,42 @@ pub(super) struct Exhaust {
     chatter_played: bool,
     load_level: f32,
     chatter: u32,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repeats_detonations_on_overrun_and_clears_them_on_reset() {
-        let mut exhaust = Exhaust::new([0.25; 5]);
-        exhaust.gear = 3;
-        exhaust.step(7_000.0, 3, true, false, true);
-        assert_eq!(exhaust.audio_command() as u8, 0);
-        let mut flashes = exhaust.step(7_000.0, 3, false, false, true);
-        assert_eq!(exhaust.audio_command() as u8, 255);
-        for _ in 0..120 {
-            // After entering above the high threshold, stay below it but above the low one.
-            flashes += exhaust.step(5_200.0, 3, false, false, true);
-        }
-        assert!(exhaust.sequence >= 3);
-        assert!(flashes <= 3);
-        assert_eq!(exhaust.chatter & 1, 1);
-        exhaust.step(3_000.0, 3, false, false, true);
-        assert_eq!(exhaust.audio_command() as u8, 0);
-        exhaust.reset();
-        assert_eq!(exhaust.chatter & 1, 0);
-        assert_eq!(exhaust.audio_command() as u8, 0);
-    }
-
-    #[test]
-    fn upshift_plays_only_one_pop_through_the_ignition_cut() {
-        let mut exhaust = Exhaust::new([0.05; 5]);
-        exhaust.step(7_000.0, 1, true, false, true);
-        assert_eq!(exhaust.step(7_000.0, 2, false, true, true), 2);
-        assert_eq!(exhaust.sample, SHIFT_POP as u32);
-        assert_eq!(exhaust.gain, 255);
-        for _ in 0..14 {
-            assert_eq!(exhaust.step(6_500.0, 2, false, true, true), 0);
-        }
-        exhaust.step(6_500.0, 2, true, false, true);
-        assert_eq!(exhaust.sequence, 1);
-        assert_eq!(exhaust.chatter, 0);
-        assert_eq!(exhaust.gain, 0);
-    }
+    launch_active: bool,
+    launch_track: usize,
+    launch_elapsed_s: f32,
+    launch_next_event: usize,
 }
 
 impl Exhaust {
     pub fn new(durations: [f32; 5]) -> Self {
+        let tracks = durations.map(|duration_s| DetonationTrack {
+            duration_s,
+            events: if duration_s > 0.0 {
+                vec![DetonationEvent {
+                    time_s: 0.0,
+                    intensity: 1.0,
+                }]
+            } else {
+                Vec::new()
+            },
+        });
+        Self::from_tracks(tracks)
+    }
+
+    pub fn from_tracks(tracks: [DetonationTrack; 5]) -> Self {
         Self {
-            durations,
+            tracks,
             gear: 0,
             overrun: false,
             quiet: false,
             timer: 0.0,
+            overrun_gap: 0.0,
+            last_overrun_sample: u32::MAX,
+            overrun_gain: 255,
             remaining: 0.0,
             sample: 0,
+            voice_elapsed_s: 0.0,
+            next_event: 0,
             sequence: 0,
             gain: 0,
             high_revs: false,
@@ -89,13 +362,18 @@ impl Exhaust {
             chatter_played: false,
             load_level: 0.0,
             chatter: 0,
+            launch_active: false,
+            launch_track: 0,
+            launch_elapsed_s: 0.0,
+            launch_next_event: 0,
         }
     }
 
     pub fn reset(&mut self) {
         let sequence = self.sequence.wrapping_add(1);
         let chatter = self.chatter.wrapping_add(2) & !1;
-        *self = Self::new(self.durations);
+        let tracks = std::mem::take(&mut self.tracks);
+        *self = Self::from_tracks(tracks);
         self.sequence = sequence;
         self.chatter = chatter;
     }
@@ -122,9 +400,76 @@ impl Exhaust {
         )
     }
 
+    /// Mirrors `EngineMixer::launch_sample`, cycling through `0..SHIFT_POP`
+    /// while anti-lag launch control is held at the start line.
+    pub fn update_launch(&mut self, launching: bool) -> u8 {
+        if !launching {
+            self.launch_active = false;
+            self.launch_track = 0;
+            self.launch_elapsed_s = 0.0;
+            self.launch_next_event = 0;
+            return 0;
+        }
+        if !self.launch_active {
+            self.launch_active = true;
+            self.launch_track = 0;
+            self.launch_elapsed_s = 0.0;
+            self.launch_next_event = 0;
+        }
+        if !self.tracks[..SHIFT_POP].iter().any(|t| t.duration_s > 0.0) {
+            return 0;
+        }
+        self.launch_elapsed_s += STEP;
+        let mut max_flash = 0u8;
+        let mut wraps = 0usize;
+        while wraps <= SHIFT_POP {
+            let track = &self.tracks[self.launch_track];
+            if track.duration_s <= 0.0 {
+                self.launch_track = (self.launch_track + 1) % SHIFT_POP;
+                self.launch_elapsed_s = 0.0;
+                self.launch_next_event = 0;
+                wraps += 1;
+                continue;
+            }
+            while self.launch_next_event < track.events.len()
+                && track.events[self.launch_next_event].time_s < self.launch_elapsed_s
+            {
+                let event = track.events[self.launch_next_event];
+                self.launch_next_event += 1;
+                max_flash = max_flash.max(roll_flame(event.intensity, false));
+            }
+            if self.launch_elapsed_s >= track.duration_s {
+                self.launch_elapsed_s -= track.duration_s;
+                self.launch_track = (self.launch_track + 1) % SHIFT_POP;
+                self.launch_next_event = 0;
+                wraps += 1;
+            } else {
+                break;
+            }
+        }
+        max_flash
+    }
+
+    fn consume_voice_events(&mut self) -> u8 {
+        let idx = (self.sample as usize).min(self.tracks.len() - 1);
+        let is_shift = idx == SHIFT_POP;
+        let audible = is_shift || self.gain > 0;
+        let events = &self.tracks[idx].events;
+        let mut max_flash = 0u8;
+        while self.next_event < events.len() && events[self.next_event].time_s < self.voice_elapsed_s
+        {
+            let event = events[self.next_event];
+            self.next_event += 1;
+            if audible {
+                max_flash = max_flash.max(roll_flame(event.intensity, is_shift));
+            }
+        }
+        max_flash
+    }
+
     // PC Surface_UpdatePlayerEngineSounds. Its RPM input is scaled by the
     // original engine limit. Timers there are in centiseconds.
-    fn step(&mut self, rpm: f32, gear: i8, throttle_open: bool, shifting: bool, turbo: bool) -> u8 {
+    pub(super) fn step(&mut self, rpm: f32, gear: i8, throttle_open: bool, shifting: bool, turbo: bool) -> u8 {
         let revs = (6_500.0 * rpm / REDLINE_RPM).clamp(2_000.0, 8_500.0);
         self.remaining = (self.remaining - STEP).max(0.0);
         let upshift = shifting && self.gear > 0 && gear > self.gear;
@@ -133,8 +478,23 @@ impl Exhaust {
             self.overrun = false;
             self.start_voice(SHIFT_POP);
             self.gain = 255;
+            if turbo && (self.chatter & 1 == 0) && (self.load_level > 0.05 || self.high_revs) {
+                self.chatter = (self.chatter & !1).wrapping_add(2) | 1;
+                self.chatter_played = true;
+                self.load_level = 0.0;
+                self.high_revs = false;
+            }
+            self.voice_elapsed_s += STEP;
+            return self.consume_voice_events();
+        }
+        if throttle_open && !shifting {
             self.chatter &= !1;
-            return 2;
+            self.chatter_played = false;
+            if self.sample != SHIFT_POP as u32 {
+                self.overrun = false;
+                self.remaining = 0.0;
+                self.gain = 0;
+            }
         }
         // The ignition cut used by the Rust gearbox is not a lift of the pedal.
         if shifting || (self.sample == SHIFT_POP as u32 && self.remaining > 0.0) {
@@ -142,6 +502,15 @@ impl Exhaust {
                 self.remaining = 0.0;
             }
             self.gain = if self.remaining > 0.0 { 255 } else { 0 };
+            if throttle_open && !shifting {
+                self.load_level = (self.load_level + 0.35 * STEP / EXHAUST_TICK).min(1.0);
+                self.higher_gear |= gear >= 1;
+                self.high_revs |= revs > 3_400.0;
+            }
+            if self.remaining > 0.0 {
+                self.voice_elapsed_s += STEP;
+                return self.consume_voice_events();
+            }
             return 0;
         }
         if !turbo {
@@ -163,49 +532,375 @@ impl Exhaust {
         } else {
             (5_000.0, 3_000.0)
         };
-        let mut flashes = 0;
         if self.overrun {
             self.overrun = revs >= low && !throttle_open;
         } else if !throttle_open && revs > high {
             self.overrun = true;
             self.quiet = false;
+            self.overrun_gap = 0.0;
+            self.overrun_gain = 255;
             self.timer = (10 + rand() % 10) as f32 * 0.01;
-            if rand() % 100 < 75 {
-                flashes = 2 + (rand() % 2) as u8;
-            }
         }
         if self.overrun && !self.quiet && self.remaining == 0.0 {
-            self.start_voice((rand() % SHIFT_POP as u32) as usize);
+            self.overrun_gap = (self.overrun_gap - STEP).max(0.0);
+            if self.overrun_gap <= 0.0 {
+                let mut idx = (rand() % SHIFT_POP as u32) as usize;
+                if SHIFT_POP > 1 && idx as u32 == self.last_overrun_sample {
+                    idx = (idx + 1 + (rand() % (SHIFT_POP as u32 - 1)) as usize) % SHIFT_POP;
+                }
+                self.last_overrun_sample = idx as u32;
+                let first_pop = self.overrun_gain == 255 && self.sequence == 0;
+                self.overrun_gain = if first_pop {
+                    255
+                } else {
+                    (105 + (rand() % 151)) as u8
+                };
+                self.start_voice(idx);
+                // Bimodal irregular timing: tight staccato cluster or organic pause.
+                self.overrun_gap = if rand() % 100 < 45 {
+                    (25 + rand() % 70) as f32 * 0.001
+                } else {
+                    (110 + rand() % 170) as f32 * 0.001
+                };
+            }
         }
         if !self.overrun && !throttle_open {
             self.remaining = 0.0;
         }
         self.gain = if self.remaining > 0.0 && (!self.overrun || !self.quiet) {
-            255
+            self.overrun_gain
+        } else {
+            0
+        };
+        let flash = if self.remaining > 0.0 {
+            self.voice_elapsed_s += STEP;
+            self.consume_voice_events()
         } else {
             0
         };
 
-        // The turbo chatter is a separate one-shot on dropping the smoothed load.
-        self.higher_gear |= gear > 1;
-        self.high_revs |= revs + 2_000.0 > 5_000.0;
-        let load = f32::from(throttle_open);
-        self.load_level +=
-            (load - self.load_level).clamp(-0.10 * STEP / EXHAUST_TICK, 0.20 * STEP / EXHAUST_TICK);
-        if self.load_level > 0.0 {
+        // Trigger the dump valve / turbo flutter immediately on lift-off with
+        // no 400 ms decay lag, and cut it cleanly as soon as throttle reopens.
+        if throttle_open {
+            self.higher_gear |= gear >= 1;
+            self.high_revs |= revs > 3_400.0;
+            self.load_level = (self.load_level + 0.35 * STEP / EXHAUST_TICK).min(1.0);
             self.chatter_played = false;
-        } else if self.higher_gear && self.high_revs && !self.chatter_played {
+            self.chatter &= !1;
+        } else if self.higher_gear && self.high_revs && self.load_level > 0.05 && !self.chatter_played
+        {
             self.chatter = (self.chatter & !1).wrapping_add(2) | 1;
             self.chatter_played = true;
+            self.load_level = 0.0;
             self.higher_gear = false;
             self.high_revs = false;
         }
-        flashes
+        flash
     }
 
     fn start_voice(&mut self, sample: usize) {
         self.sample = sample as u32;
         self.sequence = self.sequence.wrapping_add(1);
-        self.remaining = self.durations[sample];
+        self.remaining = self.tracks[sample].duration_s;
+        self.voice_elapsed_s = 0.0;
+        self.next_event = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_burst(len: usize, impulses: &[(f32, f32)], sample_rate: f32) -> Vec<f32> {
+        let mut out = vec![0.0_f32; len];
+        let mut rng = 0x1234_5678_u32;
+        for &(time_s, amp) in impulses {
+            let start = (time_s * sample_rate).round() as usize;
+            let decay_len = (0.018 * sample_rate) as usize;
+            for k in 0..decay_len {
+                let idx = start + k;
+                if idx >= len {
+                    break;
+                }
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let noise = (rng as i32 as f32 / i32::MAX as f32).clamp(-1.0, 1.0);
+                let t = k as f32 / sample_rate;
+                out[idx] += amp * noise * (-160.0 * t).exp();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn analyze_bank_detects_multi_pop_timecodes_and_normalizes_intensity() {
+        let sr = PLAYBACK_HZ;
+        let det1 = synthetic_burst(22_050, &[(0.10, 0.35), (0.35, 0.85), (0.65, 0.55)], sr);
+        let det2 = synthetic_burst(11_025, &[(0.20, 0.25)], sr);
+        let silent = vec![0.0_f32; 8_000];
+        let det4 = synthetic_burst(15_000, &[(0.05, 0.60), (0.40, 0.95)], sr);
+        let shift = synthetic_burst(1_200, &[(0.01, 0.80), (0.04, 0.40)], sr);
+
+        let tracks = analyze_bank([&det1, &det2, &silent, &det4, &shift], sr);
+        assert_eq!(tracks[0].events.len(), 3, "det1 events: {:?}", tracks[0].events);
+        assert_eq!(tracks[1].events.len(), 1, "det2 events: {:?}", tracks[1].events);
+        assert!(tracks[2].events.is_empty(), "silent track should have 0 events");
+        assert_eq!(tracks[3].events.len(), 2, "det4 events: {:?}", tracks[3].events);
+        assert_eq!(tracks[4].events.len(), 1, "shift_pop keeps single strongest peak");
+        assert!((tracks[4].events[0].intensity - 1.0).abs() < 1e-5);
+
+        // Verify attack timecodes are within ±12 ms of the injected impulses.
+        for (ev, &expected_s) in tracks[0].events.iter().zip(&[0.10_f32, 0.35, 0.65]) {
+            assert!(
+                (ev.time_s - expected_s).abs() < 0.012,
+                "expected {expected_s:.3}s, got {:.3}s",
+                ev.time_s
+            );
+        }
+        // Stronger impulse in det1 (0.85) must score higher than weaker (0.35).
+        assert!(tracks[0].events[1].intensity > tracks[0].events[0].intensity * 1.8);
+        // Bank-wide max is ~1.0 in det4 (0.95).
+        assert!(tracks[3].events[1].intensity > 0.95);
+        assert!(tracks[1].events[0].intensity < 0.40);
+    }
+
+    #[test]
+    fn flame_probability_increases_monotonically_with_intensity() {
+        let mut exhaust_low = Exhaust::from_tracks(std::array::from_fn(|_| DetonationTrack {
+            duration_s: 0.1,
+            events: vec![DetonationEvent {
+                time_s: 0.0,
+                intensity: 0.25,
+            }],
+        }));
+        let mut exhaust_high = Exhaust::from_tracks(std::array::from_fn(|_| DetonationTrack {
+            duration_s: 0.1,
+            events: vec![DetonationEvent {
+                time_s: 0.0,
+                intensity: 0.95,
+            }],
+        }));
+        let mut low_hits = 0usize;
+        let mut high_hits = 0usize;
+        for _ in 0..400 {
+            if exhaust_low.update_launch(true) > 0 {
+                low_hits += 1;
+            }
+            exhaust_low.update_launch(false);
+            if exhaust_high.update_launch(true) > 0 {
+                high_hits += 1;
+            }
+            exhaust_high.update_launch(false);
+        }
+        assert!(
+            high_hits > low_hits * 3,
+            "expected high intensity ({high_hits}) >> low intensity ({low_hits})"
+        );
+    }
+
+    #[test]
+    fn flame_intensity_correlates_with_sound_and_varies_stochastically() {
+        const N: usize = 600;
+        let sample_stats = |s: f32| {
+            let mut sum = 0.0_f32;
+            let mut min = f32::INFINITY;
+            let mut max = f32::NEG_INFINITY;
+            let mut flares = 0usize;
+            for _ in 0..N {
+                let v = sample_flame_intensity(s, false);
+                sum += v;
+                min = min.min(v);
+                max = max.max(v);
+                if v >= 0.82 {
+                    flares += 1;
+                }
+            }
+            (sum / N as f32, min, max, flares)
+        };
+        let (mean_low, _, _, low_flares) = sample_stats(0.25);
+        let (mean_mid, min_mid, max_mid, _) = sample_stats(0.60);
+        let (mean_high, _, _, high_flares) = sample_stats(0.95);
+        assert!(
+            mean_mid > mean_low + 0.12,
+            "expected mean_mid ({mean_mid:.3}) > mean_low ({mean_low:.3}) + 0.12"
+        );
+        assert!(
+            mean_high > mean_mid + 0.12,
+            "expected mean_high ({mean_high:.3}) > mean_mid ({mean_mid:.3}) + 0.12"
+        );
+        assert!(
+            max_mid - min_mid > 0.45,
+            "expected stochastic spread > 0.45 for mid intensity, got {min_mid:.3}..{max_mid:.3}"
+        );
+        assert_eq!(low_flares, 0, "quiet pops should never trigger rare powerful flares");
+        assert!(
+            (20..=160).contains(&high_flares),
+            "expected rare powerful flares at s=0.95 to be in 20..=160 out of {N}, got {high_flares}"
+        );
+    }
+
+    #[test]
+    fn repeats_detonations_on_overrun_and_clears_them_on_reset() {
+        let mut exhaust = Exhaust::new([0.25; 5]);
+        exhaust.gear = 3;
+        exhaust.step(7_000.0, 3, true, false, true);
+        assert_eq!(exhaust.audio_command() as u8, 0);
+        let _ = exhaust.step(7_000.0, 3, false, false, true);
+        assert_eq!(exhaust.audio_command() as u8, 255);
+        for _ in 0..120 {
+            let _ = exhaust.step(5_200.0, 3, false, false, true);
+        }
+        assert!(exhaust.sequence >= 3);
+        assert_eq!(exhaust.chatter & 1, 1);
+        exhaust.step(3_000.0, 3, false, false, true);
+        assert_eq!(exhaust.audio_command() as u8, 0);
+        exhaust.reset();
+        assert_eq!(exhaust.chatter & 1, 0);
+        assert_eq!(exhaust.audio_command() as u8, 0);
+        assert!(!exhaust.launch_active);
+    }
+
+    #[test]
+    fn muted_overrun_voice_never_triggers_flames() {
+        let mut exhaust = Exhaust::from_tracks(std::array::from_fn(|_| DetonationTrack {
+            duration_s: 0.25,
+            events: vec![DetonationEvent {
+                time_s: 0.05,
+                intensity: 1.0,
+            }],
+        }));
+        exhaust.gear = 3;
+        exhaust.overrun = true;
+        exhaust.quiet = true;
+        exhaust.timer = 1.0;
+        exhaust.sample = 0;
+        exhaust.remaining = 0.25;
+        exhaust.voice_elapsed_s = 0.0;
+        exhaust.next_event = 0;
+        let mut hits = 0usize;
+        for _ in 0..20 {
+            if exhaust.step(3_500.0, 3, false, false, true) > 0 {
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 0);
+    }
+
+    #[test]
+    fn upshift_plays_only_one_pop_through_the_ignition_cut() {
+        let mut exhaust = Exhaust::new([0.05; 5]);
+        exhaust.step(7_000.0, 1, true, false, true);
+        let _ = exhaust.step(7_000.0, 2, false, true, true);
+        assert_eq!(exhaust.sample, SHIFT_POP as u32);
+        assert_eq!(exhaust.gain, 255);
+        for _ in 0..14 {
+            assert_eq!(exhaust.step(6_500.0, 2, false, true, true), 0);
+        }
+        exhaust.step(6_500.0, 2, true, false, true);
+        assert_eq!(exhaust.sequence, 1);
+        assert_eq!(exhaust.chatter & 1, 0);
+        assert!(exhaust.chatter >= 2);
+        assert_eq!(exhaust.gain, 0);
+    }
+
+    #[test]
+    fn turbo_chatter_triggers_immediately_on_liftoff_and_cuts_on_throttle() {
+        let mut exhaust = Exhaust::new([0.25; 5]);
+        // Brief throttle in 2nd above 3400 RPM arms turbo dump valve.
+        for _ in 0..4 {
+            exhaust.step(5_500.0, 2, true, false, true);
+        }
+        assert_eq!(exhaust.chatter & 1, 0);
+        // Immediate lift-off triggers chatter on the very first physics step (0 ms lag).
+        exhaust.step(5_400.0, 2, false, false, true);
+        assert_eq!(exhaust.chatter & 1, 1);
+        let seq = exhaust.chatter >> 1;
+        // Reopening throttle clears bit 0 without losing the counter so audio fades out smoothly.
+        exhaust.step(5_200.0, 2, true, false, true);
+        assert_eq!(exhaust.chatter & 1, 0);
+        assert_eq!(exhaust.chatter >> 1, seq);
+        // Quick upshift under load fires the opening dump-valve bip during the cut.
+        for _ in 0..4 {
+            exhaust.step(6_500.0, 2, true, false, true);
+        }
+        exhaust.step(6_500.0, 3, false, true, true);
+        assert_eq!(exhaust.chatter & 1, 1);
+        assert_eq!(exhaust.sample, SHIFT_POP as u32);
+    }
+
+    #[test]
+    fn overrun_pops_cut_immediately_when_throttle_reopens() {
+        let mut exhaust = Exhaust::new([0.25; 5]);
+        exhaust.step(6_500.0, 3, true, false, true);
+        exhaust.step(6_500.0, 3, false, false, true);
+        assert!(exhaust.overrun);
+        assert!(exhaust.audio_command() as u8 > 0);
+        // Reapplying throttle cancels any ongoing overrun detonation immediately.
+        exhaust.step(6_400.0, 3, true, false, true);
+        assert!(!exhaust.overrun);
+        assert_eq!(exhaust.remaining, 0.0);
+        assert_eq!(exhaust.audio_command() as u8, 0);
+    }
+
+    #[test]
+    #[ignore = "requiert les données de l’installation PC"]
+    fn pc_206_backfire_tracks_detect_multi_pop_timecodes() -> crate::Result<()> {
+        let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
+        let data = crate::decode(&game.join("Sounds/Car/206.bfl"))?;
+        let entries = crate::archive(&data)?;
+        let load_pcm = |name: &str| -> crate::Result<Vec<f32>> {
+            let wav = entries.get(name).ok_or_else(|| format!("{name} absent"))?;
+            let data_pos = wav
+                .windows(4)
+                .position(|w| w == b"data")
+                .ok_or("bloc data WAV absent")?;
+            let size = u32::from_le_bytes(wav[data_pos + 4..data_pos + 8].try_into().unwrap()) as usize;
+            let bytes = &wav[data_pos + 8..data_pos + 8 + size];
+            Ok(bytes
+                .chunks_exact(2)
+                .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0)
+                .collect())
+        };
+        let det1 = load_pcm("det1.wav")?;
+        let det2 = load_pcm("det2.wav")?;
+        let det3 = load_pcm("det3.wav")?;
+        let det4 = load_pcm("det4.wav")?;
+        let mut shift = det2[309..1_500].to_vec();
+        let len = shift.len();
+        for (i, s) in shift.iter_mut().enumerate() {
+            let attack = (i as f32 / 66.0).min(1.0);
+            let release = ((len - 1 - i) as f32 / 264.0).min(1.0);
+            *s *= attack * release;
+        }
+        let tracks = analyze_bank([&det1, &det2, &det3, &det4, &shift], PLAYBACK_HZ);
+        let names = ["det1.wav", "det2.wav", "det3.wav", "det4.wav", "shift_pop"];
+        for (i, (name, track)) in names.iter().zip(&tracks).enumerate() {
+            println!(
+                "{name} ({:.1} ms): {} explosions",
+                track.duration_s * 1000.0,
+                track.events.len()
+            );
+            for ev in &track.events {
+                let p = flame_probability(ev.intensity, i == SHIFT_POP);
+                println!(
+                    "  t={:6.1} ms | intensite={:.2} | P(flamme)={:4.0}%",
+                    ev.time_s * 1000.0,
+                    ev.intensity,
+                    p * 100.0
+                );
+            }
+        }
+        for i in 0..SHIFT_POP {
+            assert!(
+                tracks[i].events.len() >= 3,
+                "{} : trop peu de detonations ({})",
+                names[i],
+                tracks[i].events.len()
+            );
+        }
+        assert_eq!(tracks[SHIFT_POP].events.len(), 1);
+        assert!(tracks[SHIFT_POP].events[0].time_s <= 0.020);
+        Ok(())
     }
 }

@@ -6,7 +6,7 @@ use wgpu::util::DeviceExt;
 use super::super::types::{RenderTarget, RenderTargetParams, Texture2D};
 use super::{
     AdaptMip, BLOOM_MIP_COUNT, BloomMip, BloomUniforms, DrawUniforms, GpuRenderTarget, GpuState,
-    GpuTexture, OffscreenTargets, PassUniforms, ShadowPassUniforms, UiUniforms,
+    GpuTexture, Offscreen3dTargets, OutputTarget, PassUniforms, ShadowPassUniforms, UiUniforms,
 };
 
 impl GpuState {
@@ -116,8 +116,58 @@ impl GpuState {
         )
     }
 
+    pub(super) fn create_output_target(
+        device: &wgpu::Device,
+        blit_layout: &wgpu::BindGroupLayout,
+        blit_sampler: &wgpu::Sampler,
+        width: u32,
+        height: u32,
+        output_format: wgpu::TextureFormat,
+    ) -> OutputTarget {
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let output_color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("output-color"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: output_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let output_color_view = output_color.create_view(&Default::default());
+        let output_blit_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("output-blit-bg"),
+            layout: blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&output_color_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(blit_sampler),
+                },
+            ],
+        });
+        OutputTarget {
+            width,
+            height,
+            output_color,
+            output_color_view,
+            output_blit_bg,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn create_offscreen_targets(
+    pub(super) fn create_3d_targets(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         depth_resolve_layout: &wgpu::BindGroupLayout,
@@ -128,18 +178,17 @@ impl GpuState {
         lens_flare_layout: &wgpu::BindGroupLayout,
         lens_uniform_buf: &wgpu::Buffer,
         lens_dirt_view: &wgpu::TextureView,
+        shadow_array_view: &wgpu::TextureView,
+        sampler_shadow: &wgpu::Sampler,
         scene_post_layout: &wgpu::BindGroupLayout,
         scene_post_uniform_buf: &wgpu::Buffer,
         tonemap_layout: &wgpu::BindGroupLayout,
         tonemap_uniform_buf: &wgpu::Buffer,
-        blit_layout: &wgpu::BindGroupLayout,
         linear_sampler: &wgpu::Sampler,
-        blit_sampler: &wgpu::Sampler,
         width: u32,
         height: u32,
         hdr_msaa_samples: u32,
-        output_format: wgpu::TextureFormat,
-    ) -> OffscreenTargets {
+    ) -> Offscreen3dTargets {
         let extent = wgpu::Extent3d {
             width,
             height,
@@ -385,6 +434,14 @@ impl GpuState {
                     binding: 5,
                     resource: lens_uniform_buf.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(shadow_array_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(sampler_shadow),
+                },
             ],
         });
 
@@ -617,37 +674,7 @@ impl GpuState {
             make_tonemap_bg(&post_hdr_view, &exp_view1, "post-tonemap-bg-1"),
         ];
 
-        let output_color = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("output-color"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: output_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let output_color_view = output_color.create_view(&Default::default());
-        let output_blit_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("output-blit-bg"),
-            layout: blit_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&output_color_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(blit_sampler),
-                },
-            ],
-        });
-        OffscreenTargets {
-            width,
-            height,
+        Offscreen3dTargets {
             msaa_hdr_view,
             resolved_hdr,
             resolved_hdr_view,
@@ -668,9 +695,6 @@ impl GpuState {
             scene_post_bg,
             hdr_tonemap_bgs,
             post_tonemap_bgs,
-            output_color,
-            output_color_view,
-            output_blit_bg,
         }
     }
 
@@ -685,29 +709,40 @@ impl GpuState {
         self.surface_config.width = width;
         self.surface_config.height = height;
         self.surface.configure(&self.device, &self.surface_config);
-        self.targets = Self::create_offscreen_targets(
+        self.output_target = Self::create_output_target(
             &self.device,
-            &self.queue,
-            &self.depth_resolve_layout,
-            &self.depth_resolve_uniform_buf,
-            &self.eye_adapt_layout,
-            &self.eye_adapt_uniform_buf,
-            &self.bloom_layout,
-            &self.lens_flare_layout,
-            &self.lens_uniform_buf,
-            &self.lens_dirt_view,
-            &self.scene_post_layout,
-            &self.scene_post_uniform_buf,
-            &self.tonemap_layout,
-            &self.tonemap_uniform_buf,
             &self.blit_layout,
-            &self.sampler_linear_clamp,
             &self.sampler_nearest_clamp,
             width,
             height,
-            self.hdr_msaa_samples,
             self.output_format,
         );
+        if self.targets_3d.is_some()
+            && let Some(gpu_3d) = &self.gpu_3d
+        {
+            self.targets_3d = Some(Self::create_3d_targets(
+                &self.device,
+                &self.queue,
+                &self.depth_resolve_layout,
+                &self.depth_resolve_uniform_buf,
+                &self.eye_adapt_layout,
+                &self.eye_adapt_uniform_buf,
+                &self.bloom_layout,
+                &self.lens_flare_layout,
+                &self.lens_uniform_buf,
+                &gpu_3d.lens_dirt_view,
+                &self.shadow_array_view,
+                &self.sampler_shadow,
+                &self.scene_post_layout,
+                &self.scene_post_uniform_buf,
+                &self.tonemap_layout,
+                &self.tonemap_uniform_buf,
+                &self.sampler_linear_clamp,
+                width,
+                height,
+                self.hdr_msaa_samples,
+            ));
+        }
         self.prev_camera_vp = None;
         self.exposure_needs_reset = true;
         self.main_color_initialized = false;

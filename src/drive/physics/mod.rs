@@ -183,6 +183,7 @@ pub(super) struct Car {
     pub scenery_hits: u8,
     pub scenery_blocked_pose: bool,
     pub surface: u16,
+    pub surface_wetness: f32,
     pub tire_contacts: [TireContact; 4],
     pub impacts: Impacts,
     pub damage: DamageEffects,
@@ -197,5 +198,6 @@ pub(super) struct Car {
     pub(super) last_aligning_moment: [f32; 4],
     pub(super) last_steering_road_torque: f32,
     pub(super) last_ground_normal: [Vec3; 4],
+    pub(super) last_tangential_q: [f32; 4],
     pub cockpit: CockpitInputs,
 }

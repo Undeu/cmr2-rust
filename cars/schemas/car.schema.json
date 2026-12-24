@@ -72,6 +72,12 @@
     },
     "engine": { "$ref": "#/$defs/engine" },
     "transmission": { "$ref": "#/$defs/transmission" },
+    "tarmac_transmission": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/tarmac_transmission" }
+      ]
+    },
     "tarmac_front_differential": {
       "oneOf": [
         { "type": "null" },
@@ -259,6 +265,10 @@
           ]
         },
         "aero_n_at_150_kmh": { "$ref": "#/$defs/vec2_nonneg" },
+        "drag_area_m2": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
         "steering_compliance_scale": {
           "type": ["number", "null"],
           "exclusiveMinimum": 0
@@ -368,6 +378,20 @@
         "throttle_gain": { "type": "number", "minimum": 0 },
         "brake_release": { "type": "number", "minimum": 0, "maximum": 1 },
         "handbrake_disconnect": { "type": "boolean" }
+      }
+    },
+    "tarmac_transmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gears": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "type": "number", "minimum": 0 }
+        },
+        "primary_ratio": { "type": "number", "exclusiveMinimum": 0 },
+        "final_drive": { "type": "number", "exclusiveMinimum": 0 }
       }
     },
     "transmission": {

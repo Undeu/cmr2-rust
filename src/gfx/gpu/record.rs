@@ -18,7 +18,7 @@ use super::{
 impl GpuState {
     fn target_dimensions(&self, target: TargetKind) -> (u32, u32) {
         match target {
-            TargetKind::Main => (self.targets.width, self.targets.height),
+            TargetKind::Main => (self.output_target.width, self.output_target.height),
             TargetKind::RenderTarget(id) => {
                 let rt = &self.render_targets[id];
                 (rt.color_tex.width, rt.color_tex.height)
@@ -85,10 +85,12 @@ impl GpuState {
                 viewport: vp,
                 scissor: sc,
                 camera_vp: self.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
+                camera_pos: self.active_camera_eye,
                 camera_fovy: self.active_camera_fovy,
                 camera_z_near: self.active_camera_z_near,
                 camera_z_far: self.active_camera_z_far,
                 lens_params: self.active_lens_params,
+                lighting: self.active_lighting.clone(),
                 draws: Vec::new(),
             });
         }
@@ -129,10 +131,12 @@ impl GpuState {
             viewport: vp,
             scissor: sc,
             camera_vp: self.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
+            camera_pos: self.active_camera_eye,
             camera_fovy: self.active_camera_fovy,
             camera_z_near: self.active_camera_z_near,
             camera_z_far: self.active_camera_z_far,
             lens_params: self.active_lens_params,
+            lighting: self.active_lighting.clone(),
             draws: Vec::new(),
         });
     }
@@ -176,10 +180,12 @@ impl GpuState {
                 last.viewport = self.active_viewport;
                 last.scissor = self.active_scissor;
                 last.camera_vp = mvp;
+                last.camera_pos = self.active_camera_eye;
                 last.camera_fovy = cam.fovy;
                 last.camera_z_near = self.active_camera_z_near;
                 last.camera_z_far = self.active_camera_z_far;
                 last.lens_params = self.active_lens_params;
+                last.lighting = self.active_lighting.clone();
             }
         } else {
             self.passes.push(RecordedPass {
@@ -190,10 +196,12 @@ impl GpuState {
                 viewport: self.active_viewport,
                 scissor: self.active_scissor,
                 camera_vp: mvp,
+                camera_pos: self.active_camera_eye,
                 camera_fovy: cam.fovy,
                 camera_z_near: self.active_camera_z_near,
                 camera_z_far: self.active_camera_z_far,
                 lens_params: self.active_lens_params,
+                lighting: self.active_lighting.clone(),
                 draws: Vec::new(),
             });
         }
@@ -208,7 +216,13 @@ impl GpuState {
     }
 
     pub fn set_lighting(&mut self, params: LightingParams) {
-        self.active_lighting = params;
+        self.active_lighting = params.clone();
+        if let Some(last) = self.passes.last_mut()
+            && last.target == self.active_target
+            && matches!(last.kind, PassKind::Scene3D { .. })
+        {
+            last.lighting = params;
+        }
     }
 
     pub fn upload_atmosphere_luts(&mut self, trans_rgba16f: &[u8], ms_rgba16f: &[u8]) {
@@ -302,10 +316,12 @@ impl GpuState {
             viewport: None,
             scissor: None,
             camera_vp: glam::Mat4::IDENTITY,
+            camera_pos: Vec3::ZERO,
             camera_fovy: 60.0_f32.to_radians(),
             camera_z_near: 0.1,
             camera_z_far: 1000.0,
             lens_params: LensFrameParams::default(),
+            lighting: self.active_lighting.clone(),
             draws: Vec::new(),
         });
     }
@@ -334,6 +350,7 @@ impl GpuState {
             alpha_mode,
             terrain_wetness,
             spec_strength,
+            emissive_boost,
             draw_flags,
             fog_range,
             bb_right,
@@ -346,6 +363,7 @@ impl GpuState {
                 s.alpha_mode,
                 s.terrain_wetness,
                 s.spec_strength,
+                s.emissive_boost,
                 s.draw_flags,
                 s.fog_range,
                 s.billboard_right,
@@ -358,6 +376,7 @@ impl GpuState {
                 0.0,
                 0.0,
                 0.0,
+                1.0,
                 0.0,
                 [0.0, 0.0],
                 Vec3::ZERO,
@@ -369,11 +388,11 @@ impl GpuState {
             (w as f32, h as f32)
         } else {
             match self.active_target {
-                TargetKind::Main => (self.targets.width as f32, self.targets.height as f32),
+                TargetKind::Main => (self.output_target.width as f32, self.output_target.height as f32),
                 TargetKind::RenderTarget(id) => self
                     .render_targets
                     .get(id)
-                    .map_or((self.targets.width as f32, self.targets.height as f32), |rt| {
+                    .map_or((self.output_target.width as f32, self.output_target.height as f32), |rt| {
                         (rt.color_tex.width as f32, rt.color_tex.height as f32)
                     }),
             }
@@ -394,7 +413,7 @@ impl GpuState {
                 l.sky_ambient.x,
                 l.sky_ambient.y,
                 l.sky_ambient.z,
-                if l.lighting_classic { 1.0 } else { 0.0 },
+                0.0,
             ],
             ground_ambient: [
                 l.ground_ambient.x,
@@ -448,23 +467,96 @@ impl GpuState {
                 pass_vp_w.max(1.0),
                 pass_vp_h.max(1.0),
             ],
-            car_headlight_pos: [
-                l.car_headlight_pos.x,
-                l.car_headlight_pos.y,
-                l.car_headlight_pos.z,
-                l.car_headlight_intensity,
+            car_headlight_l_pos: [
+                l.car_headlight_l_pos.x,
+                l.car_headlight_l_pos.y,
+                l.car_headlight_l_pos.z,
+                l.car_headlight_l_intensity,
             ],
-            car_headlight_dir: [
-                l.car_headlight_dir.x,
-                l.car_headlight_dir.y,
-                l.car_headlight_dir.z,
+            car_headlight_l_dir: [
+                l.car_headlight_l_dir.x,
+                l.car_headlight_l_dir.y,
+                l.car_headlight_l_dir.z,
                 l.car_headlight_range,
             ],
-            car_taillight_pos: [
-                l.car_taillight_pos.x,
-                l.car_taillight_pos.y,
-                l.car_taillight_pos.z,
-                l.car_taillight_intensity,
+            car_headlight_r_pos: [
+                l.car_headlight_r_pos.x,
+                l.car_headlight_r_pos.y,
+                l.car_headlight_r_pos.z,
+                l.car_headlight_r_intensity,
+            ],
+            car_headlight_r_dir: [
+                l.car_headlight_r_dir.x,
+                l.car_headlight_r_dir.y,
+                l.car_headlight_r_dir.z,
+                l.car_high_beam,
+            ],
+            car_light_right: [
+                l.car_light_right.x,
+                l.car_light_right.y,
+                l.car_light_right.z,
+                if l.headlight_shadow_active { 1.0 } else { 0.0 },
+            ],
+            car_light_up: [
+                l.car_light_up.x,
+                l.car_light_up.y,
+                l.car_light_up.z,
+                l.car_light_scatter,
+            ],
+            car_taillight_l_pos: [
+                l.car_taillight_l_pos.x,
+                l.car_taillight_l_pos.y,
+                l.car_taillight_l_pos.z,
+                l.car_taillight_l_intensity,
+            ],
+            car_taillight_r_pos: [
+                l.car_taillight_r_pos.x,
+                l.car_taillight_r_pos.y,
+                l.car_taillight_r_pos.z,
+                l.car_taillight_r_intensity,
+            ],
+            car_reverse_pos: [
+                l.car_reverse_pos.x,
+                l.car_reverse_pos.y,
+                l.car_reverse_pos.z,
+                l.car_reverse_intensity,
+            ],
+            headlight_shadow_vp: l.headlight_shadow_vp.to_cols_array_2d(),
+            car_bounce_pos: [
+                l.car_bounce_pos.x,
+                l.car_bounce_pos.y,
+                l.car_bounce_pos.z,
+                l.car_bounce_radius,
+            ],
+            car_bounce_color: [
+                l.car_bounce_color.x,
+                l.car_bounce_color.y,
+                l.car_bounce_color.z,
+                l.car_bounce_strength,
+            ],
+            car_flame_light_pos: [
+                l.car_flame_light_pos.x,
+                l.car_flame_light_pos.y,
+                l.car_flame_light_pos.z,
+                l.car_flame_light_radius,
+            ],
+            car_flame_light_color: [
+                l.car_flame_light_color.x,
+                l.car_flame_light_color.y,
+                l.car_flame_light_color.z,
+                l.car_flame_light_intensity,
+            ],
+            car_spark_light_pos: [
+                l.car_spark_light_pos.x,
+                l.car_spark_light_pos.y,
+                l.car_spark_light_pos.z,
+                l.car_spark_light_radius,
+            ],
+            car_spark_light_color: [
+                l.car_spark_light_color.x,
+                l.car_spark_light_color.y,
+                l.car_spark_light_color.z,
+                l.car_spark_light_intensity,
             ],
         };
         let nm = compute_normal_matrix(model);
@@ -473,7 +565,7 @@ impl GpuState {
             normal_mat_0: nm[0],
             normal_mat_1: nm[1],
             normal_mat_2: nm[2],
-            params: [0.0, terrain_wetness, spec_strength, draw_flags],
+            params: [emissive_boost, terrain_wetness, spec_strength, draw_flags],
             flags: [alpha_mode_to_flags(alpha_mode), 0, 0, 0],
         };
         (kind, pass_u, draw_u, mask)
@@ -532,9 +624,16 @@ impl GpuState {
             return;
         }
         let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model);
+        let tex = mesh
+            .texture
+            .as_ref()
+            .map(|t| t.inner.clone())
+            .unwrap_or_else(|| self.white_texture.clone());
+        let has_headlights =
+            self.active_lighting.car_headlight_l_intensity + self.active_lighting.car_headlight_r_intensity > 0.001;
         let use_rt = matches!(self.active_target, TargetKind::Main)
-            && !self.active_lighting.lighting_classic
-            && draw_u.params[2] >= 0.15
+            && draw_u.params[3] <= 0.5
+            && (draw_u.params[2] >= 0.15 || has_headlights)
             && matches!(
                 pipeline,
                 PipelineKind::SceneSolid
@@ -550,11 +649,6 @@ impl GpuState {
         self.cpu_indices
             .extend(indices.iter().map(|&i| base_vertex + u32::from(i)));
         let index_count = indices.len() as u32;
-        let tex = mesh
-            .texture
-            .as_ref()
-            .map(|t| t.inner.clone())
-            .unwrap_or_else(|| self.white_texture.clone());
         self.ensure_pass(true).draws.push(DrawCmd::Dynamic3D {
             pipeline,
             use_rt,
@@ -597,9 +691,11 @@ impl GpuState {
             return;
         }
         let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model);
+        let has_headlights =
+            self.active_lighting.car_headlight_l_intensity + self.active_lighting.car_headlight_r_intensity > 0.001;
         let use_rt = matches!(self.active_target, TargetKind::Main)
-            && !self.active_lighting.lighting_classic
-            && draw_u.params[2] >= 0.15
+            && draw_u.params[3] <= 0.5
+            && (draw_u.params[2] >= 0.15 || has_headlights)
             && matches!(
                 pipeline,
                 PipelineKind::SceneSolid
@@ -615,6 +711,26 @@ impl GpuState {
             draw_offset,
             mesh: mesh.inner.clone(),
             mask_tex,
+        });
+    }
+
+    pub fn draw_cloth_banner(&mut self, index_start: u32, index_count: u32, texture: &Texture2D) {
+        if index_count == 0 || self.cloth.is_none() {
+            return;
+        }
+        if self.active_shadow_pass.is_some() {
+            return;
+        }
+        let (pipeline, pass_u, draw_u, _mask_tex) = self.current_scene_uniforms(glam::Mat4::IDENTITY);
+        let pass_offset = self.push_pass_uniform(pass_u);
+        let draw_offset = self.push_draw_uniform(draw_u);
+        self.ensure_pass(true).draws.push(DrawCmd::Cloth3D {
+            pipeline,
+            pass_offset,
+            draw_offset,
+            tex: texture.inner.clone(),
+            first_index: index_start,
+            index_count,
         });
     }
 

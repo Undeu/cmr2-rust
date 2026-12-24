@@ -13,6 +13,8 @@ var t_sky_lut: texture_2d<f32>;
 @group(0) @binding(4)
 var s_sky_lut: sampler;
 
+// #include "common_vehicle_lights.wgsl"
+
 @group(1) @binding(0)
 var<uniform> u_draw: DrawUniforms;
 
@@ -37,6 +39,7 @@ struct VertexOut {
     @location(3) world_normal: vec3<f32>,
     @location(4) distance_to_camera: f32,
     @location(5) is_billboard: f32,
+    @location(6) retroreflectivity: f32,
 };
 
 fn srgb_to_linear_channel(c: f32) -> f32 {
@@ -242,6 +245,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.world_normal = normal_mat * in.normal;
     out.distance_to_camera = clip.w;
     out.is_billboard = select(0.0, 1.0, dot(in.aux.xyz, in.aux.xyz) > 1e-6);
+    out.retroreflectivity = in.aux.w;
     return out;
 }
 
@@ -264,14 +268,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         if (strength < 0.004) {
             discard;
         }
-        return vec4<f32>(texel.rgb * tint_lin, texel.a * in.tint.a);
+        let boost = select(1.0, u_draw.params.x, u_draw.params.x > 0.0);
+        return vec4<f32>(texel.rgb * tint_lin * boost, texel.a * in.tint.a);
     } else if ((alpha_flags & ALPHA_FLAG_CUTOUT) != 0u && texel.a < 0.5) {
         discard;
     } else if ((alpha_flags & ALPHA_FLAG_GLASS_BLEND) != 0u && texel.a * in.tint.a < 0.004) {
         discard;
     }
 
-    let albedo = texel.rgb * tint_lin * (1.0 - terrain_wetness * 0.38);
+    let is_glass = (alpha_flags & ALPHA_FLAG_GLASS_BLEND) != 0u;
+    var albedo = texel.rgb * tint_lin;
     var lit = albedo;
     var glass_fresnel = 0.0;
 
@@ -280,56 +286,107 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         if (in.is_billboard < 0.5 && !is_front) {
             N = -N;
         }
+        if (terrain_wetness > 0.001) {
+            albedo *= mix(1.0, 0.68, terrain_wetness);
+        }
         let L = u_pass.sun_dir.xyz;
         let ndotl = max(dot(N, L), 0.0);
 
-        if (u_pass.sky_ambient.w > 0.5) {
-            let intensity = 0.69 + 0.31 * ndotl;
-            lit = albedo * pow(intensity, 2.2);
-        } else {
-            var shadow = 1.0;
-            if (u_pass.sun_color.w > 0.001 && in.distance_to_camera < 185.0) {
-                let is_mirror = u_pass.camera_pos.w > 0.5;
-                let c0 = sample_cascade(
+        var shadow = 1.0;
+        if (u_pass.sun_color.w > 0.001 && in.distance_to_camera < 185.0) {
+            let is_mirror = u_pass.camera_pos.w > 0.5;
+            let c0 = sample_cascade(
+                in.world_pos,
+                N,
+                ndotl,
+                u_pass.light_vp_0,
+                u_pass.fog_params.z,
+                0,
+                is_mirror,
+                in.clip_position.xy,
+            );
+            if (c0.y >= 0.999) {
+                shadow = c0.x;
+            } else {
+                let c1 = sample_cascade(
                     in.world_pos,
                     N,
                     ndotl,
-                    u_pass.light_vp_0,
-                    u_pass.fog_params.z,
-                    0,
+                    u_pass.light_vp_1,
+                    u_pass.fog_params.w,
+                    1,
                     is_mirror,
                     in.clip_position.xy,
                 );
-                if (c0.y >= 0.999) {
-                    shadow = c0.x;
-                } else {
-                    let c1 = sample_cascade(
-                        in.world_pos,
-                        N,
-                        ndotl,
-                        u_pass.light_vp_1,
-                        u_pass.fog_params.w,
-                        1,
-                        is_mirror,
-                        in.clip_position.xy,
-                    );
-                    let s1 = mix(1.0, c1.x, c1.y);
-                    shadow = mix(s1, c0.x, c0.y);
-                }
-                shadow = mix(1.0, shadow, u_pass.sun_color.w);
+                let s1 = mix(1.0, c1.x, c1.y);
+                shadow = mix(s1, c0.x, c0.y);
             }
-            let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
-            lit = albedo * (ambient + u_pass.sun_color.rgb * (u_pass.sun_dir.w * ndotl * shadow));
-            if (spec_strength > 0.001) {
-                let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
-                let H = normalize(L + V);
-                let ndoth = max(dot(N, H), 0.0);
-                let shininess = select(48.0, 96.0, spec_strength > 0.4);
-                let spec = pow(ndoth, shininess) * spec_strength * shadow * u_pass.sun_dir.w * smoothstep(0.0, 0.15, ndotl);
-                let fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0) * (spec_strength * 0.22);
-                lit += u_pass.sun_color.rgb * spec + u_pass.sky_ambient.rgb * fresnel;
-                glass_fresnel = fresnel * 0.5;
+            shadow = mix(1.0, shadow, u_pass.sun_color.w);
+        }
+        let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
+        let sun_rad = u_pass.sun_color.rgb * (u_pass.sun_dir.w * shadow);
+        lit = albedo * (ambient + sun_rad * ndotl);
+
+        let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
+        let eff_spec = max(spec_strength, terrain_wetness * 0.45);
+        if (eff_spec > 0.001 && ndotl > 0.0) {
+            let H = normalize(L + V);
+            let shininess = select(48.0, 96.0, eff_spec > 0.35 || terrain_wetness > 0.35);
+            lit += sun_rad * (pow(max(dot(N, H), 0.0), shininess) * eff_spec * 0.65);
+        }
+
+        if (u_draw.params.w <= 0.5) {
+            lit += eval_vehicle_lights(
+                in.world_pos,
+                N,
+                V,
+                albedo,
+                terrain_wetness,
+                spec_strength,
+                in.is_billboard,
+                in.retroreflectivity,
+                is_front,
+                in.clip_position.xy,
+            );
+        }
+        if (in.retroreflectivity > 0.001 && in.is_billboard < 0.5 && is_front && u_draw.params.w <= 0.5) {
+            let sheet_mask = retro_sheeting_mask(albedo);
+            let sheet_pat = eval_retro_sheeting_pattern(
+                in.world_pos,
+                N,
+                V,
+                L,
+                in.retroreflectivity,
+                in.distance_to_camera,
+            );
+            lit *= mix(1.0, sheet_pat.y, sheet_mask);
+            if (u_pass.sun_dir.w > 0.001 && ndotl > 0.02) {
+                let sun_retro_raw = eval_retroreflector_brdf(
+                    in.world_pos,
+                    N,
+                    V,
+                    L,
+                    albedo,
+                    in.retroreflectivity,
+                    in.distance_to_camera,
+                    is_front,
+                ) * u_pass.sun_color.rgb * (u_pass.sun_dir.w * shadow * 0.35);
+                lit += sun_retro_raw / (vec3<f32>(1.0) + sun_retro_raw * 0.08);
             }
+        }
+        if (is_glass) {
+            let R = reflect(-V, N);
+            let sky_sample_dir = normalize(vec3<f32>(R.x, max(R.y, 0.015), R.z));
+            let sky_up = select(
+                u_pass.sky_ambient.rgb,
+                sample_sky_lut(sky_sample_dir),
+                u_pass.fog_color.w > 0.5,
+            );
+            let sky_refl = mix(u_pass.ground_ambient.rgb, sky_up, smoothstep(-0.18, 0.16, R.y));
+            let ndotv = clamp(dot(N, V), 0.0, 1.0);
+            let refl_weight = clamp(0.05 + 0.85 * pow(1.0 - ndotv, 5.0), 0.05, 0.88);
+            lit = mix(lit, sky_refl, refl_weight * 0.78);
+            glass_fresnel = refl_weight * 0.60;
         }
     }
 
@@ -374,7 +431,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         in.clip_position.xy,
     );
     var out_alpha = 1.0;
-    if ((alpha_flags & ALPHA_FLAG_GLASS_BLEND) != 0u) {
+    if (is_glass) {
         out_alpha = clamp(texel.a * in.tint.a + glass_fresnel, 0.0, 1.0);
     }
     return vec4<f32>(color, out_alpha);

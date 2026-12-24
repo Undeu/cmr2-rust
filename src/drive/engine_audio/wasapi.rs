@@ -280,7 +280,7 @@ fn run(
     let devices: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     let mut dev = open_default_device(&devices, event.0)?;
-    let mut renderer = Renderer::new(mixer, &dev.speakers, exhaust_pan, dev.rate as f32, target);
+    let mut renderer = Renderer::new(mixer, &dev.speakers, exhaust_pan, dev.rate as f32, target)?;
     write_frames(&dev.render, &mut renderer, target, dev.capacity, dev.encoding)?;
     unsafe { dev.client.Start()? };
     eprintln!(

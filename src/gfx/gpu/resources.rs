@@ -12,7 +12,14 @@ impl GpuState {
         if !self.rt_supported {
             return None;
         }
-        let rt_layout = self.rt_layout.as_ref()?;
+        self.ensure_3d_ready();
+        let rt_layout = self
+            .gpu_3d
+            .as_ref()
+            .expect("3D GPU ready")
+            .pipelines
+            .rt_layout
+            .as_ref()?;
         let id = self.next_rt_scene_id;
         self.next_rt_scene_id = self.next_rt_scene_id.wrapping_add(1).max(1);
         let scene = GpuRtScene::build(
@@ -122,7 +129,6 @@ impl GpuState {
             bind_group: Mutex::new(bind_group),
         })
     }
-
 
     pub fn create_texture_rgba8(
         &self,

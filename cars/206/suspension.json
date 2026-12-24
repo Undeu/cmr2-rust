@@ -4,11 +4,11 @@
   "damper": {
     "bump_rubber_n_per_mm2": 3,
     "bump_rubber_window_mm": 25,
-    "compression_knee_mps": 0.48,
+    "compression_knee_mps": 0.95,
     "hydraulic_knee_mps": 3.6,
     "hydraulic_n_s_per_m": 33000,
     "hydraulic_window_mm": 84,
-    "rebound_knee_mps": 3.0,
+    "rebound_knee_mps": 1.8,
     "top_out_n_per_mm2": 4,
     "top_out_window_mm": 20
   },
@@ -58,7 +58,7 @@
     ],
     "bump_mm": 145,
     "camber_deg": -1.65,
-    "compression_n_s_per_m": 3420.5263671875,
+    "compression_n_s_per_m": 4150.0,
     "droop_mm": 125,
     "link_inboard_mm": [
       -455.0,
@@ -71,7 +71,7 @@
       -142.6
     ],
     "rack_half_stroke_mm": 75.6,
-    "rebound_n_s_per_m": 4594.9072265625,
+    "rebound_n_s_per_m": 5500.0,
     "spring_n_per_mm": 37.69999694824219,
     "toe_in_deg": 0,
     "top_mount_mm": [
@@ -126,7 +126,7 @@
     ],
     "bump_mm": 150,
     "camber_deg": -1.2,
-    "compression_n_s_per_m": 1921.1956787109375,
+    "compression_n_s_per_m": 3350.0,
     "droop_mm": 120,
     "link_inboard_mm": [
       -459,
@@ -139,7 +139,7 @@
       -138
     ],
     "rack_half_stroke_mm": 0,
-    "rebound_n_s_per_m": 3591.552734375,
+    "rebound_n_s_per_m": 4650.0,
     "spring_n_per_mm": 32.5,
     "toe_in_deg": 0,
     "top_mount_mm": [

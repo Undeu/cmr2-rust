@@ -9,6 +9,26 @@ struct LensUniforms {
     params1: vec4<f32>,
     // x = depth_w, y = depth_h, z = time_sec, w = god_rays_strength
     params2: vec4<f32>,
+    inv_vp: mat4x4<f32>,
+    headlight_shadow_vp: mat4x4<f32>,
+    // xyz = camera world pos, w = volumetric scatter density
+    cam_pos_scatter: vec4<f32>,
+    // xyz = left headlight world pos, w = intensity
+    head_l_pos: vec4<f32>,
+    // xyz = left headlight unit dir, w = range (m)
+    head_l_dir: vec4<f32>,
+    // xyz = right headlight world pos, w = intensity
+    head_r_pos: vec4<f32>,
+    // xyz = right headlight unit dir, w = high beam factor (0..1)
+    head_r_dir: vec4<f32>,
+    // xyz = unit car right vector, w = headlight shadow map active (layer 2)
+    light_right: vec4<f32>,
+    // xyz = unit car up vector, w = volumetric strength (0..1)
+    light_up: vec4<f32>,
+    // x,y = left headlight screen UV, z = facing*atten*intensity, w = projected ndc_z
+    head_l_screen: vec4<f32>,
+    // x,y = right headlight screen UV, z = facing*atten*intensity, w = projected ndc_z
+    head_r_screen: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -23,6 +43,10 @@ var t_dirt: texture_2d<f32>;
 var s_lin: sampler;
 @group(0) @binding(5)
 var<uniform> u: LensUniforms;
+@group(0) @binding(6)
+var t_shadow: texture_depth_2d_array;
+@group(0) @binding(7)
+var s_shadow: sampler_comparison;
 
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -228,6 +252,128 @@ fn ghost_ring(
     return vec3<f32>(vr, vg, vb) * tint * intensity;
 }
 
+fn hg_phase(cos_theta: f32, g: f32) -> f32 {
+    let ct = clamp(cos_theta, -1.0, 1.0);
+    let g2 = g * g;
+    let d = max(1.0 + g2 - 2.0 * g * ct, 1e-3);
+    return (1.0 - g2) / (12.5663706 * d * sqrt(d));
+}
+
+fn eval_volumetric_ies(tx: f32, ty: f32, high_beam: f32) -> f32 {
+    let ty_cut = -0.02 + 0.12 * clamp(tx, 0.0, 0.55) + high_beam * 0.24;
+    let cutoff = smoothstep(ty_cut + 0.14, ty_cut - 0.06, ty);
+    let below_mask = smoothstep(-0.92, -0.45, ty);
+    let wide_mask = smoothstep(1.25, 0.45, abs(tx));
+    let dx_low = tx * 1.65;
+    let dy_low = (ty + 0.14) * 2.55;
+    let low_lobe = exp(-(dx_low * dx_low + dy_low * dy_low)) * 0.85;
+    let dx_hi = tx * 3.0;
+    let dy_hi = (ty - 0.01) * 4.4;
+    let hi_lobe = exp(-(dx_hi * dx_hi + dy_hi * dy_hi)) * 1.35 * high_beam;
+    return (low_lobe + hi_lobe) * cutoff * below_mask * wide_mask;
+}
+
+fn eval_volumetric_lamp(
+    p: vec3<f32>,
+    rd: vec3<f32>,
+    lamp_pos: vec3<f32>,
+    lamp_dir: vec3<f32>,
+    intensity: f32,
+    range: f32,
+    high_beam: f32,
+) -> f32 {
+    if (intensity <= 0.01) {
+        return 0.0;
+    }
+    let to_p = p - lamp_pos;
+    let dist_sq = dot(to_p, to_p);
+    let max_r = max(range * 0.65, 1.0);
+    if (dist_sq <= 0.04 || dist_sq >= max_r * max_r) {
+        return 0.0;
+    }
+    let local_z = dot(to_p, lamp_dir);
+    if (local_z <= 0.22) {
+        return 0.0;
+    }
+    let inv_z = 1.0 / local_z;
+    let tx = dot(to_p, u.light_right.xyz) * inv_z;
+    let ty = dot(to_p, u.light_up.xyz) * inv_z;
+    if (abs(tx) > 1.25 || ty > 0.55 || ty < -0.92) {
+        return 0.0;
+    }
+    let ies = eval_volumetric_ies(tx, ty, high_beam);
+    if (ies <= 0.001) {
+        return 0.0;
+    }
+    let atten = 1.0 / (1.0 + 0.045 * dist_sq);
+    let near_fade = smoothstep(0.22, 1.35, local_z);
+    let cos_s = dot(lamp_dir, -rd);
+    let phase = mix(hg_phase(cos_s, 0.68), hg_phase(cos_s, -0.22), 0.30);
+    return intensity * ies * atten * near_fade * phase;
+}
+
+fn eval_headlight_flare(
+    uv: vec2<f32>,
+    head_screen: vec4<f32>,
+    aspect: f32,
+    veiling_strength: f32,
+    starburst_strength: f32,
+    high_beam: f32,
+    depth_dims: vec2<i32>,
+) -> vec3<f32> {
+    let strength = head_screen.z;
+    if (strength <= 0.005) {
+        return vec3<f32>(0.0);
+    }
+    let h_uv = head_screen.xy;
+    let off_edge = max(max(-h_uv.x, h_uv.x - 1.0), max(-h_uv.y, h_uv.y - 1.0));
+    if (off_edge >= 0.25) {
+        return vec3<f32>(0.0);
+    }
+    let h_z = head_screen.w;
+    if (h_z <= 0.0 || h_z >= 1.0) {
+        return vec3<f32>(0.0);
+    }
+    // 5-tap depth occlusion test around projected lamp origin
+    var vis = 0.0;
+    let offs = array<vec2<f32>, 5>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(0.004, 0.0),
+        vec2<f32>(-0.004, 0.0),
+        vec2<f32>(0.0, 0.006),
+        vec2<f32>(0.0, -0.006),
+    );
+    for (var i = 0; i < 5; i = i + 1) {
+        let suv = clamp(h_uv + offs[i], vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
+        let px = clamp(vec2<i32>(suv * vec2<f32>(depth_dims)), vec2<i32>(0, 0), depth_dims - vec2<i32>(1, 1));
+        let d_scene = textureLoad(t_depth, px, 0).r;
+        vis += select(0.0, 1.0, d_scene + 0.004 >= h_z);
+    }
+    vis *= 0.2;
+    if (vis <= 0.01) {
+        return vec3<f32>(0.0);
+    }
+    let edge_fade = 1.0 - smoothstep(0.0, 0.25, off_edge);
+    let power = strength * vis * edge_fade;
+    let delta = (uv - h_uv) * vec2<f32>(aspect, 1.0);
+    let dist = length(delta);
+    let tint = mix(vec3<f32>(1.0, 0.88, 0.66), vec3<f32>(1.0, 0.95, 0.86), high_beam * 0.6);
+
+    var acc = 0.0;
+    if (veiling_strength > 0.001) {
+        let wide = exp(-dist * 4.5) * 0.16;
+        let tight = exp(-dist * 24.0) * 0.42;
+        acc += (wide + tight) * max(veiling_strength, 0.35);
+    }
+    if (starburst_strength > 0.001) {
+        let theta = atan2(delta.y, delta.x);
+        let blades6 = pow(abs(cos(theta * 3.0 + 0.18)), 22.0);
+        let radial = exp(-dist * 8.5) / (1.0 + dist * 20.0);
+        acc += blades6 * radial * max(starburst_strength, 0.35) * 1.45;
+    }
+    return tint * (acc * power);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let uv = in.uv;
@@ -350,6 +496,129 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             glare_energy += shafts * 0.6;
         }
     }
+
+    // 3c. Volumetric Headlight Beams (half-res raymarch with layer-2 shadow map occlusion)
+    let head_sum = u.head_l_pos.w + u.head_r_pos.w;
+    let scatter_d = u.cam_pos_scatter.w;
+    let vol_strength = u.light_up.w;
+    if (head_sum > 0.01 && scatter_d > 0.003 && vol_strength > 0.01) {
+        let ro = u.cam_pos_scatter.xyz;
+        let ndc_xy = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let far_h = u.inv_vp * vec4<f32>(ndc_xy, 1.0, 1.0);
+        let world_far = far_h.xyz / max(far_h.w, 1e-4);
+        let rd = normalize(world_far - ro);
+
+        let depth_px = clamp(
+            vec2<i32>(uv * vec2<f32>(depth_dims)),
+            vec2<i32>(0, 0),
+            depth_dims - vec2<i32>(1, 1),
+        );
+        let scene_depth = textureLoad(t_depth, depth_px, 0).r;
+        var t_scene = 45.0;
+        if (scene_depth < 0.9999) {
+            let p_h = u.inv_vp * vec4<f32>(ndc_xy, scene_depth, 1.0);
+            let world_p = p_h.xyz / max(p_h.w, 1e-4);
+            t_scene = length(world_p - ro);
+        }
+        // In cockpit view, Alpha::Glass windshield writes depth < 1.0 (~0.8m away).
+        if (is_cockpit >= 0.5 && t_scene < 2.2) {
+            t_scene = 38.0;
+        }
+
+        let mid_pos = (u.head_l_pos.xyz + u.head_r_pos.xyz) * 0.5;
+        let mid_dir = normalize(u.head_l_dir.xyz + u.head_r_dir.xyz);
+        let beam_range = max(u.head_l_dir.w, 20.0);
+        let high_beam = u.head_r_dir.w;
+        let sphere_c = mid_pos + mid_dir * (beam_range * 0.42);
+        let sphere_r = beam_range * 0.52;
+        let oc = ro - sphere_c;
+        let b_half = dot(oc, rd);
+        let c_term = dot(oc, oc) - sphere_r * sphere_r;
+        let disc = b_half * b_half - c_term;
+        if (disc > 0.0) {
+            let sd = sqrt(disc);
+            let t_min_s = -b_half - sd;
+            let t_max_s = -b_half + sd;
+            let t_start = max(t_min_s, select(0.55, 1.60, is_cockpit >= 0.5));
+            let t_end = min(t_max_s, min(t_scene, 38.0));
+            if (t_end > t_start + 0.05) {
+                let jitter = ign(in.clip_position.xy);
+                let has_shadow = u.light_right.w > 0.5;
+                let vol_tint = mix(vec3<f32>(1.0, 0.89, 0.70), vec3<f32>(1.0, 0.95, 0.86), high_beam * 0.55);
+                var prev_t = t_start;
+                var accum = 0.0;
+                for (var i = 0; i < 20; i = i + 1) {
+                    let s = (f32(i) + jitter) * (1.0 / 20.0);
+                    let t = mix(t_start, t_end, s * s);
+                    let dt_seg = max(t - prev_t, 0.0);
+                    prev_t = t;
+                    let p = ro + rd * t;
+                    var sample_e = eval_volumetric_lamp(
+                        p,
+                        rd,
+                        u.head_l_pos.xyz,
+                        u.head_l_dir.xyz,
+                        u.head_l_pos.w,
+                        beam_range,
+                        high_beam,
+                    );
+                    sample_e += eval_volumetric_lamp(
+                        p,
+                        rd,
+                        u.head_r_pos.xyz,
+                        u.head_r_dir.xyz,
+                        u.head_r_pos.w,
+                        beam_range,
+                        high_beam,
+                    );
+                    if (sample_e > 0.0005 && has_shadow) {
+                        let sh_clip = u.headlight_shadow_vp * vec4<f32>(p, 1.0);
+                        if (sh_clip.w > 0.1) {
+                            let sh_ndc = sh_clip.xyz / sh_clip.w;
+                            let sh_uv = vec2<f32>(sh_ndc.x * 0.5 + 0.5, 0.5 - sh_ndc.y * 0.5);
+                            if (sh_uv.x > 0.004 && sh_uv.x < 0.996 && sh_uv.y > 0.004 && sh_uv.y < 0.996 && sh_ndc.z > 0.0 && sh_ndc.z < 1.0) {
+                                let sh_vis = textureSampleCompareLevel(
+                                    t_shadow,
+                                    s_shadow,
+                                    sh_uv,
+                                    2,
+                                    clamp(sh_ndc.z - 0.0005, 0.0, 1.0),
+                                );
+                                sample_e *= sh_vis;
+                            }
+                        }
+                    }
+                    accum += sample_e * dt_seg;
+                }
+                let vol_scale = select(0.095, 0.042, is_cockpit >= 0.5);
+                let vol_rad = min(accum * scatter_d * vol_strength * vol_scale, 1.6);
+                flare += vol_tint * vol_rad;
+            }
+        }
+    }
+
+    // 3d. Night headlight starburst, veiling glare & lens dirt illumination
+    let hl_flare_l = eval_headlight_flare(
+        uv,
+        u.head_l_screen,
+        aspect,
+        veiling_strength,
+        starburst_strength,
+        u.head_r_dir.w,
+        depth_dims,
+    );
+    let hl_flare_r = eval_headlight_flare(
+        uv,
+        u.head_r_screen,
+        aspect,
+        veiling_strength,
+        starburst_strength,
+        u.head_r_dir.w,
+        depth_dims,
+    );
+    let hl_flare = hl_flare_l + hl_flare_r;
+    flare += hl_flare;
+    glare_energy += hl_flare * 1.15;
 
     // 4. Lens / Windshield Dirt illuminated EXCLUSIVELY by bloom + sun veiling glare
     if (dirt_strength > 0.001) {
