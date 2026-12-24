@@ -11,3 +11,16 @@ __pycache__/
 *.bak
 .DS_Store
 Thumbs.db
+
+# Assets audio et images locaux (jamais publies sur GitHub)
+cars/*/sound/
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.tga
+*.dds
