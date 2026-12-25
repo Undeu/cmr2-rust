@@ -717,9 +717,8 @@ impl EngineMixer {
         if overdrive > 0.0 && self.load > 0.40 {
             let blend = ((self.load - 0.40) / 0.60).clamp(0.0, 1.0);
             let drive = 1.0 + overdrive * (0.35 + 0.65 * rpm_norm) * blend;
-            let norm = drive.tanh().max(1e-5);
-            let front_sat = (front * drive).tanh() / norm;
-            let rear_sat = (rear * drive).tanh() / norm;
+            let front_sat = (front * drive).tanh() / drive;
+            let rear_sat = (rear * drive).tanh() / drive;
             front += (front_sat - front) * blend;
             rear += (rear_sat - rear) * blend;
         }
@@ -824,8 +823,8 @@ impl EngineMixer {
         let rpm_norm = ((self.rpm - self.engine_idle_rpm)
             / (self.engine_redline_rpm - self.engine_idle_rpm).max(1.0))
         .clamp(0.0, 1.0);
-        let front_load = 0.44 + 0.72 * self.load;
-        let rear_load = 0.54 + 0.64 * self.load;
+        let front_load = 0.38 + 0.62 * self.load;
+        let rear_load = 0.46 + 0.54 * self.load;
         let mut front =
             (slow_front * slow_gain + mid_front * mid_gain + top_front * top_gain) * front_load;
         let mut rear =
@@ -838,13 +837,12 @@ impl EngineMixer {
         self.rear_lp += (rear - self.rear_lp) * alpha;
         front = self.front_lp;
         rear = self.rear_lp;
-        // Load + RPM dependent rally exhaust/intake overdrive.
+        // Load + RPM dependent rally exhaust/intake overdrive (unity small-signal gain).
         if self.load > 0.15 {
             let drive = 1.0 + 1.45 * self.load * (0.35 + 0.65 * rpm_norm);
-            let norm = drive.tanh().max(1e-5);
             let blend = ((self.load - 0.15) / 0.85).clamp(0.0, 1.0);
-            let front_sat = (front * drive).tanh() / norm;
-            let rear_sat = (rear * drive).tanh() / norm;
+            let front_sat = (front * drive).tanh() / drive;
+            let rear_sat = (rear * drive).tanh() / drive;
             front += (front_sat - front) * blend;
             rear += (rear_sat - rear) * blend;
         }
