@@ -349,7 +349,8 @@ fn ai_stage_factor(stage: crate::drive::Stage, driver_idx: usize, difficulty: us
         1 => 1.02, // Intermediate
         _ => 0.97, // Expert: AI faster
     };
-    let mut hash = (stage as u32).wrapping_mul(2_654_435_761)
+    let stage_key = stage.rally.index() as u32 * 32 + stage.number as u32;
+    let mut hash = stage_key.wrapping_mul(2_654_435_761)
         ^ ((driver_idx as u32 + 1).wrapping_mul(224_682_251));
     hash ^= hash >> 13;
     hash = hash.wrapping_mul(326_648_991);
