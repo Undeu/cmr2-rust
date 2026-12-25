@@ -406,7 +406,14 @@ fn adjust(value: usize, direction: i32, count: usize) -> usize {
     (value as i32 + direction).rem_euclid(count as i32) as usize
 }
 
-fn change(config: &mut Settings, menu: &mut Menu, setting: Setting, count: usize, direction: i32) {
+fn change(
+    config: &mut Settings,
+    menu: &mut Menu,
+    text: &Strings,
+    setting: Setting,
+    count: usize,
+    direction: i32,
+) {
     let step = |value| adjust(value, direction, count);
     match setting {
         Setting::Fullscreen => {
@@ -588,6 +595,7 @@ fn handle_name_input(menu: &mut Menu) {
 fn handle_navigation(
     menu: &mut Menu,
     config: &mut Settings,
+    text: &Strings,
     pad: &PadInput,
     media: &Media,
     effects: &[Vec<u8>; 4],
@@ -632,7 +640,7 @@ fn handle_navigation(
             )
             && let Some(Action::Change(setting, steps)) = action
         {
-            change(config, menu, setting, steps, direction);
+            change(config, menu, text, setting, steps, direction);
         } else if menu.page == Page::Weather && menu.rally.is_multi_stage() {
             let pair_start = (menu.rally.stage / 2) * 2;
             let pair_len = menu
@@ -1256,7 +1264,7 @@ async fn frontend(
                         menu.service_zoom = !menu.service_zoom;
                     }
                     Some(Action::Change(setting, steps)) => {
-                        change(&mut config, &mut menu, setting, steps, 1)
+                        change(&mut config, &mut menu, &text, setting, steps, 1)
                     }
                     Some(Action::ChangeSetup(_)) => {
                         let current = active_setup();
@@ -1565,6 +1573,7 @@ async fn frontend(
                 handle_navigation(
                     &mut menu,
                     &mut config,
+                    &text,
                     &pad,
                     &media,
                     &effects,
