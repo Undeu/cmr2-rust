@@ -472,7 +472,7 @@ pub(crate) struct GpuState {
 
     output_target: OutputTarget,
     targets_3d: Option<Offscreen3dTargets>,
-    render_targets: Vec<GpuRenderTarget>,
+    render_targets: Vec<Option<GpuRenderTarget>>,
 
     // Dynamic per-frame arenas (auto-grow as needed)
     dyn_vertex_buf: wgpu::Buffer,

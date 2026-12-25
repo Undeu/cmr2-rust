@@ -19,10 +19,13 @@ impl GpuState {
     fn target_dimensions(&self, target: TargetKind) -> (u32, u32) {
         match target {
             TargetKind::Main => (self.output_target.width, self.output_target.height),
-            TargetKind::RenderTarget(id) => {
-                let rt = &self.render_targets[id];
-                (rt.color_tex.width, rt.color_tex.height)
-            }
+            TargetKind::RenderTarget(id) => self
+                .render_targets
+                .get(id)
+                .and_then(Option::as_ref)
+                .map_or((self.output_target.width, self.output_target.height), |rt| {
+                    (rt.color_tex.width, rt.color_tex.height)
+                }),
         }
     }
 
@@ -392,6 +395,7 @@ impl GpuState {
                 TargetKind::RenderTarget(id) => self
                     .render_targets
                     .get(id)
+                    .and_then(Option::as_ref)
                     .map_or((self.output_target.width as f32, self.output_target.height as f32), |rt| {
                         (rt.color_tex.width as f32, rt.color_tex.height as f32)
                     }),

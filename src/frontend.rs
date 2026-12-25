@@ -132,15 +132,30 @@ fn run_window(game: &Path, skip_intro: bool, launch: Launch) -> Result<()> {
         sample_count: 4,
         hdr,
     };
+    let exit_error = std::rc::Rc::new(std::cell::RefCell::new(None));
     crate::gfx::run_window(
         conf,
-        window_task(game, settings, skip_intro, first_launch, launch),
+        window_task(
+            game,
+            settings,
+            skip_intro,
+            first_launch,
+            launch,
+            exit_error.clone(),
+        ),
     );
+    if let Some(error) = exit_error.borrow_mut().take() {
+        #[cfg(feature = "demo")]
+        crate::demo::report_error(&error);
+        #[cfg(not(feature = "demo"))]
+        eprintln!("Interface Colin McRae Rally 2.0 : {error}");
+        return Err(error.into());
+    }
     Ok(())
 }
 
 // Keep the frontend's suspended race state out of the native window loop's
-// stack frame. Construct it before entering Miniquad's synchronous loop.
+// stack frame. Construct it before entering the synchronous event loop.
 #[inline(never)]
 fn window_task(
     game: PathBuf,
@@ -148,15 +163,12 @@ fn window_task(
     skip_intro: bool,
     first_launch: bool,
     launch: Launch,
+    exit_error: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
     Box::pin(async move {
         prevent_quit();
         if let Err(error) = frontend(&game, settings, skip_intro, first_launch, launch).await {
-            #[cfg(feature = "demo")]
-            crate::demo::report_error(&error.to_string());
-            #[cfg(not(feature = "demo"))]
-            eprintln!("Interface Colin McRae Rally 2.0 : {error}");
-            std::process::exit(1);
+            *exit_error.borrow_mut() = Some(error.to_string());
         }
     })
 }

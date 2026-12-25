@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use wgpu::util::DeviceExt;
 
-use super::super::types::{RenderTarget, RenderTargetParams, Texture2D};
+use super::super::types::{RenderTarget, RenderTargetGuard, RenderTargetParams, Texture2D};
 use super::{
     AdaptMip, BLOOM_MIP_COUNT, BloomMip, BloomUniforms, DrawUniforms, GpuRenderTarget, GpuState,
     GpuTexture, Offscreen3dTargets, OutputTarget, PassUniforms, ShadowPassUniforms, UiUniforms,
@@ -804,15 +804,66 @@ impl GpuState {
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&Default::default());
-        let id = self.render_targets.len();
-        self.render_targets.push(GpuRenderTarget {
-            color_tex: color_tex.clone(),
-            depth_view,
-        });
+        let id = alloc_render_target_slot(
+            &mut self.render_targets,
+            GpuRenderTarget {
+                color_tex: color_tex.clone(),
+                depth_view,
+            },
+        );
         RenderTarget {
             texture: Texture2D { inner: color_tex },
             id,
+            _guard: Arc::new(RenderTargetGuard::new(id)),
         }
     }
 
+    pub fn destroy_render_target(&mut self, id: usize) {
+        free_render_target_slot(&mut self.render_targets, id);
+    }
+
+}
+
+pub(super) fn alloc_render_target_slot<T>(slots: &mut Vec<Option<T>>, value: T) -> usize {
+    if let Some(idx) = slots.iter().position(Option::is_none) {
+        slots[idx] = Some(value);
+        idx
+    } else {
+        let idx = slots.len();
+        slots.push(Some(value));
+        idx
+    }
+}
+
+pub(super) fn free_render_target_slot<T>(slots: &mut [Option<T>], id: usize) -> bool {
+    if let Some(slot) = slots.get_mut(id) {
+        slot.take().is_some()
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_target_slots_free_and_reuse() {
+        let mut slots: Vec<Option<&'static str>> = Vec::new();
+        let id0 = alloc_render_target_slot(&mut slots, "rt0");
+        let id1 = alloc_render_target_slot(&mut slots, "rt1");
+        assert_eq!((id0, id1), (0, 1));
+        assert_eq!(slots.len(), 2);
+
+        assert!(free_render_target_slot(&mut slots, id0));
+        assert!(!free_render_target_slot(&mut slots, id0));
+        assert!(!free_render_target_slot(&mut slots, 99));
+        assert!(slots[id0].is_none());
+        assert_eq!(slots[id1], Some("rt1"));
+
+        let id_reused = alloc_render_target_slot(&mut slots, "rt2");
+        assert_eq!(id_reused, id0);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[id0], Some("rt2"));
+    }
 }

@@ -105,7 +105,15 @@ impl GpuState {
                     true
                 }
             });
-            if let Some(idx) = rt_hw {
+            let hdr_hw = if any_hdr_active && !force_backend {
+                probes
+                    .iter()
+                    .position(|p| p.hdr_supported && p.display_hdr_enabled)
+                    .or_else(|| probes.iter().position(|p| p.hdr_supported))
+            } else {
+                None
+            };
+            if let Some(idx) = rt_hw.or(hdr_hw) {
                 let probe = probes[idx];
                 let chosen = hw_adapters
                     .into_iter()

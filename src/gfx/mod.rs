@@ -42,7 +42,6 @@ pub(crate) struct GfxState {
     pub frame_time: f32,
     pub prevent_quit: bool,
     pub quit_requested: bool,
-    pub frame_yielded: bool,
 }
 
 impl GfxState {
@@ -64,7 +63,6 @@ impl GfxState {
             frame_time: 1.0 / 60.0,
             prevent_quit: false,
             quit_requested: false,
-            frame_yielded: false,
         }
     }
 
@@ -133,7 +131,6 @@ impl Future for NextFrameFuture {
             Poll::Ready(())
         } else {
             self.yielded = true;
-            with_state_mut(|s| s.frame_yielded = true);
             Poll::Pending
         }
     }
@@ -271,6 +268,16 @@ pub(crate) fn create_static_mesh(
 
 pub fn render_target_ex(width: u32, height: u32, params: RenderTargetParams) -> RenderTarget {
     with_state_mut(|s| s.gpu.create_render_target(width, height, params))
+}
+
+pub(crate) fn destroy_render_target(id: usize) {
+    GFX.with(|cell| {
+        if let Ok(mut borrow) = cell.try_borrow_mut()
+            && let Some(s) = borrow.as_mut()
+        {
+            s.gpu.destroy_render_target(id);
+        }
+    });
 }
 
 pub fn clear_background(color: Color) {

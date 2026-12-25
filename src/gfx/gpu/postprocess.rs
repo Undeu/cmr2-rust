@@ -545,10 +545,13 @@ impl GpuState {
                 sun_visibility: lp.sun_visibility,
                 post_process_ms: self.last_lens_telemetry.post_process_ms,
             };
-        } else if is_fullscreen_scene {
-            // Full-screen scene with lens effects disabled: pure baseline tonemap
+        } else if !overlay {
+            // Non-post-processed scene pass (lens effects disabled or reduced viewport):
+            // reset tonemap post_params so previous fullscreen settings cannot leak.
             self.upload_tonemap_uniforms([0.0; 4], [0.0; 4]);
-            self.prev_camera_vp = None;
+            if is_fullscreen_scene {
+                self.prev_camera_vp = None;
+            }
         }
 
         let out_load = if overlay || pass.viewport.is_some() {

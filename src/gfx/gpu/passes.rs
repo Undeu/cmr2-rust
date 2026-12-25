@@ -383,7 +383,10 @@ impl GpuState {
                                 }
                             }
                             TargetKind::RenderTarget(id) => {
-                                let rt = &self.render_targets[id];
+                                let Some(rt) = self.render_targets.get(id).and_then(Option::as_ref)
+                                else {
+                                    continue;
+                                };
                                 (
                                     &rt.color_tex.view,
                                     None,

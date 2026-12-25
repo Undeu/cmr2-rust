@@ -427,10 +427,27 @@ impl Texture2D {
     }
 }
 
+pub(crate) struct RenderTargetGuard {
+    id: usize,
+}
+
+impl RenderTargetGuard {
+    pub(crate) fn new(id: usize) -> Self {
+        Self { id }
+    }
+}
+
+impl Drop for RenderTargetGuard {
+    fn drop(&mut self) {
+        super::destroy_render_target(self.id);
+    }
+}
+
 #[derive(Clone)]
 pub struct RenderTarget {
     pub texture: Texture2D,
     pub(crate) id: usize,
+    pub(crate) _guard: Arc<RenderTargetGuard>,
 }
 
 #[derive(Clone, Copy, Debug)]

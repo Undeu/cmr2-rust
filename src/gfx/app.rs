@@ -80,7 +80,6 @@ impl App {
         with_state_mut(|s| {
             s.time = elapsed;
             s.frame_time = dt;
-            s.frame_yielded = false;
         });
 
         // Poll the coroutine WITHOUT holding any RefCell borrow on GfxState.
@@ -156,11 +155,13 @@ impl ApplicationHandler for App {
                 with_state_mut(|s| {
                     s.on_resized(size.width, size.height);
                 });
-                if let Some(w) = &self.window
-                    && size.width > 0
-                    && size.height > 0
-                {
-                    w.request_redraw();
+                if size.width == 0 || size.height == 0 {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                } else {
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
