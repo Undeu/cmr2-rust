@@ -17,6 +17,7 @@ use crate::gfx::{
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use super::assets::draw_sprite;
+use super::copilot_dsp::CopilotHeadsetSource;
 use crate::{Result, u32_at};
 
 pub struct Media {
@@ -98,6 +99,35 @@ impl Media {
         for bytes in samples {
             if let Ok(sample) = Decoder::new(io::Cursor::new(bytes)) {
                 sink.append(sample);
+            }
+        }
+    }
+
+    pub fn play_copilot(&self, bytes: Vec<u8>, volume: f32) -> Option<Sink> {
+        let (_, output) = self.output.as_ref()?;
+        let sink = Sink::try_new(output).ok()?;
+        let source = Decoder::new(io::Cursor::new(bytes)).ok()?;
+        sink.set_volume(volume);
+        sink.append(CopilotHeadsetSource::new(source.convert_samples::<f32>()));
+        Some(sink)
+    }
+
+    pub fn sequence_copilot(
+        &self,
+        samples: impl IntoIterator<Item = Vec<u8>>,
+        volume: f32,
+    ) -> Option<Sink> {
+        let (_, output) = self.output.as_ref()?;
+        let sink = Sink::try_new(output).ok()?;
+        sink.set_volume(volume);
+        self.append_copilot(&sink, samples);
+        Some(sink)
+    }
+
+    pub fn append_copilot(&self, sink: &Sink, samples: impl IntoIterator<Item = Vec<u8>>) {
+        for bytes in samples {
+            if let Ok(sample) = Decoder::new(io::Cursor::new(bytes)) {
+                sink.append(CopilotHeadsetSource::new(sample.convert_samples::<f32>()));
             }
         }
     }

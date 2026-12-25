@@ -1,5 +1,6 @@
 mod assets;
 mod codriver;
+mod copilot_dsp;
 mod flags;
 mod media;
 mod menu;

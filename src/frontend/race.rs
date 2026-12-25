@@ -1492,9 +1492,9 @@ impl<'a> RaceOverlay<'a> {
                 .iter()
                 .filter_map(|name| self.speech.get(*name).cloned());
             if let Some(sink) = self.call_sink.as_ref().filter(|sink| !sink.empty()) {
-                self.media.append(sink, samples);
+                self.media.append_copilot(sink, samples);
             } else {
-                self.call_sink = self.media.sequence(samples, volume);
+                self.call_sink = self.media.sequence_copilot(samples, volume);
             }
         }
         if call.sprite.is_some() {
@@ -1504,7 +1504,7 @@ impl<'a> RaceOverlay<'a> {
 
     pub fn stage_start(&mut self, holding_launch_rpm: bool, step: f32) {
         if self.clock_state.stage(holding_launch_rpm, step) {
-            self.voice_sink = self.media.play(self.voice[0].clone(), self.copilot, false);
+            self.voice_sink = self.media.play_copilot(self.voice[0].clone(), self.copilot);
         }
     }
 
@@ -1524,7 +1524,7 @@ impl<'a> RaceOverlay<'a> {
         if let Some(cue) = self.clock_state.tick(delta) {
             self.voice_sink = self
                 .media
-                .play(self.voice[cue].clone(), self.copilot, false);
+                .play_copilot(self.voice[cue].clone(), self.copilot);
         }
     }
 
