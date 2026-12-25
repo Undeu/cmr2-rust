@@ -74,6 +74,64 @@ impl Pcm {
         let next = self.samples.get(index + 1).copied().unwrap_or(0.0);
         first + (next - first) * frac
     }
+
+    /// Niveau RMS global (à appeler uniquement au chargement, hors thread audio).
+    #[allow(dead_code)]
+    pub(super) fn rms(&self) -> f32 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let mut sum_sq = 0.0_f64;
+        for &sample in self.samples.iter() {
+            let s = f64::from(sample);
+            sum_sq += s * s;
+        }
+        (sum_sq / self.samples.len() as f64).sqrt() as f32
+    }
+
+    /// Niveau RMS calculé uniquement sur les échantillons actifs (`|s| > 0.005`),
+    /// utile pour les one-shots comportant un silence en queue.
+    #[allow(dead_code)]
+    pub(super) fn active_rms(&self) -> f32 {
+        let mut sum_sq = 0.0_f64;
+        let mut count = 0_usize;
+        for &sample in self.samples.iter() {
+            if sample.abs() > 0.005 {
+                let s = f64::from(sample);
+                sum_sq += s * s;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return 0.0;
+        }
+        (sum_sq / count as f64).sqrt() as f32
+    }
+
+    /// Crête absolue du signal PCM (à appeler uniquement au chargement).
+    #[allow(dead_code)]
+    pub(super) fn peak(&self) -> f32 {
+        let mut max_abs = 0.0_f32;
+        for &sample in self.samples.iter() {
+            let abs = sample.abs();
+            if abs.is_finite() && abs > max_abs {
+                max_abs = abs;
+            }
+        }
+        max_abs
+    }
+
+    /// Gain linéaire pour atteindre `target_rms`, borné par `max_boost_db`.
+    /// Renvoie `1.0` si le signal est quasi silencieux (`rms < 1e-4`).
+    #[allow(dead_code)]
+    pub(super) fn normalization_gain(&self, target_rms: f32, max_boost_db: f32) -> f32 {
+        let rms = self.rms();
+        if !rms.is_finite() || rms < 1e-4 || !target_rms.is_finite() || target_rms <= 0.0 {
+            return 1.0;
+        }
+        let max_gain = super::calibration::db_to_linear(max_boost_db.max(0.0));
+        (target_rms / rms).clamp(0.0, max_gain)
+    }
 }
 
 #[derive(Clone)]
@@ -223,5 +281,44 @@ mod tests {
             assert!(s.is_finite());
             assert!(second.position >= second.restart && second.position < second.end);
         }
+    }
+
+    #[test]
+    fn pcm_rms_peak_and_normalization_on_sine_silence_and_impulse() {
+        let amplitude = 0.5_f32;
+        let samples: Vec<f32> = (0..4096)
+            .map(|i| amplitude * (2.0 * std::f32::consts::PI * i as f32 / 64.0).sin())
+            .collect();
+        let sine = Pcm {
+            samples: Arc::from(samples),
+            rate: 48_000.0,
+        };
+        let expected_rms = amplitude / std::f32::consts::SQRT_2;
+        assert!((sine.rms() - expected_rms).abs() < 1e-3);
+        assert!((sine.active_rms() - expected_rms).abs() < 2e-3);
+        assert!((sine.peak() - amplitude).abs() < 1e-4);
+        let gain = sine.normalization_gain(0.20, 12.0);
+        assert!((gain * sine.rms() - 0.20).abs() < 1e-3);
+
+        let silence = Pcm {
+            samples: Arc::from(vec![0.0_f32; 512]),
+            rate: 48_000.0,
+        };
+        assert_eq!(silence.rms(), 0.0);
+        assert_eq!(silence.active_rms(), 0.0);
+        assert_eq!(silence.peak(), 0.0);
+        assert_eq!(silence.normalization_gain(0.20, 12.0), 1.0);
+
+        let mut impulse_samples = vec![0.0_f32; 1000];
+        impulse_samples[0] = 0.8;
+        let impulse = Pcm {
+            samples: Arc::from(impulse_samples),
+            rate: 48_000.0,
+        };
+        assert!((impulse.peak() - 0.8).abs() < 1e-6);
+        assert!(impulse.active_rms() > impulse.rms());
+        let max_boost_db = 6.0;
+        let expected_cap = super::super::calibration::db_to_linear(max_boost_db);
+        assert!((impulse.normalization_gain(1.0, max_boost_db) - expected_cap).abs() < 1e-4);
     }
 }

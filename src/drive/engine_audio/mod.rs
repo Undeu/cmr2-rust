@@ -1,5 +1,6 @@
 pub(super) mod acoustics;
 mod bank;
+mod calibration;
 mod impact;
 mod spatial;
 mod tires;
@@ -36,6 +37,7 @@ const BASE_FREQUENCY: f32 = 22_050.0;
 const THREE_DB_GAIN: f32 = 1.412_537_6;
 const OVERRUN_GAIN: f32 = 2.0 * THREE_DB_GAIN;
 const LAUNCH_POP_GAIN: f32 = OVERRUN_GAIN * THREE_DB_GAIN;
+const VOLUME_SMOOTHING_TC_S: f32 = 0.012;
 
 struct AudioTarget {
     volume: AtomicU32,
@@ -321,6 +323,8 @@ struct Renderer {
     sample_rate: f32,
     engine_smoothing: f32,
     tire_smoothing: f32,
+    volume_smoothing: f32,
+    smoothed_volume: f32,
     geometry: acoustics::Geometry,
     binaural: bool,
     acoustics: Option<acoustics::Renderer>,
@@ -328,6 +332,10 @@ struct Renderer {
 }
 
 impl Renderer {
+    fn volume_smoothing_coeff(sample_rate: f32) -> f32 {
+        1.0 - (-1.0 / (VOLUME_SMOOTHING_TC_S * sample_rate.max(1.0))).exp()
+    }
+
     fn new(
         mixer: DriveMixer,
         speakers: &[u32],
@@ -344,6 +352,8 @@ impl Renderer {
             acoustics::binaural_enabled(binaural),
         )
         .map_err(|error| format!("Steam Audio indisponible : {error}"))?;
+        let initial_volume =
+            finite_or(f32::from_bits(target.volume.load(Relaxed)), 0.0).clamp(0.0, 1.0);
         Ok(Self {
             engine: mixer.engine,
             tires: mixer.tires,
@@ -352,6 +362,8 @@ impl Renderer {
             sample_rate,
             engine_smoothing: 1.0 - (-65.0 / sample_rate).exp(),
             tire_smoothing: 1.0 - (-35.0 / sample_rate).exp(),
+            volume_smoothing: Self::volume_smoothing_coeff(sample_rate),
+            smoothed_volume: initial_volume,
             geometry,
             binaural,
             acoustics: Some(acoustics),
@@ -365,6 +377,7 @@ impl Renderer {
         self.sample_rate = sample_rate;
         self.engine_smoothing = 1.0 - (-65.0 / sample_rate).exp();
         self.tire_smoothing = 1.0 - (-35.0 / sample_rate).exp();
+        self.volume_smoothing = Self::volume_smoothing_coeff(sample_rate);
         target.acoustics.clear_cached_outputs();
         self.acoustics = None;
         self.acoustics = acoustics::Renderer::new(
@@ -378,9 +391,22 @@ impl Renderer {
         .ok();
     }
 
+    fn write_output_frame(&mut self, frame: &[f32; 8], target_volume: f32, write: &mut impl FnMut(f32)) {
+        self.smoothed_volume += (target_volume - self.smoothed_volume) * self.volume_smoothing;
+        if !self.smoothed_volume.is_finite() || (self.smoothed_volume < 1e-6 && target_volume == 0.0)
+        {
+            self.smoothed_volume = 0.0;
+        }
+        let out_volume = self.smoothed_volume;
+        for channel in 0..self.channels {
+            let sample = limit_peak(frame.get(channel).copied().unwrap_or_default()) * out_volume;
+            write(if sample.is_finite() { sample } else { 0.0 });
+        }
+    }
+
     fn render(&mut self, frames: usize, target: &AudioTarget, mut write: impl FnMut(f32)) {
         let rate = self.sample_rate;
-        let volume = finite_or(f32::from_bits(target.volume.load(Relaxed)), 0.0);
+        let volume = finite_or(f32::from_bits(target.volume.load(Relaxed)), 0.0).clamp(0.0, 1.0);
         let rpm = finite_or(f32::from_bits(target.rpm.load(Relaxed)), IDLE_RPM);
         let boost = finite_or(f32::from_bits(target.boost.load(Relaxed)), 0.0);
         let speed = finite_or(f32::from_bits(target.speed.load(Relaxed)), 0.0);
@@ -491,12 +517,13 @@ impl Renderer {
                     reflections,
                     &mut frame,
                 );
-                for channel in 0..self.channels {
-                    write(limit_peak(
-                        frame.get(channel).copied().unwrap_or_default() * volume,
-                    ));
-                }
+                self.write_output_frame(&frame, volume, &mut write);
                 continue;
+            }
+            self.smoothed_volume += (volume - self.smoothed_volume) * self.volume_smoothing;
+            if !self.smoothed_volume.is_finite() || (self.smoothed_volume < 1e-6 && volume == 0.0)
+            {
+                self.smoothed_volume = 0.0;
             }
             for _ in 0..self.channels {
                 write(0.0);
@@ -597,6 +624,8 @@ mod tests {
             sample_rate: 48_000.0,
             engine_smoothing: 1.0 - (-65.0 / 48_000.0_f32).exp(),
             tire_smoothing: 1.0 - (-35.0 / 48_000.0_f32).exp(),
+            volume_smoothing: Renderer::volume_smoothing_coeff(48_000.0),
+            smoothed_volume: 1.0,
             geometry: acoustics::Geometry::new(
                 &crate::drive::Terrain::from_geometry(Vec::new(), std::iter::empty()),
                 &crate::drive::Obstacles::default(),
@@ -615,5 +644,72 @@ mod tests {
         assert!(out.iter().all(|s| s.is_finite()));
         assert!(target.pending_bank.lock().unwrap().is_none());
         assert!(target.retired_bank.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn volume_is_purely_linear_after_limit_peak() {
+        let make_renderer = |initial_vol: f32| Renderer {
+            engine: None,
+            tires: None,
+            impacts: None,
+            channels: 2,
+            sample_rate: 48_000.0,
+            engine_smoothing: 1.0 - (-65.0 / 48_000.0_f32).exp(),
+            tire_smoothing: 1.0 - (-35.0 / 48_000.0_f32).exp(),
+            volume_smoothing: Renderer::volume_smoothing_coeff(48_000.0),
+            smoothed_volume: initial_vol,
+            geometry: acoustics::Geometry::new(
+                &crate::drive::Terrain::from_geometry(Vec::new(), std::iter::empty()),
+                &crate::drive::Obstacles::default(),
+            ),
+            binaural: false,
+            acoustics: None,
+            acoustic_pose: None,
+        };
+        let mut high = make_renderer(1.0);
+        let mut low = make_renderer(0.1);
+
+        // Stabilize volume smoothing (already initialized, run warm-up frames as well).
+        let warmup = [0.0_f32; 8];
+        let mut sink = |_s: f32| {};
+        for _ in 0..4096 {
+            high.write_output_frame(&warmup, 1.0, &mut sink);
+            low.write_output_frame(&warmup, 0.1, &mut sink);
+        }
+
+        let mut out_high = Vec::with_capacity(512);
+        let mut out_low = Vec::with_capacity(512);
+        for i in 0..256 {
+            // Signal deliberately exceeds limit_peak knee (0.85) to guarantee saturation.
+            let phase = i as f32 * 0.17;
+            let frame = [
+                3.5 * phase.sin(),
+                -4.2 * (phase * 1.3).cos(),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ];
+            let mut push_high = |s: f32| out_high.push(s);
+            let mut push_low = |s: f32| out_low.push(s);
+            high.write_output_frame(&frame, 1.0, &mut push_high);
+            low.write_output_frame(&frame, 0.1, &mut push_low);
+        }
+
+        assert_eq!(out_high.len(), out_low.len());
+        let max_err = out_low
+            .iter()
+            .zip(&out_high)
+            .map(|(l, h)| (l - 0.1 * h).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_err < 1e-4,
+            "volume invariance violated: max_err={max_err}"
+        );
+        // Confirm the signal actually saturated limit_peak (> 0.85 at volume 1.0).
+        let max_high = out_high.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(max_high > 0.85, "test signal did not hit limit_peak: {max_high}");
     }
 }
