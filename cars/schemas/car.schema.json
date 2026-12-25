@@ -113,11 +113,19 @@
       "type": ["string", "null"],
       "minLength": 1
     },
+    "cockpit_stem": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
     "cockpit_filter": {
       "oneOf": [
         { "type": "null" },
         { "$ref": "#/$defs/cockpit_filter" }
       ]
+    },
+    "steering_wheel_max_deg": {
+      "type": ["number", "null"],
+      "exclusiveMinimum": 0
     },
     "center_mirror_offset_m": {
       "oneOf": [

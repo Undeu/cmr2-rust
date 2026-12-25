@@ -58,32 +58,38 @@ impl PanelId {
         self as usize
     }
 
+    pub fn from_206_model_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "carrosserie_09" => Some(Self::Hood),
+            "carrosserie_10" => Some(Self::RearBumper),
+            "carrosserie_11" => Some(Self::Tailgate),
+            "carrosserie_12" => Some(Self::RearWing),
+            _ => None,
+        }
+    }
+
     pub fn from_model_name(name: &str) -> Option<Self> {
         let lower = name.to_ascii_lowercase();
         let n = lower.as_str();
-        if n == "carrosserie_09"
-            || n.starts_with("capot")
+        if n.starts_with("capot")
             || n.starts_with("hood")
             || n.starts_with("bonnet")
         {
             Some(Self::Hood)
-        } else if n == "carrosserie_11"
-            || n.starts_with("hayon")
+        } else if n.starts_with("hayon")
             || n.starts_with("tailgate")
             || n.starts_with("trunk")
             || n.starts_with("boot")
             || n.starts_with("hatch")
         {
             Some(Self::Tailgate)
-        } else if n == "carrosserie_12"
-            || n.starts_with("aileron")
+        } else if n.starts_with("aileron")
             || n.starts_with("rear_wing")
             || (n.starts_with("wing") && !n.starts_with("wing_mirror"))
             || n.starts_with("spoiler")
         {
             Some(Self::RearWing)
-        } else if n == "carrosserie_10"
-            || n.starts_with("pare_chocs_ar")
+        } else if n.starts_with("pare_chocs_ar")
             || n.starts_with("rear_bumper")
             || n.starts_with("bumper_rear")
             || n.starts_with("bumper_r")
@@ -634,17 +640,30 @@ impl PanelSystem {
             return;
         }
 
+        let aabb_dist = |pid: PanelId| -> Option<f32> {
+            let slot = &self.slots[pid.index()];
+            if !slot.geom.present {
+                return None;
+            }
+            let clamped = local_point.clamp(slot.geom.min, slot.geom.max);
+            Some(local_point.distance(clamped))
+        };
+
         // 2. WRC Rear Wing (independent left & right mounts -> progressive half-broken state!)
         {
             let pid = PanelId::RearWing;
             let slot = &self.slots[pid.index()];
-            if slot.geom.present && slot.status != PanelStatus::Detached && local_point.z < -0.95 && e > 22_000.0 {
+            if slot.geom.present
+                && slot.status != PanelStatus::Detached
+                && aabb_dist(pid).is_some_and(|d| d <= 0.65)
+                && e > 22_000.0
+            {
                 self.damage_dual_mount(pid, local_point, e, 22_000.0, 160_000.0, car_pose, car_velocity);
             }
         }
 
         // 3. Front & Rear Bumpers (independent left & right mounts)
-        if local_point.z > 1.15 && e > 32_000.0 {
+        if aabb_dist(PanelId::FrontBumper).is_some_and(|d| d <= 0.65) && e > 32_000.0 {
             self.damage_dual_mount(
                 PanelId::FrontBumper,
                 local_point,
@@ -655,7 +674,7 @@ impl PanelSystem {
                 car_velocity,
             );
         }
-        if local_point.z < -1.15 && e > 32_000.0 {
+        if aabb_dist(PanelId::RearBumper).is_some_and(|d| d <= 0.65) && e > 32_000.0 {
             self.damage_dual_mount(
                 PanelId::RearBumper,
                 local_point,
@@ -685,20 +704,20 @@ impl PanelSystem {
         }
 
         // 5. Hood (unlatches on moderate front hit, tears off on severe crash)
-        if local_point.z > 0.70 && e > 26_000.0 {
+        if aabb_dist(PanelId::Hood).is_some_and(|d| d <= 0.60) && e > 26_000.0 {
             self.damage_opening(PanelId::Hood, e, 26_000.0, 160_000.0, car_pose, car_velocity);
         }
 
         // 6. Tailgate (unlatches on moderate rear hit, tears off on severe crash)
-        if local_point.z < -1.05 && e > 30_000.0 {
+        if aabb_dist(PanelId::Tailgate).is_some_and(|d| d <= 0.60) && e > 30_000.0 {
             self.damage_opening(PanelId::Tailgate, e, 30_000.0, 175_000.0, car_pose, car_velocity);
         }
 
         // 7. Doors (unlatch on side impact, tear off on heavy side crash)
-        if local_point.x > 0.45 && (-0.85..0.85).contains(&local_point.z) && e > 26_000.0 {
+        if aabb_dist(PanelId::DoorL).is_some_and(|d| d <= 0.48) && e > 26_000.0 {
             self.damage_opening(PanelId::DoorL, e, 26_000.0, 165_000.0, car_pose, car_velocity);
         }
-        if local_point.x < -0.45 && (-0.85..0.85).contains(&local_point.z) && e > 26_000.0 {
+        if aabb_dist(PanelId::DoorR).is_some_and(|d| d <= 0.48) && e > 26_000.0 {
             self.damage_opening(PanelId::DoorR, e, 26_000.0, 165_000.0, car_pose, car_velocity);
         }
     }

@@ -205,7 +205,11 @@ pub(super) struct Vehicle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_exhaust: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cockpit_stem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cockpit_filter: Option<CockpitFilterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering_wheel_max_deg: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center_mirror_offset_m: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,7 +254,7 @@ fn extract_c3d_textures(
     Ok(textures)
 }
 
-fn directory(game: &Path, id: &str) -> Result<PathBuf> {
+pub(super) fn directory(game: &Path, id: &str) -> Result<PathBuf> {
     if !identifier(id) {
         return Err("Identifiant de voiture invalide (a-z, 0-9, tiret, soulignement)".into());
     }
@@ -358,7 +362,9 @@ pub(super) fn export_206_profile(folder: &Path) -> Result<()> {
         underbody_points_z_m: Some(UNDERBODY_POINTS_206),
         exhaust_m: None,
         installed_exhaust: Some("206".to_owned()),
+        cockpit_stem: None,
         cockpit_filter: Some(CockpitFilterSpec::default_for_stem("206a5")),
+        steering_wheel_max_deg: None,
         center_mirror_offset_m: None,
         tire_footprint: None,
         damage: None,
@@ -576,6 +582,9 @@ impl Vehicle {
     }
 
     pub fn cockpit_stem(&self) -> Option<String> {
+        if let Some(stem) = &self.cockpit_stem {
+            return Some(stem.clone());
+        }
         let stem = match &self.model {
             Model::Installed { stem, .. } => Some(stem.as_str()),
             Model::Obj => self
@@ -583,7 +592,14 @@ impl Vehicle {
                 .as_ref()
                 .map(|variants| variants.texture_stem.as_str()),
         }?;
-        stem.strip_suffix("a1").map(|prefix| format!("{prefix}a5"))
+        if stem.len() >= 3 {
+            let suffix = &stem[stem.len() - 2..];
+            let bytes = suffix.as_bytes();
+            if bytes[0].is_ascii_alphabetic() && bytes[1].is_ascii_digit() {
+                return Some(format!("{}a5", &stem[..stem.len() - 2]));
+            }
+        }
+        None
     }
 
     pub fn body_visual_y_offset(&self) -> f32 {

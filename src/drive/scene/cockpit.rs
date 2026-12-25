@@ -21,6 +21,7 @@ pub(super) fn load_installed_cockpit(
     stem: &str,
     body_y_offset: f32,
     filter_override: Option<&crate::drive::vehicle::CockpitFilterSpec>,
+    steering_wheel_max_deg: Option<f32>,
 ) -> Result<Option<CockpitScene>> {
     let filter = filter_override
         .cloned()
@@ -312,12 +313,15 @@ pub(super) fn load_installed_cockpit(
 
     let eye_y = (wheel_pivot.y + 0.24).min(max_bounds.y - 0.10);
     let eye_local = vec3(wheel_pivot.x, eye_y, wheel_pivot.z - 0.42);
-    let steering_wheel_lock_rad = match stem {
-        "206a5" => 270.0_f32.to_radians(), // 1.5 turns lock-to-lock (WRC quick rack)
-        "stra5" => 405.0_f32.to_radians(), // 2.25 turns lock-to-lock
-        "mina5" => 420.0_f32.to_radians(), // 2.33 turns lock-to-lock
-        _ => 270.0_f32.to_radians(),
-    };
+    let steering_wheel_lock_rad = steering_wheel_max_deg
+        .filter(|deg| deg.is_finite() && *deg > 0.0)
+        .map(f32::to_radians)
+        .unwrap_or_else(|| match stem {
+            "206a5" => 270.0_f32.to_radians(), // 1.5 turns lock-to-lock (WRC quick rack)
+            "stra5" => 405.0_f32.to_radians(), // 2.25 turns lock-to-lock
+            "mina5" => 420.0_f32.to_radians(), // 2.33 turns lock-to-lock
+            _ => 270.0_f32.to_radians(),
+        });
 
     Ok(Some(CockpitScene {
         parts,

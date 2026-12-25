@@ -184,7 +184,11 @@ pub(super) struct Axles {
     pub wheel_widths: [f32; 4],
     pub chassis: ChassisSpec,
     pub underbody: [Vec3; 3],
+    base_setup: [Setup; 4],
+    base_toe_in: [f32; 4],
     bar_stiffness: [f32; 2],
+    base_bar_stiffness: [f32; 2],
+    bar_stiffness_scale: [f32; 2],
     bar_material: [(f32, f32); 2],
     pub tarmac: Option<[TarmacAxle; 2]>,
     pub axle_z: [f32; 2],
@@ -210,15 +214,19 @@ impl Axles {
         let tuning = setup.suspension_tuning();
         let rate = setup.spring_scale();
         self.ride_height_offset = setup.ride_height_mm() as f32 * 0.001;
+        self.bar_stiffness = self.base_bar_stiffness;
         for (i, strut) in self.wheels.iter_mut().enumerate() {
-            strut.setup.spring *= rate;
-            strut.setup.bump_damping *= tuning.compression[i / 2];
-            strut.setup.rebound_damping *= tuning.rebound[i / 2];
-            strut.setup.damper.top_out_window *= tuning.top_out_window;
-            strut.setup.damper.hydraulic_window += tuning.hydraulic_window_delta_mm[i / 2] * 0.001;
+            let mut s = self.base_setup[i];
+            s.spring *= rate;
+            s.bump_damping *= tuning.compression[i / 2];
+            s.rebound_damping *= tuning.rebound[i / 2];
+            s.damper.top_out_window *= tuning.top_out_window;
+            s.damper.hydraulic_window += tuning.hydraulic_window_delta_mm[i / 2] * 0.001;
             if i >= 2 {
-                strut.setup.damper.hydraulic_rate *= tuning.rear_hydraulic_rate;
+                s.damper.hydraulic_rate *= tuning.rear_hydraulic_rate;
             }
+            strut.setup = s;
+            strut.toe_in = self.base_toe_in[i];
             strut.set_static_height(self.ride_height_offset);
         }
     }
@@ -237,17 +245,21 @@ impl Axles {
                     0.0
                 };
                 self.bar_stiffness[axle] =
-                    bar_stiffness(length, spec.bar_diameter_mm, inner_mm, shear_gpa);
+                    bar_stiffness(length, spec.bar_diameter_mm, inner_mm, shear_gpa)
+                        * self.bar_stiffness_scale[axle];
             }
-            for strut in wheels {
-                strut.setup.bump = spec.bump_mm * 0.001;
-                strut.setup.droop = spec.droop_mm * 0.001;
-                strut.setup.spring = spec.spring_n_per_mm * 1000.0 * spring_scale;
-                strut.setup.bump_damping = spec.compression_n_s_per_m * tuning.compression[axle];
-                strut.setup.rebound_damping = spec.rebound_n_s_per_m * tuning.rebound[axle];
-                strut.setup.damper = spec.damper.into();
-                strut.setup.camber -= spec.camber_offset_deg.to_radians();
-                strut.toe_in += spec.toe_in_offset_deg.to_radians();
+            for (j, strut) in wheels.iter_mut().enumerate() {
+                let i = axle * 2 + j;
+                let mut s = self.base_setup[i];
+                s.bump = spec.bump_mm * 0.001;
+                s.droop = spec.droop_mm * 0.001;
+                s.spring = spec.spring_n_per_mm * 1000.0 * spring_scale;
+                s.bump_damping = spec.compression_n_s_per_m * tuning.compression[axle];
+                s.rebound_damping = spec.rebound_n_s_per_m * tuning.rebound[axle];
+                s.damper = spec.damper.into();
+                s.camber -= spec.camber_offset_deg.to_radians();
+                strut.setup = s;
+                strut.toe_in = self.base_toe_in[i] + spec.toe_in_offset_deg.to_radians();
                 strut.set_static_height(self.ride_height_offset);
             }
         }
@@ -306,7 +318,10 @@ impl Axles {
         let front = (centers[0].z + centers[1].z) * 0.5;
         let rear = (centers[2].z + centers[3].z) * 0.5;
         let half_track = centers.iter().map(|center| center.x.abs()).sum::<f32>() * 0.25;
-        let (wheels, bar_stiffness, bar_material) = Self::build_trains(centers, profile, chassis);
+        let (wheels, bar_stiffness, bar_material, bar_stiffness_scale) =
+            Self::build_trains(centers, profile, chassis);
+        let base_setup = wheels.map(|wheel| wheel.setup);
+        let base_toe_in = wheels.map(|wheel| wheel.toe_in);
         let original_ride_height =
             (0..4).map(|i| model_radii[i] - centers[i].y).sum::<f32>() * 0.25;
         let ride_height = wheels
@@ -323,7 +338,11 @@ impl Axles {
         Self {
             wheels,
             wheel_widths: [super::tire::REFERENCE_TIRE_WIDTH; 4],
+            base_setup,
+            base_toe_in,
             bar_stiffness,
+            base_bar_stiffness: bar_stiffness,
+            bar_stiffness_scale,
             bar_material,
             tarmac: None,
             axle_z: [front, rear],
@@ -340,11 +359,17 @@ impl Axles {
     pub fn with_profile(self, json: &str) -> Result<Self, String> {
         let profile: Profile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         profile.validate()?;
-        let (wheels, bar_stiffness, bar_material) =
+        let (wheels, bar_stiffness, bar_material, bar_stiffness_scale) =
             Self::build_trains(self.wheels.map(|wheel| wheel.hub), profile, self.chassis);
+        let base_setup = wheels.map(|wheel| wheel.setup);
+        let base_toe_in = wheels.map(|wheel| wheel.toe_in);
         Self {
             wheels,
+            base_setup,
+            base_toe_in,
             bar_stiffness,
+            base_bar_stiffness: bar_stiffness,
+            bar_stiffness_scale,
             bar_material,
             ride_height_offset: 0.0,
             ..self
@@ -360,8 +385,10 @@ impl Axles {
     ) -> Result<Self, String> {
         let profile: Profile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         profile.validate()?;
-        let (wheels, bar_stiffness, bar_material) =
+        let (wheels, bar_stiffness, bar_material, bar_stiffness_scale) =
             Self::build_trains(self.wheels.map(|wheel| wheel.hub), profile, chassis);
+        let base_setup = wheels.map(|wheel| wheel.setup);
+        let base_toe_in = wheels.map(|wheel| wheel.toe_in);
         let ride_height = wheels
             .iter()
             .map(|wheel| wheel.static_radius() - wheel.hub.y)
@@ -375,7 +402,11 @@ impl Axles {
             / chassis.sprung_mass();
         Self {
             wheels,
+            base_setup,
+            base_toe_in,
             bar_stiffness,
+            base_bar_stiffness: bar_stiffness,
+            bar_stiffness_scale,
             bar_material,
             tarmac,
             ride_height,
@@ -511,7 +542,7 @@ impl Axles {
         centers: [Vec3; 4],
         profile: Profile,
         chassis: ChassisSpec,
-    ) -> ([Strut; 4], [f32; 2], [(f32, f32); 2]) {
+    ) -> ([Strut; 4], [f32; 2], [(f32, f32); 2], [f32; 2]) {
         let data = [profile.front, profile.rear];
         let wheels = std::array::from_fn(|i| {
             Strut::from_data(centers[i], i, data[i / 2], profile.damper, chassis)
@@ -520,6 +551,12 @@ impl Axles {
             data[axle]
                 .anti_roll
                 .map_or((0.0, 79.0), |bar| (bar.inner_diameter_mm, bar.shear_modulus_gpa))
+        });
+        let stiffness_scale = std::array::from_fn(|axle| {
+            data[axle]
+                .anti_roll
+                .and_then(|bar| bar.stiffness_scale)
+                .unwrap_or(1.0)
         });
         let stiffness = std::array::from_fn(|axle| {
             let Some(bar) = data[axle].anti_roll else {
@@ -535,9 +572,9 @@ impl Axles {
                 bar.outer_diameter_mm,
                 bar.inner_diameter_mm,
                 bar.shear_modulus_gpa,
-            ) * bar.stiffness_scale.unwrap_or(1.0)
+            ) * stiffness_scale[axle]
         });
-        (wheels, stiffness, material)
+        (wheels, stiffness, material, stiffness_scale)
     }
 
     pub fn anti_roll(self, travel: [f32; 4]) -> [AntiRoll; 2] {
@@ -1845,5 +1882,55 @@ mod tests {
         assert_eq!(reloaded.chassis.mass_kg, 1350.0);
         assert!(reloaded.tarmac.is_none());
         assert!(reloaded.center_of_mass.z > base.center_of_mass.z);
+    }
+
+    #[test]
+    fn apply_suspension_setup_is_idempotent() {
+        let centers = [
+            vec3(0.76, -0.32, 1.16),
+            vec3(-0.76, -0.32, 1.16),
+            vec3(0.76, -0.32, -1.28),
+            vec3(-0.76, -0.32, -1.28),
+        ];
+        let assert_same_axles = |a: &Axles, b: &Axles| {
+            assert_eq!(a.bar_stiffness, b.bar_stiffness);
+            assert_eq!(a.ride_height_offset, b.ride_height_offset);
+            for (wa, wb) in a.wheels.iter().zip(&b.wheels) {
+                assert_eq!(wa.setup.bump, wb.setup.bump);
+                assert_eq!(wa.setup.droop, wb.setup.droop);
+                assert_eq!(wa.setup.spring, wb.setup.spring);
+                assert_eq!(wa.setup.bump_damping, wb.setup.bump_damping);
+                assert_eq!(wa.setup.rebound_damping, wb.setup.rebound_damping);
+                assert_eq!(wa.setup.camber, wb.setup.camber);
+                assert_eq!(wa.setup.damper.top_out_window, wb.setup.damper.top_out_window);
+                assert_eq!(wa.setup.damper.hydraulic_window, wb.setup.damper.hydraulic_window);
+                assert_eq!(wa.setup.damper.hydraulic_rate, wb.setup.damper.hydraulic_rate);
+                assert_eq!(wa.toe_in, wb.toe_in);
+                assert_eq!(wa.static_travel, wb.static_travel);
+            }
+        };
+
+        let mut gravel = CarSetup::default();
+        gravel.springs = 3;
+        gravel.ride_height = -1;
+        let mut once_gravel = Axles::new(centers, [0.32; 4]);
+        once_gravel.apply_suspension_setup(gravel);
+        let mut twice_gravel = once_gravel;
+        twice_gravel.apply_suspension_setup(gravel);
+        assert_same_axles(&once_gravel, &twice_gravel);
+
+        let tarmac = CarSetup::france();
+        let mut once_tarmac = Axles::new(centers, [0.32; 4]);
+        once_tarmac.bar_stiffness_scale = [1.25, 0.8];
+        once_tarmac.apply_suspension_setup(tarmac);
+        let mut twice_tarmac = once_tarmac;
+        twice_tarmac.apply_suspension_setup(tarmac);
+        assert_same_axles(&once_tarmac, &twice_tarmac);
+
+        // Switching tarmac -> gravel -> tarmac restores the exact same state.
+        let mut round_trip = once_tarmac;
+        round_trip.apply_suspension_setup(gravel);
+        round_trip.apply_suspension_setup(tarmac);
+        assert_same_axles(&once_tarmac, &round_trip);
     }
 }

@@ -583,6 +583,7 @@ impl DriveData {
             game,
             cockpit_stem.as_deref(),
             package.vehicle.cockpit_filter.as_ref(),
+            package.vehicle.steering_wheel_max_deg,
             package.vehicle.center_mirror_offset_m.map(Vec3::from_array),
             body_y_offset,
             Some(&terrain),
@@ -673,7 +674,10 @@ pub(crate) fn export_206_profile(folder: &Path) -> Result<()> {
 pub(crate) fn stock_setup(game: &Path, id: Option<&str>, stage: Stage) -> Result<CarSetup> {
     match id {
         None | Some(DEFAULT_CAR) => Ok(stage.default_206_setup()),
-        Some(car) => Ok(stage.default_car_setup(id, vehicle::Package::load(game, car)?.vehicle.tires)),
+        Some(car) => Ok(stage.default_car_setup(
+            id,
+            vehicle::read_manifest(&vehicle::directory(game, car)?)?.tires,
+        )),
     }
 }
 

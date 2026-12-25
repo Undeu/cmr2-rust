@@ -239,6 +239,7 @@ impl Scene {
         game: &Path,
         cockpit_stem: Option<&str>,
         cockpit_filter: Option<&crate::drive::vehicle::CockpitFilterSpec>,
+        steering_wheel_max_deg: Option<f32>,
         center_mirror_offset: Option<Vec3>,
         body_y_offset: f32,
         _terrain_ref: Option<&Terrain>,
@@ -342,7 +343,13 @@ impl Scene {
         let panels = PanelSystem::from_bounds_with_spec(panel_bounds, car.panels.as_ref());
         let (hood_eye_local, bumper_eye_local) = compute_gopro_mounts(&parts);
         let mut cockpit = match cockpit_stem {
-            Some(stem) => load_installed_cockpit(game, stem, body_y_offset, cockpit_filter)?,
+            Some(stem) => load_installed_cockpit(
+                game,
+                stem,
+                body_y_offset,
+                cockpit_filter,
+                steering_wheel_max_deg,
+            )?,
             None => None,
         };
         let cockpit_eye_local = cockpit

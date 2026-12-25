@@ -258,10 +258,8 @@ pub(in crate::drive) fn alternate_wheels_from_parsed(
 
 fn alpha_for_material(name: Option<&str>) -> Alpha {
     match name {
-        Some(
-            "ap2glidf" | "ap2glodf" | "alsglidf" | "alsglodf" | "amcglidf" | "amcglodf"
-            | "asiglidf" | "asiglodf" | "sdk_glass",
-        ) => Alpha::Glass,
+        Some("sdk_glass") => Alpha::Glass,
+        Some(n) if n.ends_with("glidf") || n.ends_with("glodf") => Alpha::Glass,
         Some(crate::car::EXHAUST_MATERIAL | "ap2intdf") => Alpha::Mask,
         _ => Alpha::Opaque,
     }
@@ -370,7 +368,8 @@ pub(super) fn car_parts_from_parsed(
             }
             vertices.push(Vertex::lit(position, uv, tint, normal));
         }
-        let panel_id = PanelId::from_model_name(&sub.name);
+        let panel_id = PanelId::from_model_name(&sub.name)
+            .or_else(|| PanelId::from_206_model_name(&sub.name));
         let strut_role = StrutRole::from_model_name(&sub.name);
         parts.push(PartGeometry {
             vertices,
@@ -458,7 +457,8 @@ pub(super) fn car_parts(
             .into_iter()
             .map(u16::try_from)
             .collect::<std::result::Result<_, _>>()?;
-        let panel_id = PanelId::from_model_name(&model.name);
+        let panel_id = PanelId::from_model_name(&model.name)
+            .or_else(|| PanelId::from_206_model_name(&model.name));
         let strut_role = StrutRole::from_model_name(&model.name);
         parts.push(PartGeometry {
             vertices,
@@ -1420,5 +1420,20 @@ mod direct_c3d_tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn alpha_for_material_detects_generic_pc_glass_suffixes() {
+        assert_eq!(alpha_for_material(Some("afoglidf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("afoglodf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("ap2glidf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("asiglodf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("sdk_glass")), Alpha::Glass);
+        assert_eq!(
+            alpha_for_material(Some(crate::car::EXHAUST_MATERIAL)),
+            Alpha::Mask
+        );
+        assert_eq!(alpha_for_material(Some("afodbodf")), Alpha::Opaque);
+        assert_eq!(alpha_for_material(None), Alpha::Opaque);
     }
 }
