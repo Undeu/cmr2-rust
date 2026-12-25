@@ -574,7 +574,7 @@ mod tests {
         let peak_300 = out_sine_300.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         assert!(peak_300 < 0.98, "full-scale 300Hz sine peak={peak_300:.4} must be < 0.98");
 
-        let full_scale_proxy = speech_proxy(sr, frames)
+        let full_scale_proxy: Vec<f32> = speech_proxy(sr, frames)
             .into_iter()
             .map(|s| s / 0.9)
             .collect();
