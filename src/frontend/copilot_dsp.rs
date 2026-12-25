@@ -14,7 +14,7 @@ const WET_GAIN: f32 = 0.18;
 
 /// Subtle M/S phase decorrelation term derived from `ap_l - ap_r` and `refl_l - refl_r`.
 /// Strictly linear and cancels identically in mono `(L + R) * 0.5`.
-const HEADSET_WIDTH_GAIN: f32 = 2.85;
+const HEADSET_WIDTH_GAIN: f32 = 3.85;
 
 /// Linear safety ceiling (never reached in normal operation thanks to headroom trim).
 const SAFETY_CLAMP: f32 = 0.99;
