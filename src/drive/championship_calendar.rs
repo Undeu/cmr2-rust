@@ -120,7 +120,7 @@ impl ChampionshipCalendar {
     }
 
     pub fn stage_for(&self, stage: Option<Stage>) -> ResolvedStageEntry<'_> {
-        let (code, num) = stage.unwrap_or(Stage::Finland).calendar_id();
+        let (code, num) = stage.unwrap_or(Stage::FINLAND).calendar_id();
         self.stage_by_code(code, num)
             .expect("all playable Stage variants must exist in championship_2000.json")
     }
@@ -198,36 +198,13 @@ mod tests {
     #[test]
     fn every_playable_stage_resolves_in_calendar() {
         let cal = ChampionshipCalendar::wrc_2000();
-        for stage in [
-            None,
-            Some(Stage::Finland),
-            Some(Stage::Finland2),
-            Some(Stage::Finland3),
-            Some(Stage::Finland4),
-            Some(Stage::Finland5),
-            Some(Stage::Finland6),
-            Some(Stage::Finland7),
-            Some(Stage::Finland8),
-            Some(Stage::Finland9),
-            Some(Stage::Finland10),
-            Some(Stage::Greece),
-            Some(Stage::Greece2),
-            Some(Stage::Greece3),
-            Some(Stage::Greece4),
-            Some(Stage::Greece5),
-            Some(Stage::Greece6),
-            Some(Stage::Greece7),
-            Some(Stage::Greece8),
-            Some(Stage::Greece9),
-            Some(Stage::Greece10),
-            Some(Stage::Greece11),
-            Some(Stage::France),
-            Some(Stage::Sweden),
-            Some(Stage::Australia),
-            Some(Stage::Kenya),
-            Some(Stage::Italy),
-            Some(Stage::Uk),
-        ] {
+        let mut cases = vec![None];
+        for rally in RallyCountry::ALL {
+            for n in 1..=rally.supported_stage_count() {
+                cases.push(Some(Stage::new(rally, n)));
+            }
+        }
+        for stage in cases {
             let entry = cal.stage_for(stage);
             let _ = entry.start_datetime();
         }

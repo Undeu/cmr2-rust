@@ -548,7 +548,7 @@ fn france_utility_poles_use_the_installed_placements_and_collider() -> crate::Re
     };
 
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
-    let mut data = DriveData::load_installed(&game, false, Stage::France)?;
+    let mut data = DriveData::load_installed(&game, false, Stage::FRANCE)?;
     let feet: Vec<_> = data
         .stage
         .props

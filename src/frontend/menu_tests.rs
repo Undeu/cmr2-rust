@@ -80,10 +80,10 @@ use super::*;
         assert!(selection.is_single_rally());
         assert_eq!(selection.rally_stages(), &[0, 1, 2, 3]);
         assert!(selection.playable());
-        assert_eq!(selection.drive_stage(0), Some(DriveStage::Finland));
-        assert_eq!(selection.drive_stage(1), Some(DriveStage::Finland2));
-        assert_eq!(selection.drive_stage(2), Some(DriveStage::Finland3));
-        assert_eq!(selection.drive_stage(3), Some(DriveStage::Finland4));
+        assert_eq!(selection.drive_stage(0), Some(DriveStage::FINLAND));
+        assert_eq!(selection.drive_stage(1), Some(DriveStage::new(crate::drive::RallyCountry::Finland, 2)));
+        assert_eq!(selection.drive_stage(2), Some(DriveStage::new(crate::drive::RallyCountry::Finland, 3)));
+        assert_eq!(selection.drive_stage(3), Some(DriveStage::new(crate::drive::RallyCountry::Finland, 4)));
         assert_eq!(selection.next_rally_stage(), Some(1));
 
         selection.stage = 1;
@@ -119,17 +119,17 @@ use super::*;
             &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
         for (i, expected) in [
-            DriveStage::Greece,
-            DriveStage::Greece2,
-            DriveStage::Greece3,
-            DriveStage::Greece4,
-            DriveStage::Greece5,
-            DriveStage::Greece6,
-            DriveStage::Greece7,
-            DriveStage::Greece8,
-            DriveStage::Greece9,
-            DriveStage::Greece10,
-            DriveStage::Greece11,
+            DriveStage::GREECE,
+            DriveStage::new(crate::drive::RallyCountry::Greece, 2),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 3),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 4),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 5),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 6),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 7),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 8),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 9),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 10),
+            DriveStage::new(crate::drive::RallyCountry::Greece, 11),
         ]
         .into_iter()
         .enumerate()
@@ -148,12 +148,12 @@ use super::*;
         assert!(france_rally.playable());
 
         let mut progress = SingleRallyProgress::default();
-        progress.record_stage(DriveStage::Finland, 142.5);
-        progress.record_stage(DriveStage::Finland2, 138.25);
-        progress.record_stage(DriveStage::Finland3, 96.5);
-        progress.record_stage(DriveStage::Finland4, 144.0);
+        progress.record_stage(DriveStage::FINLAND, 142.5);
+        progress.record_stage(DriveStage::new(crate::drive::RallyCountry::Finland, 2), 138.25);
+        progress.record_stage(DriveStage::new(crate::drive::RallyCountry::Finland, 3), 96.5);
+        progress.record_stage(DriveStage::new(crate::drive::RallyCountry::Finland, 4), 144.0);
         assert!((progress.total_time() - 521.25).abs() < 1e-4);
-        progress.record_stage(DriveStage::Finland2, 135.0);
+        progress.record_stage(DriveStage::new(crate::drive::RallyCountry::Finland, 2), 135.0);
         assert_eq!(progress.stages.len(), 4);
         assert!((progress.total_time() - 518.0).abs() < 1e-4);
         progress.clear();
@@ -170,16 +170,16 @@ use super::*;
             ..Selection::default()
         };
         let expected = [
-            DriveStage::Finland,
-            DriveStage::Finland2,
-            DriveStage::Finland3,
-            DriveStage::Finland4,
-            DriveStage::Finland5,
-            DriveStage::Finland6,
-            DriveStage::Finland7,
-            DriveStage::Finland8,
-            DriveStage::Finland9,
-            DriveStage::Finland10,
+            DriveStage::FINLAND,
+            DriveStage::new(crate::drive::RallyCountry::Finland, 2),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 3),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 4),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 5),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 6),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 7),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 8),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 9),
+            DriveStage::new(crate::drive::RallyCountry::Finland, 10),
         ];
         for (idx, stage) in expected.iter().copied().enumerate() {
             assert_eq!(selection.drive_stage(idx), Some(stage));
@@ -205,9 +205,9 @@ use super::*;
         }
 
         let mut settings = Settings::default();
-        let mut custom = DriveStage::Finland.default_206_setup();
+        let mut custom = DriveStage::FINLAND.default_206_setup();
         custom.adjust(Adjustment::Suspension, 2);
-        settings.set_setup(None, DriveStage::Finland5, custom);
+        settings.set_setup(None, DriveStage::new(crate::drive::RallyCountry::Finland, 5), custom);
         for stage in expected {
             assert_eq!(settings.saved_setup(None, stage), Some(custom));
         }
@@ -259,14 +259,14 @@ use super::*;
 
         let mut record: Record =
             serde_json::from_str(r#"{"name":"Pilote","mode":356,"time":125.0}"#)?;
-        assert!(record.matches(0x164, None, DriveStage::Finland));
-        assert!(!record.matches(0x164, None, DriveStage::France));
-        record.stage = DriveStage::France;
-        assert!(!record.matches(0x164, None, DriveStage::France));
+        assert!(record.matches(0x164, None, DriveStage::FINLAND));
+        assert!(!record.matches(0x164, None, DriveStage::FRANCE));
+        record.stage = DriveStage::FRANCE;
+        assert!(!record.matches(0x164, None, DriveStage::FRANCE));
         record.course_revision = 1;
         let record: Record = serde_json::from_str(&serde_json::to_string(&record)?)?;
-        assert!(record.matches(0x164, None, DriveStage::France));
-        assert!(!record.matches(0x164, None, DriveStage::Finland));
+        assert!(record.matches(0x164, None, DriveStage::FRANCE));
+        assert!(!record.matches(0x164, None, DriveStage::FINLAND));
         Ok(())
     }
 
@@ -285,14 +285,14 @@ use super::*;
         assert!(!selection.playable());
 
         let mut settings = Settings::default();
-        let stage = DriveStage::Sweden;
+        let stage = DriveStage::SWEDEN;
         let mut winter = settings.saved_setup(None, stage).unwrap();
         assert_eq!(winter.tires, crate::drive::Tires::Snow);
         winter.tires = crate::drive::Tires::WetGravel;
         settings.set_setup(None, stage, winter);
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings)?)?;
         assert_eq!(restored.saved_setup(None, stage), Some(winter));
-        for other in [DriveStage::Finland, DriveStage::France] {
+        for other in [DriveStage::FINLAND, DriveStage::FRANCE] {
             assert_eq!(
                 restored.saved_setup(None, other),
                 Some(other.default_206_setup())
@@ -307,9 +307,9 @@ use super::*;
             r#"{"car_setup":{"tires":"wet_gravel","gearing":-5,"suspension":8}}"#,
         )
         .unwrap();
-        let finland = settings.saved_setup(None, DriveStage::Finland).unwrap();
-        let stock = DriveStage::France.default_206_setup();
-        let mut france = settings.saved_setup(None, DriveStage::France).unwrap();
+        let finland = settings.saved_setup(None, DriveStage::FINLAND).unwrap();
+        let stock = DriveStage::FRANCE.default_206_setup();
+        let mut france = settings.saved_setup(None, DriveStage::FRANCE).unwrap();
         assert_eq!(france, stock);
         assert_eq!(france.tires, crate::drive::Tires::DryTarmac);
         assert_eq!(france.final_drive_percent(), 167.5);
@@ -332,17 +332,17 @@ use super::*;
         france.set_position_from(Adjustment::Gearing, 0, stock);
         france.set_position_from(Adjustment::Suspension, 10, stock);
         france.tires = crate::drive::Tires::WetTarmac;
-        settings.set_setup(None, DriveStage::France, france);
+        settings.set_setup(None, DriveStage::FRANCE, france);
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
-        assert_eq!(restored.saved_setup(None, DriveStage::France), Some(france));
+        assert_eq!(restored.saved_setup(None, DriveStage::FRANCE), Some(france));
         assert_eq!(france.ride_height_mm(), -49);
         assert_eq!(
-            restored.saved_setup(None, DriveStage::Finland),
+            restored.saved_setup(None, DriveStage::FINLAND),
             Some(finland)
         );
         assert_eq!(
-            restored.saved_setup(Some("stratos"), DriveStage::France),
+            restored.saved_setup(Some("stratos"), DriveStage::FRANCE),
             None
         );
     }
@@ -353,8 +353,8 @@ use super::*;
             r#"{"sdk_setups":{"stratos":{"tires":"dry_tarmac","gearing":-12.5,"suspension":10,"brake_power":20,"steering":-1}}}"#,
         )?;
         let stratos = Some("stratos");
-        let france = DriveStage::France;
-        let sweden = DriveStage::Sweden;
+        let france = DriveStage::FRANCE;
+        let sweden = DriveStage::SWEDEN;
         let stock = france.default_car_setup(stratos, Default::default());
         assert_eq!(settings.saved_setup(stratos, france), Some(stock));
         assert_eq!(settings.saved_setup(stratos, sweden), None);
@@ -383,7 +383,7 @@ use super::*;
         let mut settings: Settings =
             serde_json::from_str(r#"{"language":1,"resolution":4}"#).unwrap();
         assert_eq!(
-            settings.saved_setup(Some("stratos"), DriveStage::Finland),
+            settings.saved_setup(Some("stratos"), DriveStage::FINLAND),
             None
         );
         assert_eq!(settings.car_setup, CarSetup::default());
@@ -415,7 +415,7 @@ use super::*;
                     .unwrap();
             assert_eq!(
                 legacy
-                    .saved_setup(None, DriveStage::Finland)
+                    .saved_setup(None, DriveStage::FINLAND)
                     .unwrap()
                     .final_drive_percent(),
                 expected
@@ -438,16 +438,16 @@ use super::*;
         settings.car_setup.adjust(Adjustment::Suspension, 5);
         let mut stratos = CarSetup::default();
         stratos.adjust(Adjustment::Suspension, -1);
-        settings.set_setup(Some("stratos"), DriveStage::Finland, stratos);
+        settings.set_setup(Some("stratos"), DriveStage::FINLAND, stratos);
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(
-            restored.saved_setup(Some("stratos"), DriveStage::Finland),
+            restored.saved_setup(Some("stratos"), DriveStage::FINLAND),
             Some(stratos)
         );
-        assert_eq!(restored.saved_setup(Some("stratos"), DriveStage::France), None);
+        assert_eq!(restored.saved_setup(Some("stratos"), DriveStage::FRANCE), None);
         assert_eq!(
-            restored.saved_setup(Some("mini"), DriveStage::Finland),
+            restored.saved_setup(Some("mini"), DriveStage::FINLAND),
             None
         );
         assert_eq!(restored.car_setup, settings.car_setup);
@@ -501,11 +501,11 @@ use super::*;
     #[test]
     fn first_stage_of_all_eight_rallies_is_playable_with_independent_setups() {
         let new_rallies = [
-            (1, DriveStage::Greece, "SetupRep/1024/greDay1.bfl", false),
-            (4, DriveStage::Australia, "SetupRep/1024/ausDay1.bfl", false),
-            (5, DriveStage::Kenya, "SetupRep/1024/kenDay1.bfl", false),
-            (6, DriveStage::Italy, "SetupRep/1024/itaDay1.bfl", true),
-            (7, DriveStage::Uk, "SetupRep/1024/ukDay1.bfl", false),
+            (1, DriveStage::GREECE, "SetupRep/1024/greDay1.bfl", false),
+            (4, DriveStage::AUSTRALIA, "SetupRep/1024/ausDay1.bfl", false),
+            (5, DriveStage::KENYA, "SetupRep/1024/kenDay1.bfl", false),
+            (6, DriveStage::ITALY, "SetupRep/1024/itaDay1.bfl", true),
+            (7, DriveStage::UK, "SetupRep/1024/ukDay1.bfl", false),
         ];
         for country in 0..COUNTRIES.len() {
             let selection = Selection {
@@ -519,9 +519,9 @@ use super::*;
             );
         }
         let mut settings = Settings::default();
-        let finland_before = settings.saved_setup(None, DriveStage::Finland).unwrap();
-        let france_before = settings.saved_setup(None, DriveStage::France).unwrap();
-        let sweden_before = settings.saved_setup(None, DriveStage::Sweden).unwrap();
+        let finland_before = settings.saved_setup(None, DriveStage::FINLAND).unwrap();
+        let france_before = settings.saved_setup(None, DriveStage::FRANCE).unwrap();
+        let sweden_before = settings.saved_setup(None, DriveStage::SWEDEN).unwrap();
 
         for (country, stage, expected_pack, tarmac) in new_rallies {
             let mut selection = Selection {
@@ -532,7 +532,7 @@ use super::*;
             };
             assert_eq!(selection.drive_stage(0), Some(stage));
             if country == 1 {
-                assert_eq!(selection.drive_stage(1), Some(DriveStage::Greece2));
+                assert_eq!(selection.drive_stage(1), Some(DriveStage::new(crate::drive::RallyCountry::Greece, 2)));
             } else {
                 assert_eq!(selection.drive_stage(1), None);
             }
@@ -553,7 +553,7 @@ use super::*;
             assert_eq!(stock_206.tires, crate::drive::Tires::DryTarmac);
             assert_eq!(
                 stock_stratos,
-                DriveStage::France.default_car_setup(Some("stratos"), Default::default())
+                DriveStage::FRANCE.default_car_setup(Some("stratos"), Default::default())
             );
         } else {
             assert!(!stock_206.is_tarmac_suspension());
@@ -567,15 +567,15 @@ use super::*;
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(
-            restored.saved_setup(None, DriveStage::Finland),
+            restored.saved_setup(None, DriveStage::FINLAND),
             Some(finland_before)
         );
         assert_eq!(
-            restored.saved_setup(None, DriveStage::France),
+            restored.saved_setup(None, DriveStage::FRANCE),
             Some(france_before)
         );
         assert_eq!(
-            restored.saved_setup(None, DriveStage::Sweden),
+            restored.saved_setup(None, DriveStage::SWEDEN),
             Some(sweden_before)
         );
         for (_, stage, _, _) in new_rallies {
@@ -708,10 +708,10 @@ use super::*;
 
     #[test]
     fn legacy_setups_migrate_transparently_into_unified_btreemap() {
-        let stock_fr = DriveStage::France.default_206_setup();
+        let stock_fr = DriveStage::FRANCE.default_206_setup();
         let mut custom_fr = stock_fr;
         custom_fr.set_position_from(Adjustment::BrakePower, 4, stock_fr);
-        let stock_stratos = DriveStage::Greece.default_car_setup(Some("stratos"), Default::default());
+        let stock_stratos = DriveStage::GREECE.default_car_setup(Some("stratos"), Default::default());
         let mut custom_stratos = stock_stratos;
         custom_stratos.set_position_from(Adjustment::Gearing, 1, stock_stratos);
         let json = serde_json::json!({
@@ -722,22 +722,22 @@ use super::*;
         let loaded = Settings::from_json_bytes(&serde_json::to_vec(&json).unwrap()).unwrap();
         assert_eq!(
             loaded
-                .saved_setup(None, DriveStage::France)
+                .saved_setup(None, DriveStage::FRANCE)
                 .unwrap()
                 .position_from(Adjustment::BrakePower, stock_fr),
             4
         );
         assert_eq!(
             loaded
-                .saved_setup(Some("stratos"), DriveStage::Greece)
+                .saved_setup(Some("stratos"), DriveStage::GREECE)
                 .unwrap()
                 .position_from(Adjustment::Gearing, stock_stratos),
             1
         );
-        let stock_mini = DriveStage::Finland.default_car_setup(Some("mini"), Default::default());
+        let stock_mini = DriveStage::FINLAND.default_car_setup(Some("mini"), Default::default());
         assert_eq!(
             loaded
-                .saved_setup(Some("mini"), DriveStage::Finland)
+                .saved_setup(Some("mini"), DriveStage::FINLAND)
                 .unwrap()
                 .position_from(Adjustment::Gearing, stock_mini),
             custom_stratos.position_from(Adjustment::Gearing, stock_mini)
@@ -747,14 +747,14 @@ use super::*;
         let round_trip = Settings::from_json_bytes(&bytes).unwrap();
         assert_eq!(
             round_trip
-                .saved_setup(None, DriveStage::France)
+                .saved_setup(None, DriveStage::FRANCE)
                 .unwrap()
                 .position_from(Adjustment::BrakePower, stock_fr),
             4
         );
         assert_eq!(
             round_trip
-                .saved_setup(Some("stratos"), DriveStage::Greece)
+                .saved_setup(Some("stratos"), DriveStage::GREECE)
                 .unwrap()
                 .position_from(Adjustment::Gearing, stock_stratos),
             1
@@ -795,14 +795,14 @@ use super::*;
     fn all_cars_and_rallies_center_every_slider_and_round_trip_extremes() {
         let cars = [None, Some("stratos"), Some("impreza"), Some("mini")];
         let rallies = [
-            DriveStage::Finland,
-            DriveStage::Greece,
-            DriveStage::France,
-            DriveStage::Sweden,
-            DriveStage::Australia,
-            DriveStage::Kenya,
-            DriveStage::Italy,
-            DriveStage::Uk,
+            DriveStage::FINLAND,
+            DriveStage::GREECE,
+            DriveStage::FRANCE,
+            DriveStage::SWEDEN,
+            DriveStage::AUSTRALIA,
+            DriveStage::KENYA,
+            DriveStage::ITALY,
+            DriveStage::UK,
         ];
         for car in cars {
             for stage in rallies {

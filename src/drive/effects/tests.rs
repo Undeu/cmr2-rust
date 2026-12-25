@@ -242,7 +242,7 @@ use super::*;
     #[test]
     fn distinct_smoke_kinds_behave_physically_differently() {
         let (terrain, car, _) = strip(13, 13);
-        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::FINLAND));
         // Spawn radiator steam (hot buoyant, short life) vs turbo oil smoke (heavy, lingering).
         effects.spawn_smoke(
             Vec3::Y * 0.6,
@@ -283,7 +283,7 @@ use super::*;
     fn wake_trail_entrains_and_swirls_smoke_behind_moving_car() {
         let (terrain, mut car, axles) = strip(SNOW_BANK, SNOW_BANK);
         car.set_rolling_velocity(vec2(0.0, 26.0), axles);
-        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Sweden));
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::SWEDEN));
         let obstacles = Obstacles::default();
         let collider = CarCollider::single(Vec::new());
         for _ in 0..40 {
@@ -339,7 +339,7 @@ use super::*;
     fn high_speed_plumes_stay_low_continuous_and_translucent() {
         let (terrain, mut car, axles) = strip(13, 13);
         car.set_rolling_velocity(vec2(0.0, 28.0), axles); // ~100 km/h
-        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::FINLAND));
         let obstacles = Obstacles::default();
         let collider = CarCollider::single(Vec::new());
         for _ in 0..240 {
@@ -374,8 +374,8 @@ use super::*;
     #[test]
     fn finland_scales_both_wheel_gravel_emitters() {
         for (stage, min_scale, max_scale) in [
-            (Some(Stage::Finland), 0.175, 0.525),
-            (Some(Stage::Sweden), 1.0, 1.0),
+            (Some(Stage::FINLAND), 0.175, 0.525),
+            (Some(Stage::SWEDEN), 1.0, 1.0),
             (None, 1.0, 1.0),
         ] {
             let mut effects = Effects::new(Weather::Clear, None, false, stage);
@@ -415,7 +415,7 @@ use super::*;
                     max_grain = max_grain.max(grain.size);
                 }
             }
-            if stage == Some(Stage::Finland) {
+            if stage == Some(Stage::FINLAND) {
                 assert!(min_chip < 0.019 * FINLAND_GRAVEL_SIZE_SCALE);
                 assert!(max_chip > 0.073 * FINLAND_GRAVEL_SIZE_SCALE);
                 assert!(min_grain < 0.022 * FINLAND_GRAVEL_SIZE_SCALE);
@@ -434,7 +434,7 @@ use super::*;
         assert_eq!(sidewall_spray_rate(20.0, 4.0, 0.0, 1.0), 0.0);
 
         for direction in [Vec3::X, -Vec3::X] {
-            let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::Finland));
+            let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::FINLAND));
             let outlet = direction * 0.24 + Vec3::Y * 0.12;
             effects.sidewall_fan(outlet, Vec3::Y, direction, 10.0, GRAVEL, WHITE);
             assert_eq!(effects.particles.len(), 4);

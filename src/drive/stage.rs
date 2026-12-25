@@ -1,4 +1,8 @@
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::OnceLock,
+};
 
 use crate::gfx::*;
 
@@ -55,31 +59,11 @@ impl PersistentCarState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Stage {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum RallyCountry {
     #[default]
     Finland,
-    Finland2,
-    Finland3,
-    Finland4,
-    Finland5,
-    Finland6,
-    Finland7,
-    Finland8,
-    Finland9,
-    Finland10,
     Greece,
-    Greece2,
-    Greece3,
-    Greece4,
-    Greece5,
-    Greece6,
-    Greece7,
-    Greece8,
-    Greece9,
-    Greece10,
-    Greece11,
     France,
     Sweden,
     Australia,
@@ -88,275 +72,338 @@ pub(crate) enum Stage {
     Uk,
 }
 
-impl Stage {
-    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1, sweden-1, australia-1, kenya-1, italy-1, uk-1";
+impl RallyCountry {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Finland,
+        Self::Greece,
+        Self::France,
+        Self::Sweden,
+        Self::Australia,
+        Self::Kenya,
+        Self::Italy,
+        Self::Uk,
+    ];
 
-    pub(crate) fn from_cli_id(id: &str) -> Option<Self> {
-        match id {
-            "finland-1" => Some(Self::Finland),
-            "finland-2" => Some(Self::Finland2),
-            "finland-3" => Some(Self::Finland3),
-            "finland-4" => Some(Self::Finland4),
-            "finland-5" => Some(Self::Finland5),
-            "finland-6" => Some(Self::Finland6),
-            "finland-7" => Some(Self::Finland7),
-            "finland-8" => Some(Self::Finland8),
-            "finland-9" => Some(Self::Finland9),
-            "finland-10" => Some(Self::Finland10),
-            "greece-1" => Some(Self::Greece),
-            "greece-2" => Some(Self::Greece2),
-            "greece-3" => Some(Self::Greece3),
-            "greece-4" => Some(Self::Greece4),
-            "greece-5" => Some(Self::Greece5),
-            "greece-6" => Some(Self::Greece6),
-            "greece-7" => Some(Self::Greece7),
-            "greece-8" => Some(Self::Greece8),
-            "greece-9" => Some(Self::Greece9),
-            "greece-10" => Some(Self::Greece10),
-            "greece-11" => Some(Self::Greece11),
-            "france-1" => Some(Self::France),
-            "sweden-1" => Some(Self::Sweden),
-            "australia-1" => Some(Self::Australia),
-            "kenya-1" => Some(Self::Kenya),
-            "italy-1" => Some(Self::Italy),
-            "uk-1" => Some(Self::Uk),
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Finland => "fin",
+            Self::Greece => "gre",
+            Self::France => "fra",
+            Self::Sweden => "swe",
+            Self::Australia => "aus",
+            Self::Kenya => "ken",
+            Self::Italy => "ita",
+            Self::Uk => "uk",
+        }
+    }
+
+    pub(crate) const fn folder(self) -> &'static str {
+        match self {
+            Self::Finland => "Finland",
+            Self::Greece => "Greece",
+            Self::France => "France",
+            Self::Sweden => "Sweden",
+            Self::Australia => "Aus",
+            Self::Kenya => "Kenya",
+            Self::Italy => "Italy",
+            Self::Uk => "Uk",
+        }
+    }
+
+    pub(crate) const fn cli_prefix(self) -> &'static str {
+        match self {
+            Self::Finland => "finland",
+            Self::Greece => "greece",
+            Self::France => "france",
+            Self::Sweden => "sweden",
+            Self::Australia => "australia",
+            Self::Kenya => "kenya",
+            Self::Italy => "italy",
+            Self::Uk => "uk",
+        }
+    }
+
+    pub(crate) const fn display_name(self) -> &'static str {
+        match self {
+            Self::Finland => "Finlande",
+            Self::Greece => "Grèce",
+            Self::France => "France",
+            Self::Sweden => "Suède",
+            Self::Australia => "Australie",
+            Self::Kenya => "Kenya",
+            Self::Italy => "Italie",
+            Self::Uk => "Royaume-Uni",
+        }
+    }
+
+    pub(crate) const fn stage_count(self) -> u8 {
+        match self {
+            Self::Finland | Self::France | Self::Australia | Self::Italy => 10,
+            Self::Greece | Self::Sweden | Self::Kenya | Self::Uk => 11,
+        }
+    }
+
+    /// Number of validated playable stages in the current data-driven table.
+    pub(crate) const fn supported_stage_count(self) -> u8 {
+        match self {
+            Self::Finland => 10,
+            Self::Greece => 11,
+            Self::France | Self::Sweden | Self::Australia | Self::Kenya | Self::Italy | Self::Uk => 1,
+        }
+    }
+
+    pub(crate) const fn is_tarmac(self) -> bool {
+        matches!(self, Self::France | Self::Italy)
+    }
+
+    pub(crate) const fn uses_gravel_dust_wake(self) -> bool {
+        matches!(
+            self,
+            Self::Finland | Self::Greece | Self::Australia | Self::Kenya | Self::Uk
+        )
+    }
+
+    pub(crate) const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Finland),
+            1 => Some(Self::Greece),
+            2 => Some(Self::France),
+            3 => Some(Self::Sweden),
+            4 => Some(Self::Australia),
+            5 => Some(Self::Kenya),
+            6 => Some(Self::Italy),
+            7 => Some(Self::Uk),
             _ => None,
         }
     }
 
-    pub(crate) fn calendar_id(self) -> (&'static str, u8) {
+    pub(crate) const fn index(self) -> usize {
         match self {
-            Self::Finland => ("fin", 1),
-            Self::Finland2 => ("fin", 2),
-            Self::Finland3 => ("fin", 3),
-            Self::Finland4 => ("fin", 4),
-            Self::Finland5 => ("fin", 5),
-            Self::Finland6 => ("fin", 6),
-            Self::Finland7 => ("fin", 7),
-            Self::Finland8 => ("fin", 8),
-            Self::Finland9 => ("fin", 9),
-            Self::Finland10 => ("fin", 10),
-            Self::Greece => ("gre", 1),
-            Self::Greece2 => ("gre", 2),
-            Self::Greece3 => ("gre", 3),
-            Self::Greece4 => ("gre", 4),
-            Self::Greece5 => ("gre", 5),
-            Self::Greece6 => ("gre", 6),
-            Self::Greece7 => ("gre", 7),
-            Self::Greece8 => ("gre", 8),
-            Self::Greece9 => ("gre", 9),
-            Self::Greece10 => ("gre", 10),
-            Self::Greece11 => ("gre", 11),
-            Self::France => ("fra", 1),
-            Self::Sweden => ("swe", 1),
-            Self::Australia => ("aus", 1),
-            Self::Kenya => ("ken", 1),
-            Self::Italy => ("ita", 1),
-            Self::Uk => ("uk", 1),
+            Self::Finland => 0,
+            Self::Greece => 1,
+            Self::France => 2,
+            Self::Sweden => 3,
+            Self::Australia => 4,
+            Self::Kenya => 5,
+            Self::Italy => 6,
+            Self::Uk => 7,
         }
     }
 
+    pub(crate) fn from_cli_prefix(prefix: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.cli_prefix() == prefix)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Stage {
+    pub rally: RallyCountry,
+    pub number: u8,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self::FINLAND
+    }
+}
+
+impl serde::Serialize for Stage {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        if self.number <= 1 {
+            serializer.serialize_str(self.rally.cli_prefix())
+        } else {
+            serializer.serialize_str(&format!("{}{}", self.rally.cli_prefix(), self.number))
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Stage {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_serde_key(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("spéciale inconnue : {raw:?}")))
+    }
+}
+
+impl Stage {
+    pub(crate) const FINLAND: Self = Self::new(RallyCountry::Finland, 1);
+    pub(crate) const GREECE: Self = Self::new(RallyCountry::Greece, 1);
+    pub(crate) const FRANCE: Self = Self::new(RallyCountry::France, 1);
+    pub(crate) const SWEDEN: Self = Self::new(RallyCountry::Sweden, 1);
+    pub(crate) const AUSTRALIA: Self = Self::new(RallyCountry::Australia, 1);
+    pub(crate) const KENYA: Self = Self::new(RallyCountry::Kenya, 1);
+    pub(crate) const ITALY: Self = Self::new(RallyCountry::Italy, 1);
+    pub(crate) const UK: Self = Self::new(RallyCountry::Uk, 1);
+
+    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1, sweden-1, australia-1, kenya-1, italy-1, uk-1";
+
+    pub(crate) const fn new(rally: RallyCountry, number: u8) -> Self {
+        Self { rally, number }
+    }
+
+    pub(crate) const fn is_supported(self) -> bool {
+        self.number >= 1 && self.number <= self.rally.supported_stage_count()
+    }
+
+    pub(crate) fn from_serde_key(key: &str) -> Option<Self> {
+        let split = key.find(|c: char| c.is_ascii_digit()).unwrap_or(key.len());
+        let (prefix, digits) = key.split_at(split);
+        let rally = RallyCountry::from_cli_prefix(prefix)?;
+        let number = if digits.is_empty() {
+            1
+        } else {
+            digits.parse::<u8>().ok()?
+        };
+        if number == 0 || number > rally.stage_count() {
+            return None;
+        }
+        Some(Self::new(rally, number))
+    }
+
+    pub(crate) fn from_cli_id(id: &str) -> Option<Self> {
+        let (prefix, num_str) = id.split_once('-')?;
+        let rally = RallyCountry::from_cli_prefix(prefix)?;
+        let number = num_str.parse::<u8>().ok()?;
+        let stage = Self::new(rally, number);
+        stage.is_supported().then_some(stage)
+    }
+
+    pub(crate) const fn calendar_id(self) -> (&'static str, u8) {
+        (self.rally.code(), self.number)
+    }
+
     pub fn is_finland(&self) -> bool {
-        *self == Self::Finland
+        *self == Self::FINLAND
     }
 
     pub fn is_finland_stage(self) -> bool {
-        matches!(
-            self,
-            Self::Finland
-                | Self::Finland2
-                | Self::Finland3
-                | Self::Finland4
-                | Self::Finland5
-                | Self::Finland6
-                | Self::Finland7
-                | Self::Finland8
-                | Self::Finland9
-                | Self::Finland10
-        )
+        self.rally == RallyCountry::Finland
     }
 
     pub fn is_greece_stage(self) -> bool {
-        matches!(
-            self,
-            Self::Greece
-                | Self::Greece2
-                | Self::Greece3
-                | Self::Greece4
-                | Self::Greece5
-                | Self::Greece6
-                | Self::Greece7
-                | Self::Greece8
-                | Self::Greece9
-                | Self::Greece10
-                | Self::Greece11
-        )
+        self.rally == RallyCountry::Greece
     }
 
     pub fn is_tarmac_stage(self) -> bool {
-        matches!(self, Self::France | Self::Italy)
+        self.rally.is_tarmac()
     }
 
     pub fn uses_gravel_dust_wake(self) -> bool {
-        self.is_finland_stage()
-            || self.is_greece_stage()
-            || matches!(self, Self::Australia | Self::Kenya | Self::Uk)
+        self.rally.uses_gravel_dust_wake()
     }
 
     pub(crate) fn default_206_setup(self) -> CarSetup {
-        match self {
-            Self::Finland
-            | Self::Finland2
-            | Self::Finland3
-            | Self::Finland4
-            | Self::Finland5
-            | Self::Finland6
-            | Self::Finland7
-            | Self::Finland8
-            | Self::Finland9
-            | Self::Finland10 => CarSetup::stock(Tires::DryGravel, -20, 5, 15, -1, false),
-            Self::Greece
-            | Self::Greece2
-            | Self::Greece3
-            | Self::Greece4
-            | Self::Greece5
-            | Self::Greece6
-            | Self::Greece7
-            | Self::Greece8
-            | Self::Greece9
-            | Self::Greece10
-            | Self::Greece11 => CarSetup::stock(Tires::DryGravel, -25, 5, 15, -1, false),
-            Self::France => CarSetup::stock(Tires::DryTarmac, -35, 15, 15, -1, true),
-            Self::Sweden => CarSetup::stock(Tires::Snow, -25, 0, 10, -1, false),
-            Self::Australia => CarSetup::stock(Tires::DryGravel, -25, 0, 15, -1, false),
-            Self::Kenya => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
-            Self::Italy => CarSetup::stock(Tires::DryTarmac, -40, 15, 20, -1, true),
-            Self::Uk => CarSetup::stock(Tires::DryMud, -25, 5, 15, -1, false),
+        match self.rally {
+            RallyCountry::Finland => CarSetup::stock(Tires::DryGravel, -20, 5, 15, -1, false),
+            RallyCountry::Greece => CarSetup::stock(Tires::DryGravel, -25, 5, 15, -1, false),
+            RallyCountry::France => CarSetup::stock(Tires::DryTarmac, -35, 15, 15, -1, true),
+            RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -25, 0, 10, -1, false),
+            RallyCountry::Australia => CarSetup::stock(Tires::DryGravel, -25, 0, 15, -1, false),
+            RallyCountry::Kenya => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
+            RallyCountry::Italy => CarSetup::stock(Tires::DryTarmac, -40, 15, 20, -1, true),
+            RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -25, 5, 15, -1, false),
         }
     }
 
     pub(crate) fn default_car_setup(self, id: Option<&str>, tires: Tires) -> CarSetup {
         match id {
             None | Some(DEFAULT_CAR) => self.default_206_setup(),
-            Some("stratos") => match self {
-                Self::France | Self::Italy => CarSetup::stock(Tires::DryTarmac, -25, 10, 20, -1, true),
-                Self::Sweden => CarSetup::stock(Tires::Snow, -15, 5, 15, -1, false),
-                Self::Uk => CarSetup::stock(Tires::DryMud, -25, 5, 20, -1, false),
-                Self::Finland
-                | Self::Finland2
-                | Self::Finland3
-                | Self::Finland4
-                | Self::Finland5
-                | Self::Finland6
-                | Self::Finland7
-                | Self::Finland8
-                | Self::Finland9
-                | Self::Finland10
-                | Self::Greece
-                | Self::Greece2
-                | Self::Greece3
-                | Self::Greece4
-                | Self::Greece5
-                | Self::Greece6
-                | Self::Greece7
-                | Self::Greece8
-                | Self::Greece9
-                | Self::Greece10
-                | Self::Greece11
-                | Self::Australia
-                | Self::Kenya => CarSetup::stock(Tires::DryGravel, -25, 5, 20, -1, false),
+            Some("stratos") => match self.rally {
+                RallyCountry::France | RallyCountry::Italy => {
+                    CarSetup::stock(Tires::DryTarmac, -25, 10, 20, -1, true)
+                }
+                RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -15, 5, 15, -1, false),
+                RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -25, 5, 20, -1, false),
+                RallyCountry::Finland
+                | RallyCountry::Greece
+                | RallyCountry::Australia
+                | RallyCountry::Kenya => CarSetup::stock(Tires::DryGravel, -25, 5, 20, -1, false),
             },
-            Some("impreza") => match self {
-                Self::France | Self::Italy => CarSetup::stock(Tires::DryTarmac, -15, 10, 20, -1, true),
-                Self::Sweden => CarSetup::stock(Tires::Snow, -15, 5, 15, -1, false),
-                Self::Uk => CarSetup::stock(Tires::DryMud, -15, 5, 15, -1, false),
-                Self::Finland
-                | Self::Finland2
-                | Self::Finland3
-                | Self::Finland4
-                | Self::Finland5
-                | Self::Finland6
-                | Self::Finland7
-                | Self::Finland8
-                | Self::Finland9
-                | Self::Finland10
-                | Self::Greece
-                | Self::Greece2
-                | Self::Greece3
-                | Self::Greece4
-                | Self::Greece5
-                | Self::Greece6
-                | Self::Greece7
-                | Self::Greece8
-                | Self::Greece9
-                | Self::Greece10
-                | Self::Greece11
-                | Self::Australia
-                | Self::Kenya => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
+            Some("impreza") => match self.rally {
+                RallyCountry::France | RallyCountry::Italy => {
+                    CarSetup::stock(Tires::DryTarmac, -15, 10, 20, -1, true)
+                }
+                RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -15, 5, 15, -1, false),
+                RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -15, 5, 15, -1, false),
+                RallyCountry::Finland
+                | RallyCountry::Greece
+                | RallyCountry::Australia
+                | RallyCountry::Kenya => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
             },
-            Some("mini") => match self {
-                Self::France | Self::Italy => CarSetup::stock(Tires::DryTarmac, -25, 5, 15, -1, false),
-                Self::Sweden => CarSetup::stock(Tires::Snow, -20, 10, 15, -1, false),
-                Self::Uk => CarSetup::stock(Tires::DryMud, -20, 10, 15, -1, false),
-                Self::Finland
-                | Self::Finland2
-                | Self::Finland3
-                | Self::Finland4
-                | Self::Finland5
-                | Self::Finland6
-                | Self::Finland7
-                | Self::Finland8
-                | Self::Finland9
-                | Self::Finland10
-                | Self::Greece
-                | Self::Greece2
-                | Self::Greece3
-                | Self::Greece4
-                | Self::Greece5
-                | Self::Greece6
-                | Self::Greece7
-                | Self::Greece8
-                | Self::Greece9
-                | Self::Greece10
-                | Self::Greece11
-                | Self::Australia
-                | Self::Kenya => CarSetup::stock(Tires::DryGravel, -20, 10, 15, -1, false),
+            Some("mini") => match self.rally {
+                RallyCountry::France | RallyCountry::Italy => {
+                    CarSetup::stock(Tires::DryTarmac, -25, 5, 15, -1, false)
+                }
+                RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -20, 10, 15, -1, false),
+                RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -20, 10, 15, -1, false),
+                RallyCountry::Finland
+                | RallyCountry::Greece
+                | RallyCountry::Australia
+                | RallyCountry::Kenya => CarSetup::stock(Tires::DryGravel, -20, 10, 15, -1, false),
             },
             Some(_) => CarSetup::with_tires(tires),
         }
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Finland => "Finlande 1",
-            Self::Finland2 => "Finlande 2",
-            Self::Finland3 => "Finlande 3",
-            Self::Finland4 => "Finlande 4",
-            Self::Finland5 => "Finlande 5",
-            Self::Finland6 => "Finlande 6",
-            Self::Finland7 => "Finlande 7",
-            Self::Finland8 => "Finlande 8",
-            Self::Finland9 => "Finlande 9",
-            Self::Finland10 => "Finlande 10",
-            Self::Greece => "Grèce 1",
-            Self::Greece2 => "Grèce 2",
-            Self::Greece3 => "Grèce 3",
-            Self::Greece4 => "Grèce 4",
-            Self::Greece5 => "Grèce 5",
-            Self::Greece6 => "Grèce 6",
-            Self::Greece7 => "Grèce 7",
-            Self::Greece8 => "Grèce 8",
-            Self::Greece9 => "Grèce 9",
-            Self::Greece10 => "Grèce 10",
-            Self::Greece11 => "Grèce 11",
-            Self::France => "France 1",
-            Self::Sweden => "Suède 1",
-            Self::Australia => "Australie 1",
-            Self::Kenya => "Kenya 1",
-            Self::Italy => "Italie 1",
-            Self::Uk => "Royaume-Uni 1",
+    pub fn name(self) -> String {
+        format!("{} {}", self.rally.display_name(), self.number)
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct StageSurfacesFile {
+    countries: BTreeMap<String, CountrySurfaces>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CountrySurfaces {
+    #[serde(default)]
+    default: BTreeMap<String, String>,
+    #[serde(default)]
+    stages: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+const EMBEDDED_STAGE_SURFACES_JSON: &str = include_str!("../../data/stage_surfaces.json");
+
+fn stage_surfaces_table() -> &'static StageSurfacesFile {
+    static TABLE: OnceLock<StageSurfacesFile> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        serde_json::from_str(EMBEDDED_STAGE_SURFACES_JSON)
+            .expect("embedded data/stage_surfaces.json must be valid JSON")
+    })
+}
+
+fn surface_remaps_for(stage: Stage) -> Vec<(u16, u16)> {
+    let table = stage_surfaces_table();
+    let Some(country) = table.countries.get(stage.rally.code()) else {
+        return Vec::new();
+    };
+    let mut merged: BTreeMap<u16, u16> = BTreeMap::new();
+    for (orig, target_name) in &country.default {
+        if let (Ok(orig_id), Some(target_id)) = (
+            orig.parse::<u16>(),
+            terrain::SurfaceKind::id_from_name(target_name),
+        ) {
+            merged.insert(orig_id, target_id);
         }
     }
+    let stage_key = stage.number.to_string();
+    if let Some(overrides) = country.stages.get(&stage_key) {
+        for (orig, target_name) in overrides {
+            if let (Ok(orig_id), Some(target_id)) = (
+                orig.parse::<u16>(),
+                terrain::SurfaceKind::id_from_name(target_name),
+            ) {
+                merged.insert(orig_id, target_id);
+            }
+        }
+    }
+    merged.into_iter().collect()
 }
 
 // The PC track uses +X as screen right when looking along +Z.
@@ -380,39 +427,13 @@ pub(super) struct DriveData {
 impl DriveData {
     #[cfg(test)]
     pub(crate) fn load(game: &Path, timed: bool) -> Result<Self> {
-        Self::load_installed(game, timed, Stage::Finland)
+        Self::load_installed(game, timed, Stage::FINLAND)
     }
 
     pub(crate) fn load_installed(game: &Path, timed: bool, selected: Stage) -> Result<Self> {
-        let (country, prefix, number) = match selected {
-            Stage::Finland => ("Finland", "fin", 1),
-            Stage::Finland2 => ("Finland", "fin", 2),
-            Stage::Finland3 => ("Finland", "fin", 3),
-            Stage::Finland4 => ("Finland", "fin", 4),
-            Stage::Finland5 => ("Finland", "fin", 5),
-            Stage::Finland6 => ("Finland", "fin", 6),
-            Stage::Finland7 => ("Finland", "fin", 7),
-            Stage::Finland8 => ("Finland", "fin", 8),
-            Stage::Finland9 => ("Finland", "fin", 9),
-            Stage::Finland10 => ("Finland", "fin", 10),
-            Stage::Greece => ("Greece", "gre", 1),
-            Stage::Greece2 => ("Greece", "gre", 2),
-            Stage::Greece3 => ("Greece", "gre", 3),
-            Stage::Greece4 => ("Greece", "gre", 4),
-            Stage::Greece5 => ("Greece", "gre", 5),
-            Stage::Greece6 => ("Greece", "gre", 6),
-            Stage::Greece7 => ("Greece", "gre", 7),
-            Stage::Greece8 => ("Greece", "gre", 8),
-            Stage::Greece9 => ("Greece", "gre", 9),
-            Stage::Greece10 => ("Greece", "gre", 10),
-            Stage::Greece11 => ("Greece", "gre", 11),
-            Stage::France => ("France", "fra", 1),
-            Stage::Sweden => ("Sweden", "swe", 1),
-            Stage::Australia => ("Aus", "aus", 1),
-            Stage::Kenya => ("Kenya", "ken", 1),
-            Stage::Italy => ("Italy", "ita", 1),
-            Stage::Uk => ("Uk", "uk", 1),
-        };
+        let country = selected.rally.folder();
+        let prefix = selected.rally.code();
+        let number = selected.number;
         let root = game.join("Game/Tracks").join(country);
         let archive_name = format!("{prefix}{number:02}hi.bfl");
         let bytes = decode(&root.join(&archive_name))?;
@@ -428,127 +449,20 @@ impl DriveData {
         let (mut stage, mut obstacles) = StageModel::load(&entries, &archive(&textures)?)?;
         let mut collision = collision_mesh(entry("hpc")?)?;
         // Keep PC identifiers scoped to the stage that supplied them.
-        let surfaces: &[(u16, u16)] = match selected {
-            Stage::Finland | Stage::Finland4 => &[],
-            Stage::Finland2 => &[
-                (23, 22),
-                (37, 38),
-                (45, terrain::ROCK),
-                (49, 47),
-                (59, terrain::DEEP_WATER),
-                (79, 21),
-            ],
-            Stage::Finland3 => &[(36, 22), (76, 26)],
-            Stage::Finland5 => &[
-                (36, 22),
-                (37, 38),
-                (45, terrain::ROCK),
-                (49, 47),
-                (59, terrain::DEEP_WATER),
-                (79, 21),
-            ],
-            Stage::Finland6 => &[(45, terrain::ROCK), (81, 48)],
-            Stage::Finland7 => &[
-                (45, terrain::ROCK),
-                (59, terrain::DEEP_WATER),
-                (79, 21),
-                (90, 47),
-            ],
-            Stage::Finland8 => &[
-                (36, 22),
-                (37, 38),
-                (45, terrain::ROCK),
-                (49, 47),
-                (59, terrain::DEEP_WATER),
-            ],
-            Stage::Finland9 => &[
-                (45, terrain::ROCK),
-                (79, 21),
-                (81, 48),
-                (89, terrain::DEEP_WATER),
-                (90, 47),
-            ],
-            Stage::Finland10 => &[(31, 26), (45, terrain::ROCK)],
-            Stage::Greece
-            | Stage::Greece2
-            | Stage::Greece3
-            | Stage::Greece4
-            | Stage::Greece5
-            | Stage::Greece6
-            | Stage::Greece7
-            | Stage::Greece8
-            | Stage::Greece9
-            | Stage::Greece10
-            | Stage::Greece11 => &[
-                (3, 13),
-                (4, 13),
-                (5, 13),
-                (6, 19),
-                (7, 19),
-                (8, 13),
-                (9, 13),
-                (10, 19),
-                (11, 26),
-                (12, 19),
-                (25, 48),
-                (27, 48),
-                (30, 48),
-                (31, 38),
-                (35, 48),
-                (36, 22),
-                (39, terrain::SOIL_GRASS_EDGE_A),
-                (40, terrain::SOIL_GRASS_EDGE_A),
-                (44, terrain::SOIL_GRASS_EDGE_A),
-                (45, terrain::ROCK),
-                (72, terrain::SOIL_GRASS_EDGE_A),
-                (77, terrain::SOIL_GRASS_EDGE_A),
-                (81, terrain::SOIL_GRASS_EDGE_B),
-            ],
-            Stage::France => &[(0, terrain::ASPHALT)],
-            Stage::Sweden => &[
-                (45, terrain::ROCK),
-                (62, terrain::GRAINY_SNOW),
-                (63, terrain::PACKED_SNOW),
-                (66, terrain::SNOW_BANK),
-                (68, terrain::SNOW_FIELD),
-                (82, terrain::SNOW_SCRUB),
-            ],
-            Stage::Australia => &[
-                (2, terrain::GRAVEL_ROAD_A),
-                (25, terrain::SOIL_GRASS_EDGE_B),
-                (33, terrain::SOIL_GRASS_EDGE_B),
-                (42, terrain::SOIL_SHOULDER_A),
-                (83, terrain::SOIL_SHOULDER_A),
-            ],
-            Stage::Kenya => &[
-                (0, terrain::ASPHALT),
-                (3, terrain::GRAVEL_ROAD_A),
-                (16, terrain::SOIL_SHOULDER_B),
-                (17, terrain::SOIL_SHOULDER_A),
-                (24, terrain::SOIL_GRASS_EDGE_A),
-                (51, terrain::SOIL_GRASS_EDGE_B),
-                (52, terrain::SOIL_SHOULDER_B),
-                (93, terrain::GRAVEL_ROAD_A),
-            ],
-            Stage::Italy => &[
-                (0, terrain::ASPHALT),
-                (11, terrain::SOIL_GRASS_EDGE_A),
-                (45, terrain::ROCK),
-            ],
-            Stage::Uk => &[
-                (0, terrain::ASPHALT),
-                (24, terrain::GRASS_VERGE_A),
-                (80, terrain::SOIL_SHOULDER_C),
-                (89, terrain::DEEP_WATER),
-                (90, terrain::SOIL_SHOULDER_C),
-            ],
-        };
-        for &(original, surface) in surfaces {
+        for (original, surface) in surface_remaps_for(selected) {
             if let Some(faces) = collision.surfaces.remove(&original) {
                 collision.surfaces.entry(surface).or_default().extend(faces);
             }
         }
         let mut terrain = Terrain::new(collision);
+        let unknown_surfaces = terrain.unknown_surface_ids();
+        if !unknown_surfaces.is_empty() && std::env::var_os("CMR2_VERBOSE").is_some() {
+            eprintln!(
+                "Spéciale PC {} : identifiants de surface HPC non mappés : {:?}",
+                selected.name(),
+                unknown_surfaces
+            );
+        }
         terrain.set_road_cables(std::mem::take(&mut stage.road_cables));
         let uncovered = stage.add_uncovered_terrain_slopes(&terrain, &mut obstacles)?;
         if std::env::var_os("CMR2_VERBOSE").is_some() {
@@ -595,7 +509,7 @@ impl DriveData {
             None
         };
         Ok(Self {
-            stage_label: selected.name().to_owned(),
+            stage_label: selected.name(),
             stage,
             installed_stage: Some(selected),
             sdk_asphalt: false,
@@ -611,10 +525,12 @@ impl DriveData {
 
     pub(crate) fn setup_stage(&self, id: Option<&str>) -> Stage {
         self.installed_stage.unwrap_or_else(|| {
-            if self.sdk_asphalt && matches!(id, None | Some(DEFAULT_CAR) | Some("stratos")) {
-                Stage::France
+            if self.sdk_asphalt
+                && matches!(id, None | Some(DEFAULT_CAR) | Some("stratos") | Some("impreza"))
+            {
+                Stage::FRANCE
             } else {
-                Stage::Finland
+                Stage::FINLAND
             }
         })
     }
@@ -705,7 +621,7 @@ pub(crate) async fn run_frontend(
     initial_car: Option<PersistentCarState>,
 ) -> Result<Option<RaceResult>> {
     if overlay.stage_label.is_empty() {
-        overlay.stage_label = stage.name().to_owned();
+        overlay.stage_label = stage.name();
     }
     if let Some(id) = id {
         overlay.vehicle_label = id.to_owned();
@@ -716,7 +632,7 @@ pub(crate) async fn run_frontend(
         Err(error) => Err(error),
     };
     if let Err(error) = &result {
-        frame_log::launch_failure(id, stage.name(), timed, error.as_ref());
+        frame_log::launch_failure(id, &stage.name(), timed, error.as_ref());
     }
     result
 }
@@ -766,5 +682,98 @@ pub(crate) fn check_car(game: &Path, id: &str) -> Result<()> {
     package.validate_assets(game)?;
     println!("{} ({id}) : dossier SDK valide", package.vehicle.name);
     Ok(())
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    #[test]
+    fn stage_serde_round_trip() {
+        for (key, expected) in [
+            ("finland", Stage::FINLAND),
+            ("finland10", Stage::new(RallyCountry::Finland, 10)),
+            ("greece11", Stage::new(RallyCountry::Greece, 11)),
+            ("france", Stage::FRANCE),
+            ("france2", Stage::new(RallyCountry::France, 2)),
+            ("uk", Stage::UK),
+        ] {
+            let parsed: Stage = serde_json::from_str(&format!("\"{key}\""))
+                .unwrap_or_else(|e| panic!("failed to parse {key}: {e}"));
+            assert_eq!(parsed, expected);
+            let encoded = serde_json::to_string(&parsed).unwrap();
+            assert_eq!(encoded, format!("\"{key}\""));
+        }
+        assert!(serde_json::from_str::<Stage>("\"finland0\"").is_err());
+        assert!(serde_json::from_str::<Stage>("\"finland11\"").is_err());
+        assert!(serde_json::from_str::<Stage>("\"unknown\"").is_err());
+    }
+
+    #[test]
+    fn stage_cli_ids_resolve_supported_stages() {
+        assert_eq!(Stage::from_cli_id("finland-1"), Some(Stage::FINLAND));
+        assert_eq!(
+            Stage::from_cli_id("finland-10"),
+            Some(Stage::new(RallyCountry::Finland, 10))
+        );
+        assert_eq!(Stage::from_cli_id("greece-1"), Some(Stage::GREECE));
+        assert_eq!(
+            Stage::from_cli_id("greece-11"),
+            Some(Stage::new(RallyCountry::Greece, 11))
+        );
+        assert_eq!(Stage::from_cli_id("france-1"), Some(Stage::FRANCE));
+        assert_eq!(Stage::from_cli_id("sweden-1"), Some(Stage::SWEDEN));
+        assert_eq!(Stage::from_cli_id("australia-1"), Some(Stage::AUSTRALIA));
+        assert_eq!(Stage::from_cli_id("kenya-1"), Some(Stage::KENYA));
+        assert_eq!(Stage::from_cli_id("italy-1"), Some(Stage::ITALY));
+        assert_eq!(Stage::from_cli_id("uk-1"), Some(Stage::UK));
+        assert_eq!(Stage::from_cli_id("france-2"), None);
+        assert_eq!(Stage::from_cli_id("unknown"), None);
+    }
+
+    #[test]
+    fn stage_surfaces_json_is_valid() {
+        let table = stage_surfaces_table();
+        for rally in RallyCountry::ALL {
+            let country = table
+                .countries
+                .get(rally.code())
+                .unwrap_or_else(|| panic!("missing country {} in stage_surfaces.json", rally.code()));
+            for (orig, target) in &country.default {
+                orig.parse::<u16>()
+                    .unwrap_or_else(|_| panic!("invalid surface id {orig:?} in {}", rally.code()));
+                assert!(
+                    terrain::SurfaceKind::id_from_name(target).is_some(),
+                    "unknown target surface {target:?} in {}",
+                    rally.code()
+                );
+            }
+            for (stage_num, overrides) in &country.stages {
+                let n: u8 = stage_num
+                    .parse()
+                    .unwrap_or_else(|_| panic!("invalid stage number {stage_num:?} in {}", rally.code()));
+                assert!(n >= 1 && n <= rally.stage_count());
+                for (orig, target) in overrides {
+                    orig.parse::<u16>().unwrap_or_else(|_| {
+                        panic!("invalid surface id {orig:?} in {} stage {n}", rally.code())
+                    });
+                    assert!(
+                        terrain::SurfaceKind::id_from_name(target).is_some(),
+                        "unknown target surface {target:?} in {} stage {n}",
+                        rally.code()
+                    );
+                }
+            }
+        }
+        assert_eq!(surface_remaps_for(Stage::FINLAND).len(), 0);
+        assert_eq!(surface_remaps_for(Stage::new(RallyCountry::Finland, 2)).len(), 6);
+        assert_eq!(surface_remaps_for(Stage::GREECE).len(), 23);
+        assert_eq!(surface_remaps_for(Stage::FRANCE), vec![(0, terrain::ASPHALT)]);
+        assert_eq!(surface_remaps_for(Stage::SWEDEN).len(), 6);
+        assert_eq!(surface_remaps_for(Stage::AUSTRALIA).len(), 5);
+        assert_eq!(surface_remaps_for(Stage::KENYA).len(), 8);
+        assert_eq!(surface_remaps_for(Stage::ITALY).len(), 3);
+        assert_eq!(surface_remaps_for(Stage::UK).len(), 5);
+    }
 }
 

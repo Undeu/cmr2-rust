@@ -106,9 +106,9 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
 fn steering_assist_stays_stable_on_the_france_start() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
-    let data = DriveData::load_installed(&game, true, Stage::France)?;
+    let data = DriveData::load_installed(&game, true, Stage::FRANCE)?;
     let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
-    let setup = Stage::France.default_206_setup();
+    let setup = Stage::FRANCE.default_206_setup();
     let (geometry, _) = package.model_for_tires(setup.tires)?;
     let mut axles = geometry.axles;
     axles.apply_suspension_setup(setup);
@@ -159,23 +159,23 @@ fn drives_with_distributed_footprint_on_installed_stages() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
     for stage in [
-        Stage::France,
-        Stage::Finland,
-        Stage::Finland2,
-        Stage::Finland3,
-        Stage::Finland4,
-        Stage::Finland5,
-        Stage::Finland6,
-        Stage::Finland7,
-        Stage::Finland8,
-        Stage::Finland9,
-        Stage::Finland10,
-        Stage::Greece,
-        Stage::Sweden,
-        Stage::Australia,
-        Stage::Kenya,
-        Stage::Italy,
-        Stage::Uk,
+        Stage::FRANCE,
+        Stage::FINLAND,
+        Stage::new(crate::drive::RallyCountry::Finland, 2),
+        Stage::new(crate::drive::RallyCountry::Finland, 3),
+        Stage::new(crate::drive::RallyCountry::Finland, 4),
+        Stage::new(crate::drive::RallyCountry::Finland, 5),
+        Stage::new(crate::drive::RallyCountry::Finland, 6),
+        Stage::new(crate::drive::RallyCountry::Finland, 7),
+        Stage::new(crate::drive::RallyCountry::Finland, 8),
+        Stage::new(crate::drive::RallyCountry::Finland, 9),
+        Stage::new(crate::drive::RallyCountry::Finland, 10),
+        Stage::GREECE,
+        Stage::SWEDEN,
+        Stage::AUSTRALIA,
+        Stage::KENYA,
+        Stage::ITALY,
+        Stage::UK,
     ] {
         let data = DriveData::load_installed(&game, true, stage)?;
         let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
@@ -252,9 +252,9 @@ fn drives_with_distributed_footprint_on_installed_stages() -> Result<()> {
 fn greece_1_bush_passage_stays_fast_and_soft() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
-    let data = DriveData::load_installed(&game, true, Stage::Greece)?;
+    let data = DriveData::load_installed(&game, true, Stage::GREECE)?;
     let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
-    let setup = Stage::Greece.default_206_setup();
+    let setup = Stage::GREECE.default_206_setup();
     let (geometry, _) = package.model_for_tires(setup.tires)?;
     let mut axles = geometry.axles;
     axles.apply_suspension_setup(setup);
@@ -863,33 +863,33 @@ fn collisions_on_installed_finland() -> Result<()> {
 fn installed_ground_textures_supply_particle_colors() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     for stage in [
-        Stage::Finland,
-        Stage::Finland2,
-        Stage::Finland3,
-        Stage::Finland4,
-        Stage::Finland5,
-        Stage::Finland6,
-        Stage::Finland7,
-        Stage::Finland8,
-        Stage::Finland9,
-        Stage::Finland10,
-        Stage::Greece,
-        Stage::Greece2,
-        Stage::Greece3,
-        Stage::Greece4,
-        Stage::Greece5,
-        Stage::Greece6,
-        Stage::Greece7,
-        Stage::Greece8,
-        Stage::Greece9,
-        Stage::Greece10,
-        Stage::Greece11,
-        Stage::France,
-        Stage::Sweden,
-        Stage::Australia,
-        Stage::Kenya,
-        Stage::Italy,
-        Stage::Uk,
+        Stage::FINLAND,
+        Stage::new(crate::drive::RallyCountry::Finland, 2),
+        Stage::new(crate::drive::RallyCountry::Finland, 3),
+        Stage::new(crate::drive::RallyCountry::Finland, 4),
+        Stage::new(crate::drive::RallyCountry::Finland, 5),
+        Stage::new(crate::drive::RallyCountry::Finland, 6),
+        Stage::new(crate::drive::RallyCountry::Finland, 7),
+        Stage::new(crate::drive::RallyCountry::Finland, 8),
+        Stage::new(crate::drive::RallyCountry::Finland, 9),
+        Stage::new(crate::drive::RallyCountry::Finland, 10),
+        Stage::GREECE,
+        Stage::new(crate::drive::RallyCountry::Greece, 2),
+        Stage::new(crate::drive::RallyCountry::Greece, 3),
+        Stage::new(crate::drive::RallyCountry::Greece, 4),
+        Stage::new(crate::drive::RallyCountry::Greece, 5),
+        Stage::new(crate::drive::RallyCountry::Greece, 6),
+        Stage::new(crate::drive::RallyCountry::Greece, 7),
+        Stage::new(crate::drive::RallyCountry::Greece, 8),
+        Stage::new(crate::drive::RallyCountry::Greece, 9),
+        Stage::new(crate::drive::RallyCountry::Greece, 10),
+        Stage::new(crate::drive::RallyCountry::Greece, 11),
+        Stage::FRANCE,
+        Stage::SWEDEN,
+        Stage::AUSTRALIA,
+        Stage::KENYA,
+        Stage::ITALY,
+        Stage::UK,
     ] {
         let data = DriveData::load_installed(&game, false, stage)?;
         let colors = ground_color::GroundColors::new(&data.stage.ground)?;
@@ -929,11 +929,11 @@ fn loads_installed_finland_3_and_4_and_follows_route_to_finish() -> Result<()> {
     let finhit = decode(&game.join("Game/Tracks/Finland/finhit.bfl"))?;
     let finhit_entries = archive(&finhit)?;
     let invis_dds = finhit_entries["invis.dds"];
-    for stage in [Stage::Finland3, Stage::Finland4] {
+    for stage in [Stage::new(crate::drive::RallyCountry::Finland, 3), Stage::new(crate::drive::RallyCountry::Finland, 4)] {
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
         assert!(!data.stage.scenery.is_empty());
-        if stage == Stage::Finland3 {
+        if stage == Stage::new(crate::drive::RallyCountry::Finland, 3) {
             assert!(
                 data.stage
                     .ground
@@ -981,12 +981,12 @@ fn loads_installed_finland_3_and_4_and_follows_route_to_finish() -> Result<()> {
 fn loads_installed_finland_5_to_10_and_follows_route_to_finish() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     for stage in [
-        Stage::Finland5,
-        Stage::Finland6,
-        Stage::Finland7,
-        Stage::Finland8,
-        Stage::Finland9,
-        Stage::Finland10,
+        Stage::new(crate::drive::RallyCountry::Finland, 5),
+        Stage::new(crate::drive::RallyCountry::Finland, 6),
+        Stage::new(crate::drive::RallyCountry::Finland, 7),
+        Stage::new(crate::drive::RallyCountry::Finland, 8),
+        Stage::new(crate::drive::RallyCountry::Finland, 9),
+        Stage::new(crate::drive::RallyCountry::Finland, 10),
     ] {
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
@@ -1065,16 +1065,16 @@ fn loads_installed_greece_2_to_11_and_follows_route_to_finish() -> Result<()> {
     let grehit_entries = archive(&grehit)?;
     let gre_invis_dds = grehit_entries["invis.dds"];
     for stage in [
-        Stage::Greece2,
-        Stage::Greece3,
-        Stage::Greece4,
-        Stage::Greece5,
-        Stage::Greece6,
-        Stage::Greece7,
-        Stage::Greece8,
-        Stage::Greece9,
-        Stage::Greece10,
-        Stage::Greece11,
+        Stage::new(crate::drive::RallyCountry::Greece, 2),
+        Stage::new(crate::drive::RallyCountry::Greece, 3),
+        Stage::new(crate::drive::RallyCountry::Greece, 4),
+        Stage::new(crate::drive::RallyCountry::Greece, 5),
+        Stage::new(crate::drive::RallyCountry::Greece, 6),
+        Stage::new(crate::drive::RallyCountry::Greece, 7),
+        Stage::new(crate::drive::RallyCountry::Greece, 8),
+        Stage::new(crate::drive::RallyCountry::Greece, 9),
+        Stage::new(crate::drive::RallyCountry::Greece, 10),
+        Stage::new(crate::drive::RallyCountry::Greece, 11),
     ] {
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
@@ -1094,7 +1094,7 @@ fn loads_installed_greece_2_to_11_and_follows_route_to_finish() -> Result<()> {
             "{} : la voiture spawne dans un obstacle",
             stage.name()
         );
-        if stage == Stage::Greece11 {
+        if stage == Stage::new(crate::drive::RallyCountry::Greece, 11) {
             // Regression check for the overhead Michelin arch (`bar_gy1b` in temp.c3d):
             // the archway under the banner must remain freely drivable.
             let forward = vec3(0.487, 0.0, -0.873).normalize();
@@ -1208,16 +1208,16 @@ fn loads_installed_first_stages_of_other_rallies_and_follows_route_to_finish() -
     let grehit_entries = archive(&grehit)?;
     let gre_invis_dds = grehit_entries["invis.dds"];
     for stage in [
-        Stage::Greece,
-        Stage::Australia,
-        Stage::Kenya,
-        Stage::Italy,
-        Stage::Uk,
+        Stage::GREECE,
+        Stage::AUSTRALIA,
+        Stage::KENYA,
+        Stage::ITALY,
+        Stage::UK,
     ] {
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
         assert!(!data.stage.scenery.is_empty());
-        if stage == Stage::Greece {
+        if stage == Stage::GREECE {
             assert!(
                 data.stage
                     .ground
@@ -1328,7 +1328,7 @@ fn greece_start_cables_italy_cliff_wall_and_uk_sharp_corners_regressions() -> Re
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
 
     // 1. Grèce 1 & Italie 1 : franchissement fluide des câbles de départ sans blocage ni choc rigide.
-    for stage in [Stage::Greece, Stage::Italy] {
+    for stage in [Stage::GREECE, Stage::ITALY] {
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(
             !data.terrain.road_cables().is_empty(),
@@ -1388,8 +1388,8 @@ fn greece_start_cables_italy_cliff_wall_and_uk_sharp_corners_regressions() -> Re
 
     // 2. Italie 1 : mur de soutènement en pierre (bnk2_a) présent dans les obstacles et aucune téléportation falaise.
     {
-        let data = DriveData::load_installed(&game, true, Stage::Italy)?;
-        let setup = Stage::Italy.default_206_setup();
+        let data = DriveData::load_installed(&game, true, Stage::ITALY)?;
+        let setup = Stage::ITALY.default_206_setup();
         let (geometry, _) = package.model_for_tires(setup.tires)?;
         let mut axles = geometry.axles;
         axles.apply_suspension_setup(setup);
@@ -1430,7 +1430,7 @@ fn greece_start_cables_italy_cliff_wall_and_uk_sharp_corners_regressions() -> Re
 
     // 3. Royaume-Uni 1 : coupe à la corde dans les virages serrés (53->54, 155->156, 418->419) jusqu’à l’arrivée.
     {
-        let data = DriveData::load_installed(&game, true, Stage::Uk)?;
+        let data = DriveData::load_installed(&game, true, Stage::UK)?;
         let mut route = data.route.ok_or("Tracé chronométré UK 1 absent")?;
         let mut points = route.polyline_xz();
         // Smoothly cut inside sharp corner vertices (matching real driving lines).
@@ -1475,7 +1475,7 @@ fn greece_start_cables_italy_cliff_wall_and_uk_sharp_corners_regressions() -> Re
 #[ignore = "requiert les données de l’installation PC"]
 fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
-    let data = DriveData::load_installed(&game, true, Stage::France)?;
+    let data = DriveData::load_installed(&game, true, Stage::FRANCE)?;
     assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
     assert!(!data.stage.scenery.is_empty());
     // Single sponsor sheets must show their reverse, and authored pairs must cull it.
@@ -1502,7 +1502,7 @@ fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
     );
     assert_eq!(data.ground.surface, terrain::ASPHALT);
     let textures = decode(&game.join("Game/Cars/206a1.bfl"))?;
-    let setup = Stage::France.default_206_setup();
+    let setup = Stage::FRANCE.default_206_setup();
     let (geometry, _) = load_race_206(&game, &textures, setup.tires)?;
     let mut axles = geometry
         .axles
@@ -1807,8 +1807,8 @@ fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
 fn italy_1_uncovered_embankments_block_car() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
-    let data = DriveData::load_installed(&game, true, Stage::Italy)?;
-    let setup = Stage::Italy.default_206_setup();
+    let data = DriveData::load_installed(&game, true, Stage::ITALY)?;
+    let setup = Stage::ITALY.default_206_setup();
     let (geometry, _) = package.model_for_tires(setup.tires)?;
     let mut axles = geometry.axles;
     axles.apply_suspension_setup(setup);

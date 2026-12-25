@@ -736,7 +736,7 @@ impl Record {
         self.mode == mode
             && self.car.as_deref() == car
             && self.stage == stage
-            && self.course_revision == u8::from(stage == DriveStage::France)
+            && self.course_revision == u8::from(stage == DriveStage::FRANCE)
     }
 }
 
@@ -874,17 +874,17 @@ impl Settings {
         let default_car = crate::drive::DEFAULT_CAR.to_owned();
         if let Some(setup) = self.france_206_setup.take() {
             self.setups
-                .entry((default_car.clone(), DriveStage::France))
+                .entry((default_car.clone(), DriveStage::FRANCE))
                 .or_insert(setup);
         }
         if let Some(setup) = self.sweden_206_setup.take() {
             self.setups
-                .entry((default_car.clone(), DriveStage::Sweden))
+                .entry((default_car.clone(), DriveStage::SWEDEN))
                 .or_insert(setup);
         }
         if self.car_setup != CarSetup::default() {
             self.setups
-                .entry((default_car.clone(), DriveStage::Finland))
+                .entry((default_car.clone(), DriveStage::FINLAND))
                 .or_insert(self.car_setup);
         }
         for (stage, setup) in std::mem::take(&mut self.rally_206_setups) {
@@ -899,9 +899,9 @@ impl Settings {
         }
         for (id, setup) in std::mem::take(&mut self.sdk_setups) {
             let stage = if id == "stratos" {
-                DriveStage::France
+                DriveStage::FRANCE
             } else {
-                DriveStage::Finland
+                DriveStage::FINLAND
             };
             self.setups.entry((id, stage)).or_insert(setup);
         }
@@ -918,13 +918,13 @@ impl Settings {
         let lookup = |s: DriveStage| self.setups.get(&(car_key.to_owned(), s)).copied();
         let found = lookup(stage)
             .or_else(|| {
-                (stage.is_finland_stage() && stage != DriveStage::Finland)
-                    .then(|| lookup(DriveStage::Finland))
+                (stage.is_finland_stage() && stage != DriveStage::FINLAND)
+                    .then(|| lookup(DriveStage::FINLAND))
                     .flatten()
             })
             .or_else(|| {
-                (stage.is_greece_stage() && stage != DriveStage::Greece)
-                    .then(|| lookup(DriveStage::Greece))
+                (stage.is_greece_stage() && stage != DriveStage::GREECE)
+                    .then(|| lookup(DriveStage::GREECE))
                     .flatten()
             })
             .or_else(|| match id {
@@ -932,33 +932,33 @@ impl Settings {
                     .stratos_setups
                     .get(&stage)
                     .or_else(|| {
-                        (stage.is_finland_stage() && stage != DriveStage::Finland)
-                            .then(|| self.stratos_setups.get(&DriveStage::Finland))
+                        (stage.is_finland_stage() && stage != DriveStage::FINLAND)
+                            .then(|| self.stratos_setups.get(&DriveStage::FINLAND))
                             .flatten()
                     })
                     .or_else(|| {
-                        (stage.is_greece_stage() && stage != DriveStage::Greece)
-                            .then(|| self.stratos_setups.get(&DriveStage::Greece))
+                        (stage.is_greece_stage() && stage != DriveStage::GREECE)
+                            .then(|| self.stratos_setups.get(&DriveStage::GREECE))
                             .flatten()
                     })
                     .or_else(|| {
-                        (stage == DriveStage::France)
+                        (stage == DriveStage::FRANCE)
                             .then(|| self.sdk_setups.get("stratos"))
                             .flatten()
                     })
                     .copied(),
-                None | Some(crate::drive::DEFAULT_CAR) => match stage {
-                    DriveStage::France => self.france_206_setup,
-                    DriveStage::Sweden => self.sweden_206_setup,
-                    s if s.is_finland_stage() => {
+                None | Some(crate::drive::DEFAULT_CAR) => match stage.rally {
+                    crate::drive::RallyCountry::France => self.france_206_setup,
+                    crate::drive::RallyCountry::Sweden => self.sweden_206_setup,
+                    crate::drive::RallyCountry::Finland => {
                         (self.car_setup != CarSetup::default()).then_some(self.car_setup)
                     }
-                    other => self
+                    _ => self
                         .rally_206_setups
-                        .get(&other)
+                        .get(&stage)
                         .or_else(|| {
-                            (other.is_greece_stage() && other != DriveStage::Greece)
-                                .then(|| self.rally_206_setups.get(&DriveStage::Greece))
+                            (stage.is_greece_stage() && stage != DriveStage::GREECE)
+                                .then(|| self.rally_206_setups.get(&DriveStage::GREECE))
                                 .flatten()
                         })
                         .copied(),
@@ -981,7 +981,7 @@ impl Settings {
         let target_stage = if id.is_none() || id == Some(crate::drive::DEFAULT_CAR) {
             if stage.is_finland_stage() {
                 self.car_setup = setup;
-                DriveStage::Finland
+                DriveStage::FINLAND
             } else {
                 stage
             }
@@ -1168,36 +1168,10 @@ impl Default for Selection {
 
 impl Selection {
     pub fn drive_stage(&self, stage: usize) -> Option<DriveStage> {
-        match (self.country, stage) {
-            (0, 0) => Some(DriveStage::Finland),
-            (0, 1) => Some(DriveStage::Finland2),
-            (0, 2) => Some(DriveStage::Finland3),
-            (0, 3) => Some(DriveStage::Finland4),
-            (0, 4) => Some(DriveStage::Finland5),
-            (0, 5) => Some(DriveStage::Finland6),
-            (0, 6) => Some(DriveStage::Finland7),
-            (0, 7) => Some(DriveStage::Finland8),
-            (0, 8) => Some(DriveStage::Finland9),
-            (0, 9) => Some(DriveStage::Finland10),
-            (1, 0) => Some(DriveStage::Greece),
-            (1, 1) => Some(DriveStage::Greece2),
-            (1, 2) => Some(DriveStage::Greece3),
-            (1, 3) => Some(DriveStage::Greece4),
-            (1, 4) => Some(DriveStage::Greece5),
-            (1, 5) => Some(DriveStage::Greece6),
-            (1, 6) => Some(DriveStage::Greece7),
-            (1, 7) => Some(DriveStage::Greece8),
-            (1, 8) => Some(DriveStage::Greece9),
-            (1, 9) => Some(DriveStage::Greece10),
-            (1, 10) => Some(DriveStage::Greece11),
-            (2, 0) => Some(DriveStage::France),
-            (3, 0) => Some(DriveStage::Sweden),
-            (4, 0) => Some(DriveStage::Australia),
-            (5, 0) => Some(DriveStage::Kenya),
-            (6, 0) => Some(DriveStage::Italy),
-            (7, 0) => Some(DriveStage::Uk),
-            _ => None,
-        }
+        let rally = crate::drive::RallyCountry::from_index(self.country)?;
+        let number = u8::try_from(stage.checked_add(1)?).ok()?;
+        let candidate = DriveStage::new(rally, number);
+        candidate.is_supported().then_some(candidate)
     }
 
     pub fn is_single_rally(&self) -> bool {

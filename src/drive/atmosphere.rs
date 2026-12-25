@@ -1292,7 +1292,7 @@ mod tests {
     #[test]
     fn midday_sky_is_blue_and_golden_hour_sun_is_warmer() {
         let midday = compute_atmosphere(
-            Some(Stage::France),
+            Some(Stage::FRANCE),
             TimeOfDay::Midday,
             Weather::Clear,
             true,
@@ -1302,7 +1302,7 @@ mod tests {
             None,
         );
         let golden = compute_atmosphere(
-            Some(Stage::France),
+            Some(Stage::FRANCE),
             TimeOfDay::GoldenHour,
             Weather::Clear,
             true,
@@ -1328,7 +1328,7 @@ mod tests {
     #[test]
     fn night_is_dark_and_humid_uk_attenuates_milky_way_clarity() {
         let kenya_night = compute_atmosphere(
-            Some(Stage::Kenya),
+            Some(Stage::KENYA),
             TimeOfDay::Night,
             Weather::Clear,
             true,
@@ -1338,7 +1338,7 @@ mod tests {
             None,
         );
         let uk_mist_night = compute_atmosphere(
-            Some(Stage::Uk),
+            Some(Stage::UK),
             TimeOfDay::Night,
             Weather::Mist,
             true,
@@ -1362,19 +1362,19 @@ mod tests {
         let mut cases = Vec::new();
         for stage in [
             None,
-            Some(Stage::Finland),
-            Some(Stage::Greece),
-            Some(Stage::France),
-            Some(Stage::Sweden),
-            Some(Stage::Australia),
-            Some(Stage::Kenya),
-            Some(Stage::Italy),
-            Some(Stage::Uk),
+            Some(Stage::FINLAND),
+            Some(Stage::GREECE),
+            Some(Stage::FRANCE),
+            Some(Stage::SWEDEN),
+            Some(Stage::AUSTRALIA),
+            Some(Stage::KENYA),
+            Some(Stage::ITALY),
+            Some(Stage::UK),
         ] {
             cases.push((stage, TimeOfDay::Auto, Weather::Clear));
         }
         for time in TimeOfDay::ALL {
-            cases.push((Some(Stage::Finland), time, Weather::Clear));
+            cases.push((Some(Stage::FINLAND), time, Weather::Clear));
         }
         for weather in [
             Weather::Cloudy,
@@ -1384,7 +1384,7 @@ mod tests {
             Weather::Snow(0.72),
             Weather::Snow(1.0),
         ] {
-            cases.push((Some(Stage::Finland), TimeOfDay::Midday, weather));
+            cases.push((Some(Stage::FINLAND), TimeOfDay::Midday, weather));
         }
         for (stage, time, weather) in cases {
             let atmo = compute_atmosphere(stage, time, weather, true, true, 0.0, None, None);
@@ -1408,7 +1408,7 @@ mod tests {
     #[test]
     fn overcast_attenuates_direct_sun_and_keeps_ambient_readable() {
         let clear = compute_atmosphere(
-            Some(Stage::Uk),
+            Some(Stage::UK),
             TimeOfDay::Midday,
             Weather::Clear,
             true,
@@ -1418,7 +1418,7 @@ mod tests {
             None,
         );
         let storm = compute_atmosphere(
-            Some(Stage::Uk),
+            Some(Stage::UK),
             TimeOfDay::Midday,
             Weather::Rain(1.0),
             true,
@@ -1437,7 +1437,7 @@ mod tests {
     fn mountain_horizon_lifts_golden_hour_and_shadows_occluded_sun() {
         let ridge = HorizonProfile::from_bins([9.0_f32; super::super::astronomy::HORIZON_BINS]);
         let golden = compute_atmosphere(
-            Some(Stage::Finland),
+            Some(Stage::FINLAND),
             TimeOfDay::GoldenHour,
             Weather::Clear,
             true,
@@ -1460,7 +1460,7 @@ mod tests {
         // When a manual datetime places the sun at ~5° (below the 9° mountain ridge),
         // direct sunlight must be occluded and the valley drops into pénombre.
         let flat_golden_dt = resolve_stage_datetime(
-            Some(Stage::Finland),
+            Some(Stage::FINLAND),
             TimeOfDay::GoldenHour,
             0.0,
             None,
@@ -1468,7 +1468,7 @@ mod tests {
         )
         .1;
         let occluded = compute_atmosphere(
-            Some(Stage::Finland),
+            Some(Stage::FINLAND),
             TimeOfDay::Auto,
             Weather::Clear,
             true,
@@ -1502,7 +1502,7 @@ mod tests {
             dist * (-(falloff * y0).clamp(0.0, 12.0)).exp() * factor.max(0.0)
         }
 
-        for (stage, elev_deg) in [(Stage::Australia, 2.8_f32), (Stage::Greece, 7.0_f32)] {
+        for (stage, elev_deg) in [(Stage::AUSTRALIA, 2.8_f32), (Stage::GREECE, 7.0_f32)] {
             let atmo = compute_atmosphere(
                 Some(stage),
                 TimeOfDay::Midday,

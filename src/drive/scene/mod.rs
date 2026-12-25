@@ -2137,12 +2137,12 @@ fn sync_shell_preserves_rest_normals_on_undented_and_glass_parts() {
 #[test]
 fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
     assert!(
-        horizon_bowl_top_elev_deg(Some(Stage::Australia))
-            < horizon_bowl_top_elev_deg(Some(Stage::Finland))
+        horizon_bowl_top_elev_deg(Some(Stage::AUSTRALIA))
+            < horizon_bowl_top_elev_deg(Some(Stage::FINLAND))
     );
     assert!(
-        horizon_bowl_top_elev_deg(Some(Stage::Finland))
-            < horizon_bowl_top_elev_deg(Some(Stage::Greece))
+        horizon_bowl_top_elev_deg(Some(Stage::FINLAND))
+            < horizon_bowl_top_elev_deg(Some(Stage::GREECE))
     );
     let cases = [
         (
@@ -2154,7 +2154,7 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
                 max_y: 18.4,
                 mean_y: 0.0,
             },
-            horizon_bowl_params(Some(Stage::Australia)),
+            horizon_bowl_params(Some(Stage::AUSTRALIA)),
             true,
         ),
         (
@@ -2166,7 +2166,7 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
                 max_y: 40.0,
                 mean_y: 5.0,
             },
-            horizon_bowl_params(Some(Stage::Kenya)),
+            horizon_bowl_params(Some(Stage::KENYA)),
             true,
         ),
         (
@@ -2178,7 +2178,7 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
                 max_y: 35.0,
                 mean_y: 8.0,
             },
-            horizon_bowl_params(Some(Stage::Finland)),
+            horizon_bowl_params(Some(Stage::FINLAND)),
             true,
         ),
         (
@@ -2190,7 +2190,7 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
                 max_y: 66.7,
                 mean_y: 25.0,
             },
-            horizon_bowl_params(Some(Stage::Greece)),
+            horizon_bowl_params(Some(Stage::GREECE)),
             true,
         ),
         (
@@ -2202,7 +2202,7 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
                 max_y: 96.9,
                 mean_y: 35.0,
             },
-            horizon_bowl_params(Some(Stage::Italy)),
+            horizon_bowl_params(Some(Stage::ITALY)),
             true,
         ),
         (
@@ -2214,7 +2214,7 @@ fn horizon_bowl_is_monotone_and_outside_stage_bounds() {
                 max_y: 120.0,
                 mean_y: 10.0,
             },
-            horizon_bowl_params(Some(Stage::Australia)),
+            horizon_bowl_params(Some(Stage::AUSTRALIA)),
             false,
         ),
     ];

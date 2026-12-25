@@ -515,9 +515,9 @@ fn change(
                     .map(String::as_str)
                     .unwrap_or("Peugeot 206 WRC");
                 let setup = config
-                    .saved_setup(menu.rally.vehicle_package(), drive::Stage::Sweden)
+                    .saved_setup(menu.rally.vehicle_package(), drive::Stage::SWEDEN)
                     .unwrap_or_else(|| {
-                        drive::Stage::Sweden
+                        drive::Stage::SWEDEN
                             .default_car_setup(menu.rally.vehicle_package(), Default::default())
                     });
                 let champ =
@@ -864,7 +864,7 @@ async fn frontend(
             |cars| cars[menu.sdk_car].0.as_deref(),
         );
         let setup_stage = if sdk {
-            drive::Stage::Finland
+            drive::Stage::FINLAND
         } else {
             menu.rally.drive_stage(menu.rally.stage).unwrap_or_default()
         };
@@ -1333,7 +1333,7 @@ async fn frontend(
                     }
                     Some(Action::Drive) if sdk || menu.rally.playable() => {
                         let stage = if sdk {
-                            drive::Stage::Finland
+                            drive::Stage::FINLAND
                         } else {
                             menu.rally
                                 .drive_stage(menu.rally.stage)
@@ -1359,7 +1359,7 @@ async fn frontend(
                         }
                         loop {
                             let active_stage = if sdk {
-                                drive::Stage::Finland
+                                drive::Stage::FINLAND
                             } else {
                                 menu.rally
                                     .drive_stage(menu.rally.stage)
@@ -1394,7 +1394,7 @@ async fn frontend(
                                     overlay.manual = !sdk && menu.rally.transmission == 0;
                                     overlay.time_trial = !sdk && menu.rally.is_time_trial();
                                     overlay.weather_choice = Some(menu.rally.weather);
-                                    overlay.stage_label = active_stage.name().to_owned();
+                                    overlay.stage_label = active_stage.name();
                                     overlay.difficulty = menu.rally.difficulty;
                                     overlay.stage = active_stage;
                                     overlay.best_record_name = best_record_name;
@@ -1690,7 +1690,7 @@ async fn finish_review(
     let mut config: Settings = serde_json::from_slice(&serde_json::to_vec(settings)?)?;
     config.best.clear();
     let mut menu = Menu::new(Page::ServiceStart);
-    let setup = config.saved_setup(None, drive::Stage::Finland);
+    let setup = config.saved_setup(None, drive::Stage::FINLAND);
     for (exit, width, height) in [
         (FinishExit::Restart, 1920, 1080),
         (FinishExit::Service, 480, 800),
@@ -1713,7 +1713,7 @@ async fn finish_review(
             pads,
             true,
             None,
-            drive::Stage::Finland,
+            drive::Stage::FINLAND,
             None,
         )
         .await?
@@ -1727,7 +1727,7 @@ async fn finish_review(
             "Review fixture".to_owned(),
             result.time,
             result.section_times(),
-            drive::Stage::Finland,
+            drive::Stage::FINLAND,
         );
         assert_eq!(config.best.len(), 1);
         menu.service_zoom = true;
@@ -1808,7 +1808,7 @@ fn update_record(
         splits,
         car: car.map(str::to_owned),
         stage,
-        course_revision: u8::from(stage == drive::Stage::France),
+        course_revision: u8::from(stage == drive::Stage::FRANCE),
     };
     if let Some(record) = config
         .best
@@ -1831,7 +1831,7 @@ mod finish_tests {
     fn repeated_arrivals_preserve_legacy_record_keys_and_other_courses() {
         let mut config: Settings =
             serde_json::from_str(r#"{"best":[{"name":"old","mode":356,"time":180.0}]}"#).unwrap();
-        assert!(config.best[0].matches(0x164, None, drive::Stage::Finland));
+        assert!(config.best[0].matches(0x164, None, drive::Stage::FINLAND));
         update_record(
             &mut config,
             0x164,
@@ -1839,7 +1839,7 @@ mod finish_tests {
             "slower".to_owned(),
             190.0,
             Vec::new(),
-            drive::Stage::Finland,
+            drive::Stage::FINLAND,
         );
         assert_eq!(config.best[0].time, 180.0);
         update_record(
@@ -1849,7 +1849,7 @@ mod finish_tests {
             "new".to_owned(),
             170.0,
             Vec::new(),
-            drive::Stage::Finland,
+            drive::Stage::FINLAND,
         );
         update_record(
             &mut config,
@@ -1858,7 +1858,7 @@ mod finish_tests {
             "equal".to_owned(),
             170.0,
             Vec::new(),
-            drive::Stage::Finland,
+            drive::Stage::FINLAND,
         );
         update_record(
             &mut config,
@@ -1867,7 +1867,7 @@ mod finish_tests {
             "mini".to_owned(),
             200.0,
             Vec::new(),
-            drive::Stage::Finland,
+            drive::Stage::FINLAND,
         );
         update_record(
             &mut config,
@@ -1876,15 +1876,15 @@ mod finish_tests {
             "France".to_owned(),
             160.0,
             Vec::new(),
-            drive::Stage::France,
+            drive::Stage::FRANCE,
         );
         assert_eq!(config.best.len(), 3);
         assert_eq!(config.best[0].name, "new");
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
-        assert!(restored.best[0].matches(0x164, None, drive::Stage::Finland));
-        assert!(restored.best[1].matches(0x164, Some("mini"), drive::Stage::Finland));
-        assert!(restored.best[2].matches(0x164, None, drive::Stage::France));
+        assert!(restored.best[0].matches(0x164, None, drive::Stage::FINLAND));
+        assert!(restored.best[1].matches(0x164, Some("mini"), drive::Stage::FINLAND));
+        assert!(restored.best[2].matches(0x164, None, drive::Stage::FRANCE));
     }
 }
 
@@ -1921,7 +1921,7 @@ async fn service_review(
     let mut sample_repairs = [false; drive::damage::PART_COUNT];
     sample_repairs[drive::damage::PartId::Turbo.index()] = true;
     sample_repairs[drive::damage::PartId::Susp.index()] = true;
-    let mut preview = SetupView::load(assets, game, None, drive::Stage::Finland, None)?;
+    let mut preview = SetupView::load(assets, game, None, drive::Stage::FINLAND, None)?;
     let mut changed_setup = preview.default_setup();
     let stock = preview.default_setup();
     let brake_power = drive::Adjustment::BrakePower;

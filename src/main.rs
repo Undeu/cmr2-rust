@@ -348,7 +348,7 @@ fn parse_cli(args: impl IntoIterator<Item = OsString>) -> Result<CliCommand> {
         let usage =
             "Usage : cmr2-import --drive [--manual] [--stage <id>] [--car <id>] [dossier du jeu]";
         let mut manual = false;
-        let mut stage = drive::Stage::Finland;
+        let mut stage = drive::Stage::FINLAND;
         let mut car: Option<String> = None;
         let mut game: Option<PathBuf> = None;
         while let Some(arg) = iter.next() {
@@ -545,7 +545,7 @@ mod cli_tests {
             a,
             CliCommand::Drive {
                 manual: true,
-                stage: drive::Stage::Sweden,
+                stage: drive::Stage::SWEDEN,
                 car: Some("stratos".to_owned()),
                 game: Some(PathBuf::from("C:/Games/CMR2")),
             }
@@ -559,10 +559,10 @@ mod cli_tests {
 
     #[test]
     fn stage_from_cli_id_covers_known_stages() {
-        assert_eq!(drive::Stage::from_cli_id("finland-1"), Some(drive::Stage::Finland));
-        assert_eq!(drive::Stage::from_cli_id("finland-10"), Some(drive::Stage::Finland10));
-        assert_eq!(drive::Stage::from_cli_id("greece-11"), Some(drive::Stage::Greece11));
-        assert_eq!(drive::Stage::from_cli_id("uk-1"), Some(drive::Stage::Uk));
+        assert_eq!(drive::Stage::from_cli_id("finland-1"), Some(drive::Stage::FINLAND));
+        assert_eq!(drive::Stage::from_cli_id("finland-10"), Some(drive::Stage::new(drive::RallyCountry::Finland, 10)));
+        assert_eq!(drive::Stage::from_cli_id("greece-11"), Some(drive::Stage::new(drive::RallyCountry::Greece, 11)));
+        assert_eq!(drive::Stage::from_cli_id("uk-1"), Some(drive::Stage::UK));
         assert_eq!(drive::Stage::from_cli_id("unknown"), None);
     }
 

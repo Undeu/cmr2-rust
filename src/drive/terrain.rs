@@ -79,8 +79,35 @@ impl SurfaceKind {
             MUD => Self::Mud,
             SHALLOW_WATER => Self::ShallowWater,
             DEEP_WATER => Self::DeepWater,
-            id if is_road(id) => Self::Road,
             _ => Self::Default,
+        }
+    }
+
+    pub fn id_from_name(name: &str) -> Option<u16> {
+        match name {
+            "gravel_road_a" => Some(GRAVEL_ROAD_A),
+            "gravel_road_b" => Some(GRAVEL_ROAD_B),
+            "grass_verge_a" => Some(GRASS_VERGE_A),
+            "grass_verge_b" => Some(GRASS_VERGE_B),
+            "soil_shoulder_a" => Some(SOIL_SHOULDER_A),
+            "grass_verge_c" => Some(GRASS_VERGE_C),
+            "soil_grass_edge_a" => Some(SOIL_GRASS_EDGE_A),
+            "soil_shoulder_b" => Some(SOIL_SHOULDER_B),
+            "soil_shoulder_c" => Some(SOIL_SHOULDER_C),
+            "soil_grass_edge_b" => Some(SOIL_GRASS_EDGE_B),
+            "soil_shoulder_d" => Some(SOIL_SHOULDER_D),
+            "asphalt" => Some(ASPHALT),
+            "packed_snow" => Some(PACKED_SNOW),
+            "ice" => Some(ICE),
+            "snow_bank" => Some(SNOW_BANK),
+            "snow_field" => Some(SNOW_FIELD),
+            "snow_scrub" => Some(SNOW_SCRUB),
+            "rock" => Some(ROCK),
+            "grainy_snow" => Some(GRAINY_SNOW),
+            "shallow_water" => Some(SHALLOW_WATER),
+            "mud" => Some(MUD),
+            "deep_water" => Some(DEEP_WATER),
+            _ => None,
         }
     }
 
@@ -248,6 +275,19 @@ impl Terrain {
     #[cfg(test)]
     pub fn road_cables(&self) -> &[RoadCable] {
         &self.road_cables
+    }
+
+    /// Returns sorted, deduplicated HPC surface IDs that map to `SurfaceKind::Default`.
+    pub fn unknown_surface_ids(&self) -> Vec<u16> {
+        let mut unknown: Vec<u16> = self
+            .faces
+            .iter()
+            .map(|face| face.surface)
+            .filter(|&id| SurfaceKind::from_id(id) == SurfaceKind::Default)
+            .collect();
+        unknown.sort_unstable();
+        unknown.dedup();
+        unknown
     }
 
     /// The continuous slice of ground containing the route point, in metres to either side.

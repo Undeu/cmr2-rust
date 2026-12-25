@@ -478,7 +478,7 @@ impl<'a> RaceOverlay<'a> {
             stage_label: String::new(),
             vehicle_label: "Peugeot 206 WRC".to_owned(),
             difficulty: 0,
-            stage: crate::drive::Stage::Finland,
+            stage: crate::drive::Stage::FINLAND,
             best_record_name: None,
             best_record_splits: Vec::new(),
             rally_summary: None,
@@ -1929,14 +1929,14 @@ mod tests {
     #[test]
     fn ai_classification_sorts_competitors_and_scales_with_difficulty() {
         let novice = generate_stage_classification(
-            crate::drive::Stage::Finland,
+            crate::drive::Stage::FINLAND,
             0,
             "Player",
             "Peugeot 206 WRC",
             180.0,
         );
         let expert = generate_stage_classification(
-            crate::drive::Stage::Finland,
+            crate::drive::Stage::FINLAND,
             2,
             "Player",
             "Peugeot 206 WRC",

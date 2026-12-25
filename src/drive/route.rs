@@ -583,9 +583,9 @@ mod tests {
         };
 
         let game = crate::frontend::default_game().ok_or("Dossier du jeu absent")?;
-        let data = DriveData::load_installed(&game, true, Stage::Sweden)?;
+        let data = DriveData::load_installed(&game, true, Stage::SWEDEN)?;
         assert_eq!(data.ground.surface, terrain::PACKED_SNOW);
-        let setup = Stage::Sweden.default_206_setup();
+        let setup = Stage::SWEDEN.default_206_setup();
         assert_eq!(setup.tires, Tires::Snow);
         assert!(
             data.stage

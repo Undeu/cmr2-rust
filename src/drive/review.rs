@@ -345,12 +345,12 @@ impl ReviewHarnesses {
             let shot = self.sky_step / 2;
             if shot <= 5 {
                 let (st, iso, w_override) = match shot {
-                    0 => (Stage::Sweden, "2000-02-12T14:30+01:00", effects::Weather::Clear),
-                    1 => (Stage::Finland, "2000-08-18T08:30+03:00", effects::Weather::Clear),
-                    2 => (Stage::Finland, "2000-08-18T21:15+03:00", effects::Weather::Clear),
-                    3 => (Stage::Australia, "2000-11-11T21:45+08:00", effects::Weather::Clear),
-                    4 => (Stage::France, "2000-09-29T21:30+02:00", effects::Weather::Clear),
-                    _ => (Stage::Uk, "2000-11-25T19:30+00:00", effects::Weather::Mist),
+                    0 => (Stage::SWEDEN, "2000-02-12T14:30+01:00", effects::Weather::Clear),
+                    1 => (Stage::FINLAND, "2000-08-18T08:30+03:00", effects::Weather::Clear),
+                    2 => (Stage::FINLAND, "2000-08-18T21:15+03:00", effects::Weather::Clear),
+                    3 => (Stage::AUSTRALIA, "2000-11-11T21:45+08:00", effects::Weather::Clear),
+                    4 => (Stage::FRANCE, "2000-09-29T21:30+02:00", effects::Weather::Clear),
+                    _ => (Stage::UK, "2000-11-25T19:30+00:00", effects::Weather::Mist),
                 };
                 let dt = astronomy::CivilDateTime::parse_iso(iso, 0);
                 scene.set_sky_review_override(Some(st), dt);
@@ -527,7 +527,7 @@ impl ReviewHarnesses {
         }
         #[cfg(not(feature = "demo"))]
         if self.smoke_dir.is_some() {
-            let is_sweden = installed_stage == Some(Stage::Sweden);
+            let is_sweden = installed_stage == Some(Stage::SWEDEN);
             let shot = self.smoke_step / 2;
             if self.smoke_step == 0 {
                 self.smoke_start_car = Some(*car);
@@ -1004,7 +1004,7 @@ impl ReviewHarnesses {
         if let Some(dir) = &self.smoke_dir {
             if self.smoke_step % 2 == 1 {
                 let shot = self.smoke_step / 2;
-                let is_sweden = installed_stage == Some(Stage::Sweden);
+                let is_sweden = installed_stage == Some(Stage::SWEDEN);
                 let name = if is_sweden {
                     match shot {
                         0 => "00_sweden_low_speed.png",

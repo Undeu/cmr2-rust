@@ -317,7 +317,7 @@ impl Effects {
             marks: VecDeque::with_capacity(MAX_MARKS),
             weather,
             gravel_wake: stage.is_some_and(Stage::uses_gravel_dust_wake),
-            france: stage == Some(Stage::France),
+            france: stage == Some(Stage::FRANCE),
             precipitation: 0.0,
             scrape_cooldown: 0.0,
             radiator_steam_accum: 0.0,
