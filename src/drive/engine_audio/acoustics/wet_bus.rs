@@ -416,6 +416,18 @@ impl AsyncWetBus {
             }
         }
     }
+    #[cfg(test)]
+    pub(super) fn wait_idle(&self, timeout: std::time::Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if let Ok(state) = self.shared.0.try_lock()
+                && state.pending_job.is_none()
+            {
+                break;
+            }
+            thread::yield_now();
+        }
+    }
 }
 
 impl Drop for AsyncWetBus {

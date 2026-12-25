@@ -675,6 +675,9 @@ fn async_wet_bus_renders_reflections_and_clears_on_reset() -> Result<()> {
             assert!(out.into_iter().all(f32::is_finite));
             peak = peak.max(out[0].abs().max(out[1].abs()));
         }
+        // Wait for the worker thread to consume this block before submitting the next
+        // so the impulse block is never overwritten under heavy parallel test load.
+        async_wet.wait_idle(Duration::from_secs(2));
         thread::sleep(Duration::from_millis(2));
     }
     assert!(peak > 1e-4, "expected async wet reflections, got peak={peak}");
