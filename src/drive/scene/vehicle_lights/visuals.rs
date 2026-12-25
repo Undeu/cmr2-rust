@@ -1,7 +1,12 @@
-use super::LampFlickerState;
+use std::collections::HashMap;
+
 use super::super::car_mesh::Part;
-use super::optics::{HeadlightOpticMesh, build_headlight_optics, generate_lens_corona_texture};
-use super::{CarLightRig, EmitterHealth, LightKind, LightSide, VehicleLightFrameState};
+use super::LampFlickerState;
+use super::optics::{
+    HeadlightOpticMesh, build_headlight_optics, generate_lens_corona_texture, smoothstep_f32,
+};
+use super::{CarLightRig, LightKind, LightSide, VehicleLightFrameState};
+use crate::drive::{damage::ShellDeformation, obstacles::CarPose};
 use crate::gfx::*;
 
 pub(in crate::drive::scene) struct CarLightsVisuals {

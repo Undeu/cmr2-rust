@@ -1,7 +1,7 @@
 use super::*;
 
 impl Effects {
-    fn impact_effects(&mut self, car: &Car, terrain: &Terrain) {
+    pub(super) fn impact_effects(&mut self, car: &Car, terrain: &Terrain) {
         self.scrape_cooldown -= STEP;
         if self.scrape_cooldown <= 0.0 && car.impacts.scrape.strength > 0.15 {
             self.impact(
@@ -21,7 +21,7 @@ impl Effects {
         }
     }
 
-    fn impact(&mut self, car: &Car, terrain: &Terrain, hit: Impact, severity: f32, shards: bool) {
+    pub(super) fn impact(&mut self, car: &Car, terrain: &Terrain, hit: Impact, severity: f32, shards: bool) {
         let velocity = vec3(car.velocity.x, 0.0, car.velocity.z) * 0.25;
         for _ in 0..(3.0 + severity * 1.6).clamp(3.0, 26.0) as usize {
             self.spawn(

@@ -1,8 +1,8 @@
 use crate::drive::damage::ShellDeformation;
-use crate::drive::{atmosphere::TimeOfDay, effects::Weather, obstacles::CarPose};
+use crate::drive::{atmosphere::TimeOfDay, effects::Weather};
 use crate::gfx::*;
 
-use super::{CarLightRig, EmitterHealth, LightKind, LightSide, VehicleLightFrameState};
+use super::EmitterHealth;
 const HEADLIGHT_ON_SUN_DEG: f32 = 8.0;
 const HEADLIGHT_OFF_SUN_DEG: f32 = 13.0;
 const HEADLIGHT_ON_AMBIENT: f32 = 0.36;

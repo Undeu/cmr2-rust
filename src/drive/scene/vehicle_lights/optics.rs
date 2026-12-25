@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use super::super::car_mesh::{Alpha, Part};
-use super::{CarLightRig, LightEmitter, LightKind, LightSide};
+use super::{LightEmitter, LightKind};
 use crate::gfx::*;
 
 pub(in crate::drive::scene) fn generate_lens_corona_texture() -> Texture2D {
@@ -32,11 +32,11 @@ pub(in crate::drive::scene) fn generate_lens_corona_texture() -> Texture2D {
 }
 
 pub(in crate::drive::scene) struct HeadlightOpticMesh {
-    emitter_index: usize,
-    local_positions: Vec<Vec3>,
-    local_normals: Vec<Vec3>,
-    shell_nodes: Vec<usize>,
-    mesh: Mesh,
+    pub(super) emitter_index: usize,
+    pub(super) local_positions: Vec<Vec3>,
+    pub(super) local_normals: Vec<Vec3>,
+    pub(super) shell_nodes: Vec<usize>,
+    pub(super) mesh: Mesh,
 }
 
 fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, Vec3) {
@@ -118,7 +118,7 @@ fn pure_redness(rgb: [f32; 3]) -> f32 {
 }
 
 #[inline]
-fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+pub(super) fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

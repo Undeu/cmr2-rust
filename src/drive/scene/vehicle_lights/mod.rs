@@ -7,7 +7,6 @@ mod visuals;
 use std::path::Path;
 
 use crate::Result;
-use crate::drive::damage::{ShellDeformation, ShellLayer};
 use crate::gfx::*;
 use crate::{decode, u16_at, u32_at};
 

@@ -1,7 +1,7 @@
 use super::*;
 
 impl Effects {
-    fn precipitate(&mut self, car: &Car, terrain: &Terrain, camera: Vec3) {
+    pub(super) fn precipitate(&mut self, car: &Car, terrain: &Terrain, camera: Vec3) {
         let (intensity, velocity, texture, motion, size, lifetime) = match self.weather {
             Weather::Clear | Weather::Cloudy | Weather::Mist => return,
             Weather::Rain(amount) => (
@@ -78,7 +78,7 @@ impl Effects {
         }
     }
 
-    fn fireworks(&mut self, car: &Car, terrain: &Terrain) {
+    pub(super) fn fireworks(&mut self, car: &Car, terrain: &Terrain) {
         self.launch_cooldown -= STEP;
         if self.launch_cooldown <= 0.0 {
             let fwd = car.forward();

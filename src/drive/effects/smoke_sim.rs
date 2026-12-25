@@ -1,7 +1,7 @@
 use super::*;
 
 impl Effects {
-    fn tick_smoke(&mut self, terrain: &Terrain) {
+    pub(super) fn tick_smoke(&mut self, terrain: &Terrain) {
         let time = self.sim_time;
         for puff in &mut self.smoke {
             puff.age += STEP;
@@ -83,7 +83,7 @@ impl Effects {
         self.smoke.retain(|puff| puff.age < puff.life);
     }
 
-    fn vehicle_smokes(&mut self, car: &Car, terrain: &Terrain) {
+    pub(super) fn vehicle_smokes(&mut self, car: &Car, terrain: &Terrain) {
         let pose = car.pose();
         let car_vel = car.velocity;
         let car_speed = car.horizontal_speed();

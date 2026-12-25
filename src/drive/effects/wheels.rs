@@ -1,7 +1,7 @@
 use super::*;
 
 impl Effects {
-    fn wheel_effects(&mut self, car: &Car, terrain: &Terrain) {
+    pub(super) fn wheel_effects(&mut self, car: &Car, terrain: &Terrain) {
         let car_speed = car.velocity.length();
         for i in 0..4 {
             let contact = car.suspension_contacts[i];
