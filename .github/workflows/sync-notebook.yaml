@@ -1,0 +1,28 @@
+name: Sync Codebase to Gemini Notebook Docs
+
+on:
+  push:
+    branches: [wip/live, main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-notebook-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Google Drive client
+        run: pip install --quiet google-api-python-client google-auth
+
+      - name: Sync 7 Google Docs in place
+        env:
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+        run: python tools/sync_notebook_doc.py
