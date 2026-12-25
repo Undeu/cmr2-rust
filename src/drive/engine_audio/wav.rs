@@ -295,7 +295,9 @@ mod tests {
         };
         let expected_rms = amplitude / std::f32::consts::SQRT_2;
         assert!((sine.rms() - expected_rms).abs() < 1e-3);
-        assert!((sine.active_rms() - expected_rms).abs() < 2e-3);
+        // Zero crossings are excluded by the 0.005 threshold, so active_rms is slightly higher.
+        assert!(sine.active_rms() >= sine.rms());
+        assert!((sine.active_rms() - expected_rms).abs() < 1e-2);
         assert!((sine.peak() - amplitude).abs() < 1e-4);
         let gain = sine.normalization_gain(0.20, 12.0);
         assert!((gain * sine.rms() - 0.20).abs() < 1e-3);
