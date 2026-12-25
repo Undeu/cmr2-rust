@@ -26,9 +26,6 @@ tobj = { version = "4.0.5", default-features = false }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 winit = "0.30"
 
-[target.'cfg(not(windows))'.dependencies]
-cpal = "0.15.3"
-
 [target.'cfg(windows)'.dependencies]
 # SDL's bundled C routines avoid importing the Visual C++ runtime in the demo.
 sdl3-sys = { version = "0.7.3", default-features = false, features = ["no-sdl-libc"], optional = true }

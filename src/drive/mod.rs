@@ -190,7 +190,6 @@ async fn drive(
     let audio = EngineAudio::start_with_volume(
         game,
         sound,
-        scene.exhaust_pan,
         volume,
         spawn.powertrain.engine.spec.idle_rpm,
         spawn.powertrain.engine.spec.redline_rpm,

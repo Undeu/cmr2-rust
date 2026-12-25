@@ -82,14 +82,14 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    pub fn start(mixer: DriveMixer, target: Arc<AudioTarget>, exhaust_pan: f32) -> Result<Self> {
+    pub fn start(mixer: DriveMixer, target: Arc<AudioTarget>) -> Result<Self> {
         let (ready, status) = std::sync::mpsc::sync_channel(1);
         let stop = Arc::new(StopEvent::new()?);
         let worker_stop = stop.clone();
         let thread = thread::Builder::new()
             .name("cmr2-wasapi".to_owned())
             .spawn(move || {
-                if let Err(error) = run(mixer, &target, exhaust_pan, &ready, &worker_stop)
+                if let Err(error) = run(mixer, &target, &ready, &worker_stop)
                     && ready.try_send(Err(error.to_string())).is_err()
                 {
                     eprintln!("Sortie audio WASAPI : {error}");
@@ -266,7 +266,6 @@ fn open_default_device(
 fn run(
     mixer: DriveMixer,
     target: &AudioTarget,
-    exhaust_pan: f32,
     ready: &SyncSender<std::result::Result<(), String>>,
     stop: &StopEvent,
 ) -> Result<()> {
@@ -280,7 +279,7 @@ fn run(
     let devices: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
     let mut dev = open_default_device(&devices, event.0)?;
-    let mut renderer = Renderer::new(mixer, &dev.speakers, exhaust_pan, dev.rate as f32, target)?;
+    let mut renderer = Renderer::new(mixer, &dev.speakers, dev.rate as f32, target)?;
     write_frames(&dev.render, &mut renderer, target, dev.capacity, dev.encoding)?;
     unsafe { dev.client.Start()? };
     eprintln!(
@@ -328,7 +327,7 @@ fn run(
                         continue;
                     }
                 };
-                renderer.reopen(&next.speakers, exhaust_pan, next.rate as f32, target);
+                renderer.reopen(&next.speakers, next.rate as f32, target);
                 if write_frames(&next.render, &mut renderer, target, next.capacity, next.encoding)
                     .is_ok()
                     && unsafe { next.client.Start() }.is_ok()

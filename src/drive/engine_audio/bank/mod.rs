@@ -1,0 +1,904 @@
+pub(super) mod config;
+mod multitrack;
+#[cfg(test)]
+mod tests;
+
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
+
+use crate::{Result, archive, decode};
+
+use super::{
+    BASE_FREQUENCY, EngineTransients, LAUNCH_POP_GAIN, OVERRUN_GAIN, ramp, smoothstep,
+    spatial::CarSound,
+    wav::{Pcm, SampleLoop},
+};
+use crate::drive::{
+    engine::{IDLE_RPM, REDLINE_RPM},
+    exhaust::{DetonationTrack, PLAYBACK_HZ, SHIFT_POP, analyze_bank},
+};
+use config::{BankConfig, BankMode, RpmLayerSpec};
+use multitrack::{CONTROL_BLOCK, MultitrackMix, RpmLayer, TurboSpool, sample_layer_stack};
+
+#[derive(Clone, Copy)]
+pub(in crate::drive) enum AudioSource<'a> {
+    Installed(&'a str),
+    Folder(&'a Path),
+}
+
+impl AudioSource<'_> {
+    pub(super) fn load(self, game: &Path) -> Result<EngineMixer> {
+        match self {
+            Self::Installed(sound) => {
+                let path = game.join("Sounds/Car").join(format!("{sound}.bfl"));
+                let data =
+                    decode(&path).map_err(|error| format!("{} : {error}", path.display()))?;
+                let entries = archive(&data)?;
+                let stem = entries
+                    .keys()
+                    .find_map(|name| name.strip_prefix("fs-")?.strip_suffix(".wav"))
+                    .unwrap_or(sound);
+                EngineMixer::load(&entries, stem, BankConfig::default())
+            }
+            Self::Folder(path) => {
+                let config_path = path.join("bank.json");
+                let config = if config_path.is_file() {
+                    let bytes = fs::read(&config_path)
+                        .map_err(|error| format!("{} : {error}", config_path.display()))?;
+                    let parsed: BankConfig = serde_json::from_slice(&bytes)
+                        .map_err(|error| format!("{} : {error}", config_path.display()))?;
+                    parsed.validate()?;
+                    parsed
+                } else {
+                    BankConfig::default()
+                };
+                let mut files = BTreeMap::new();
+                for file in std::fs::read_dir(path)? {
+                    let file = file?;
+                    let name = file.file_name().to_string_lossy().into_owned();
+                    if name.ends_with(".wav") && file.file_type()?.is_file() {
+                        files.insert(name, std::fs::read(file.path())?);
+                    }
+                }
+                if let Some(stem) = &config.installed_whine {
+                    let bfl_path = game.join("Sounds/Car").join(format!("{stem}.bfl"));
+                    if let Ok(data) = decode(&bfl_path)
+                        && let Ok(entries) = archive(&data)
+                        && let Some(&whine_bytes) = entries.get("whine.wav")
+                    {
+                        files.insert("whine.wav".to_owned(), whine_bytes.to_vec());
+                    }
+                }
+                let entries = files
+                    .iter()
+                    .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                    .collect();
+                let stem = config.stem.clone().unwrap_or_else(|| "engine".to_owned());
+                EngineMixer::load(&entries, &stem, config)
+            }
+        }
+    }
+
+    pub fn validate(self, game: &Path) -> Result<()> {
+        self.load(game).map(|_| ())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EnginePair {
+    pub(super) front: SampleLoop,
+    pub(super) rear: SampleLoop,
+}
+
+impl EnginePair {
+    fn load(
+        entries: &BTreeMap<&str, &[u8]>,
+        front: &str,
+        rear: &str,
+        loop_starts: [usize; 2],
+        prelooped: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            front: SampleLoop::load_with_options(entries, front, loop_starts[0], prelooped)?,
+            rear: SampleLoop::load_with_options(entries, rear, loop_starts[1], prelooped)?,
+        })
+    }
+
+    fn sample(&mut self, step: f32) -> [f32; 2] {
+        [self.front.sample(step), self.rear.sample(step)]
+    }
+
+    fn sample_for_rpm(
+        &mut self,
+        rpm: f32,
+        ref_rpm: f32,
+        sample_rate: f32,
+        min_ratio: f32,
+        max_ratio: f32,
+    ) -> [f32; 2] {
+        let ratio = (rpm / ref_rpm).clamp(min_ratio, max_ratio);
+        [
+            self.front.sample(self.front.pcm.rate * ratio / sample_rate),
+            self.rear.sample(self.rear.pcm.rate * ratio / sample_rate),
+        ]
+    }
+}
+
+pub(super) struct EngineMixer {
+    pub(super) config: BankConfig,
+    pub(super) engine_idle_rpm: f32,
+    pub(super) engine_redline_rpm: f32,
+    has_idle: bool,
+    idle: SampleLoop,
+    slow: EnginePair,
+    mid: EnginePair,
+    turbo: EnginePair,
+    on_layers: Vec<RpmLayer>,
+    off_layers: Vec<RpmLayer>,
+    interior_mix: Option<MultitrackMix>,
+    exterior_mix: Option<MultitrackMix>,
+    turbo_spool: Option<TurboSpool>,
+    whine: SampleLoop,
+    chatter: Pcm,
+    backfire: [Pcm; 5],
+    detonation: u32,
+    detonation_cursor: f32,
+    detonation_pitch: f32,
+    detonation_env: f32,
+    chatter_command: u32,
+    chatter_cursor: f32,
+    chatter_env: f32,
+    front_lp: f32,
+    rear_lp: f32,
+    pub(super) rpm: f32,
+    speed: f32,
+    boost: f32,
+    load: f32,
+    pub(super) target_load: f32,
+    interior_blend: f32,
+    pub(super) target_interior: f32,
+    cone_angle_deg: f32,
+    pub(super) target_cone_angle: f32,
+    listener_distance_m: f32,
+    pub(super) target_listener_distance: f32,
+    prev_throttle_for_oneshot: f32,
+    pub(super) under_load: bool,
+    pub(super) fade_in: f32,
+    limiter: u32,
+    limiter_cursor: f32,
+    transient_reset: u32,
+    launch_voice: Option<(usize, f32)>,
+    firing: f32,
+    exhaust_damage: f32,
+    pub(super) target_exhaust_damage: f32,
+    control_remaining: usize,
+}
+
+impl EngineMixer {
+    pub(super) fn load(
+        entries: &BTreeMap<&str, &[u8]>,
+        sound: &str,
+        config: BankConfig,
+    ) -> Result<Self> {
+        let det2 = Pcm::load(entries, "det2.wav")?;
+        // Isolate the first impact and its decay before the next crackle.
+        let mut shift_pop = match det2.samples.get(309..1_500) {
+            Some(clip) if clip.iter().any(|value| value.abs() > 0.01) => clip.to_vec(),
+            // The installed Mini and Stratos have silent detonation tracks.
+            _ => ignition_crack(),
+        };
+        let length = shift_pop.len();
+        for (i, sample) in shift_pop.iter_mut().enumerate() {
+            let attack = (i as f32 / 66.0).min(1.0);
+            let release = ((length - 1 - i) as f32 / 264.0).min(1.0);
+            *sample *= attack * release;
+        }
+        let prelooped = config.prelooped;
+        let idle = SampleLoop::load_with_options(entries, "detidle.wav", 0, prelooped)?;
+        let has_idle = idle.pcm.samples.iter().any(|sample| sample.abs() > 0.005);
+        let load_turbo_spool =
+            |spec: &Option<config::TurboSpoolSpec>| -> Result<Option<TurboSpool>> {
+                match spec {
+                    Some(spec) => Ok(Some(TurboSpool::from_spec(spec, entries, prelooped)?)),
+                    None => Ok(None),
+                }
+            };
+        let (slow, mid, turbo, on_layers, off_layers, interior_mix, exterior_mix, turbo_spool) =
+            if config.mode == BankMode::Multitrack {
+                let mut loop_cache = BTreeMap::new();
+                let mut pcm_cache = BTreeMap::new();
+                let interior_mix = config
+                    .interior_mix
+                    .as_ref()
+                    .map(|spec| {
+                        MultitrackMix::load(
+                            spec,
+                            entries,
+                            prelooped,
+                            &mut loop_cache,
+                            &mut pcm_cache,
+                        )
+                    })
+                    .transpose()?;
+                let exterior_mix = config
+                    .exterior_mix
+                    .as_ref()
+                    .map(|spec| {
+                        MultitrackMix::load(
+                            spec,
+                            entries,
+                            prelooped,
+                            &mut loop_cache,
+                            &mut pcm_cache,
+                        )
+                    })
+                    .transpose()?;
+                let turbo_spool = load_turbo_spool(&config.turbo_spool)?;
+                let dummy_pair = EnginePair {
+                    front: idle.clone(),
+                    rear: idle.clone(),
+                };
+                (
+                    dummy_pair.clone(),
+                    dummy_pair.clone(),
+                    dummy_pair,
+                    Vec::new(),
+                    Vec::new(),
+                    interior_mix,
+                    exterior_mix,
+                    turbo_spool,
+                )
+            } else if config.mode == BankMode::RpmLayers {
+                let load_stack = |specs: &[RpmLayerSpec]| -> Result<Vec<RpmLayer>> {
+                    specs
+                        .iter()
+                        .map(|spec| {
+                            Ok(RpmLayer {
+                                rpm: spec.rpm,
+                                gain: spec.gain,
+                                pair: EnginePair::load(
+                                    entries,
+                                    &spec.front,
+                                    &spec.rear,
+                                    [0, 0],
+                                    prelooped,
+                                )?,
+                            })
+                        })
+                        .collect()
+                };
+                let on_layers = load_stack(&config.on_layers)?;
+                let off_layers = load_stack(&config.off_layers)?;
+                let turbo_spool = load_turbo_spool(&config.turbo_spool)?;
+                let first = on_layers[0].pair.clone();
+                (
+                    first.clone(),
+                    first.clone(),
+                    first,
+                    on_layers,
+                    off_layers,
+                    None,
+                    None,
+                    turbo_spool,
+                )
+            } else {
+                let slow = EnginePair::load(
+                    entries,
+                    &format!("fs-{sound}.wav"),
+                    &format!("rs-{sound}.wav"),
+                    [0, 0],
+                    prelooped,
+                )?;
+                let mid = EnginePair::load(
+                    entries,
+                    &format!("fm-{sound}.wav"),
+                    &format!("rm-{sound}.wav"),
+                    [0, 0],
+                    prelooped,
+                )?;
+                // The game's 206 and Subaru turbo loop offsets are in bytes of mono PCM16
+                // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8).
+                let turbo = EnginePair::load(
+                    entries,
+                    &format!("ft-{sound}.wav"),
+                    &format!("rt-{sound}.wav"),
+                    if matches!(sound, "206" | "sub") {
+                        [0x5a08 / 2, 0x715a / 2]
+                    } else {
+                        [0; 2]
+                    },
+                    prelooped,
+                )?;
+                (slow, mid, turbo, Vec::new(), Vec::new(), None, None, None)
+            };
+        Ok(Self {
+            config,
+            engine_idle_rpm: IDLE_RPM,
+            engine_redline_rpm: REDLINE_RPM,
+            has_idle,
+            idle,
+            slow,
+            mid,
+            turbo,
+            on_layers,
+            off_layers,
+            interior_mix,
+            exterior_mix,
+            turbo_spool,
+            whine: SampleLoop::load(entries, "whine.wav", 0)?,
+            chatter: Pcm::load(entries, "chatter.wav")?,
+            backfire: [
+                Pcm::load(entries, "det1.wav")?,
+                det2,
+                Pcm::load(entries, "det3.wav")?,
+                Pcm::load(entries, "det4.wav")?,
+                Pcm {
+                    samples: Arc::from(shift_pop),
+                    rate: PLAYBACK_HZ,
+                },
+            ],
+            detonation: 0,
+            detonation_cursor: 0.0,
+            detonation_pitch: 1.0,
+            detonation_env: 0.0,
+            chatter_command: 0,
+            chatter_cursor: 0.0,
+            chatter_env: 0.0,
+            front_lp: 0.0,
+            rear_lp: 0.0,
+            rpm: IDLE_RPM,
+            speed: 0.0,
+            boost: 0.0,
+            load: 0.0,
+            target_load: 0.0,
+            interior_blend: 0.0,
+            target_interior: 0.0,
+            cone_angle_deg: 15.0,
+            target_cone_angle: 15.0,
+            listener_distance_m: 4.0,
+            target_listener_distance: 4.0,
+            prev_throttle_for_oneshot: 0.0,
+            under_load: false,
+            fade_in: 0.0,
+            limiter: 0,
+            limiter_cursor: f32::INFINITY,
+            transient_reset: 0,
+            launch_voice: None,
+            firing: 1.0,
+            exhaust_damage: 0.0,
+            target_exhaust_damage: 0.0,
+            control_remaining: 0,
+        })
+    }
+
+    pub(super) fn detonation_tracks(&self) -> [DetonationTrack; 5] {
+        let slices = self.backfire.each_ref().map(|pcm| &*pcm.samples);
+        analyze_bank(slices, PLAYBACK_HZ)
+    }
+
+    pub(super) fn set_transients(&mut self, commands: EngineTransients) {
+        if commands.reset != self.transient_reset {
+            self.transient_reset = commands.reset;
+            self.detonation = 0;
+            self.detonation_cursor = self.backfire[0].samples.len() as f32;
+            self.detonation_pitch = 1.0;
+            self.detonation_env = 0.0;
+            self.chatter_command = 0;
+            self.chatter_cursor = self.chatter.samples.len() as f32;
+            self.chatter_env = 0.0;
+            self.front_lp = 0.0;
+            self.rear_lp = 0.0;
+            self.limiter = 0;
+            self.limiter_cursor = f32::INFINITY;
+            self.prev_throttle_for_oneshot = 0.0;
+            self.control_remaining = 0;
+            if let Some(mix) = &mut self.interior_mix {
+                mix.reset_oneshots();
+            }
+            if let Some(mix) = &mut self.exterior_mix {
+                mix.reset_oneshots();
+            }
+            if let Some(turbo) = &mut self.turbo_spool {
+                turbo.reset_control();
+            }
+        }
+        self.set_limiter(commands.limiter);
+        self.set_exhaust(commands.exhaust.detonation, commands.exhaust.chatter);
+    }
+
+    pub(super) fn set_limiter(&mut self, command: u32) {
+        if command >> 1 != self.limiter >> 1 {
+            self.limiter_cursor = if command >> 1 == 0 {
+                f32::INFINITY
+            } else {
+                0.0
+            };
+        }
+        self.limiter = command;
+    }
+
+    pub(super) fn set_launch(&mut self, active: bool) {
+        if active {
+            self.launch_voice.get_or_insert((0, 0.0));
+        } else {
+            self.launch_voice = None;
+        }
+    }
+
+    pub(super) fn set_exhaust(&mut self, detonation: u32, chatter: u32) {
+        if detonation >> 11 != self.detonation >> 11 {
+            self.detonation_cursor = 0.0;
+            let seq = detonation >> 11;
+            let hash = seq.wrapping_mul(2_654_435_761) >> 16;
+            let unit = (hash & 0xFFFF) as f32 / 65_535.0;
+            let idx = ((detonation >> 8) & 7) as usize;
+            self.detonation_pitch = if idx == SHIFT_POP {
+                1.0
+            } else {
+                0.78 + 0.50 * unit
+            };
+        }
+        if chatter >> 1 != self.chatter_command >> 1 {
+            self.chatter_cursor = 0.0;
+        }
+        self.detonation = detonation;
+        self.chatter_command = chatter;
+    }
+
+    /// Evaluates expensive multitrack/turbo curves once per render block.
+    pub(super) fn prepare_control_block(&mut self, block_len: usize) {
+        let block_len = block_len.max(1);
+        self.control_remaining = block_len;
+        let throttle = self.load.clamp(0.0, 1.0);
+        let rpm_norm = ((self.rpm - self.engine_idle_rpm)
+            / (self.engine_redline_rpm - self.engine_idle_rpm).max(1.0))
+        .clamp(0.0, 1.0);
+        if self.config.mode == BankMode::Multitrack {
+            if let Some(mix) = &mut self.interior_mix {
+                mix.update_control(
+                    self.rpm,
+                    throttle,
+                    self.cone_angle_deg,
+                    self.listener_distance_m,
+                    block_len,
+                );
+            }
+            if let Some(mix) = &mut self.exterior_mix {
+                mix.update_control(
+                    self.rpm,
+                    throttle,
+                    self.cone_angle_deg,
+                    self.listener_distance_m,
+                    block_len,
+                );
+            }
+        }
+        if let Some(turbo) = &mut self.turbo_spool {
+            turbo.update_control(self.boost, throttle, rpm_norm, block_len);
+        }
+    }
+
+    pub(super) fn sample(
+        &mut self,
+        rpm: f32,
+        speed: f32,
+        boost: f32,
+        sample_rate: f32,
+        smoothing: f32,
+        paused: bool,
+    ) -> CarSound {
+        self.rpm += (rpm - self.rpm) * smoothing;
+        self.speed += (speed - self.speed) * smoothing;
+        self.boost += (boost - self.boost) * smoothing;
+        let load_target = if matches!(self.config.mode, BankMode::RpmLayers | BankMode::Multitrack)
+        {
+            self.target_load
+        } else {
+            f32::from(self.under_load)
+        };
+        self.load += (load_target - self.load) * smoothing;
+        self.exhaust_damage += (self.target_exhaust_damage - self.exhaust_damage) * smoothing;
+        let exhaust_damage_gain = 1.0 + 1.15 * self.exhaust_damage;
+        // Keep the loaded sample running and gate its amplitude on an ignition cut.
+        let firing = if self.limiter & 1 != 0 { 0.18 } else { 1.0 };
+        self.firing += (firing - self.firing) * (420.0 / sample_rate).min(1.0);
+        self.fade_in = (self.fade_in + 65.0 / sample_rate).min(1.0);
+
+        if self.control_remaining == 0
+            && (self.config.mode == BankMode::Multitrack || self.turbo_spool.is_some())
+        {
+            self.prepare_control_block(CONTROL_BLOCK);
+        }
+        self.control_remaining = self.control_remaining.saturating_sub(1);
+
+        let whine_step = 11_025.0 * (self.speed.clamp(0.0, 160.0) / 80.0).exp2() / sample_rate;
+        let whine =
+            self.load * ramp(self.speed, 0.0, 20.0) * (1.0 - ramp(self.speed, 130.0, 160.0));
+        let transmission = self.whine.sample(whine_step) * whine;
+        let pops = if paused {
+            0.0
+        } else {
+            self.exhaust_sample(sample_rate)
+                + self.limiter_sample(sample_rate)
+                + self.launch_sample(sample_rate)
+        };
+        let gain = 0.65 * self.fade_in;
+
+        if self.config.mode == BankMode::Multitrack {
+            let interior_smooth = 1.0 - (-25.0 / sample_rate).exp();
+            self.interior_blend += (self.target_interior - self.interior_blend) * interior_smooth;
+            self.cone_angle_deg += (self.target_cone_angle - self.cone_angle_deg) * smoothing;
+            self.listener_distance_m +=
+                (self.target_listener_distance - self.listener_distance_m) * smoothing;
+            let throttle = self.load.clamp(0.0, 1.0);
+            let prev_thr = self.prev_throttle_for_oneshot;
+            let (int_w, ext_w) = match (self.interior_mix.is_some(), self.exterior_mix.is_some()) {
+                (true, true) => (self.interior_blend, 1.0 - self.interior_blend),
+                (true, false) => (1.0, 0.0),
+                (false, true) => (0.0, 1.0),
+                (false, false) => (0.0, 0.0),
+            };
+            let mut front = 0.0_f32;
+            let mut rear = 0.0_f32;
+            if int_w > 1e-4
+                && let Some(mix) = &mut self.interior_mix
+            {
+                let [e, x] = mix.sample(self.rpm, throttle, prev_thr, sample_rate, paused);
+                front += e * int_w;
+                rear += x * int_w;
+            }
+            if ext_w > 1e-4
+                && let Some(mix) = &mut self.exterior_mix
+            {
+                let [e, x] = mix.sample(self.rpm, throttle, prev_thr, sample_rate, paused);
+                front += e * ext_w;
+                rear += x * ext_w;
+            }
+            self.prev_throttle_for_oneshot = throttle;
+            let turbo_sample = self
+                .turbo_spool
+                .as_mut()
+                .map_or(0.0, |turbo| turbo.sample(sample_rate, true));
+            let exhaust_gain = self.config.exhaust_gain.unwrap_or(1.0);
+            return CarSound {
+                engine: gain
+                    * (front * self.firing * (1.0 + 0.25 * self.exhaust_damage * int_w)
+                        + turbo_sample
+                        + 0.14 * transmission),
+                exhaust: gain * exhaust_damage_gain * (rear * exhaust_gain * self.firing + pops),
+                ..Default::default()
+            };
+        }
+
+        if self.config.mode == BankMode::RpmLayers {
+            return self.sample_rpm_layers(
+                sample_rate,
+                gain,
+                exhaust_damage_gain,
+                transmission,
+                pops,
+            );
+        }
+
+        if self.config.mode == BankMode::Rpm3Layer {
+            return self.sample_rpm_3layer(
+                sample_rate,
+                gain,
+                exhaust_damage_gain,
+                transmission,
+                pops,
+            );
+        }
+
+        self.sample_legacy(sample_rate, gain, exhaust_damage_gain, transmission, pops)
+    }
+
+    fn sample_rpm_layers(
+        &mut self,
+        sample_rate: f32,
+        gain: f32,
+        exhaust_damage_gain: f32,
+        transmission: f32,
+        pops: f32,
+    ) -> CarSound {
+        let idle_ref = self.config.idle_rpm.unwrap_or(self.engine_idle_rpm);
+        let first_anchor = self.on_layers.first().map_or(2_000.0, |l| l.rpm);
+        let idle_t = if self.has_idle {
+            1.0 - smoothstep(
+                self.rpm,
+                idle_ref + 120.0,
+                (first_anchor * 0.90).max(idle_ref + 350.0),
+            )
+        } else {
+            0.0
+        };
+        let running = if self.has_idle {
+            (1.0 - 0.85 * idle_t).sqrt()
+        } else {
+            1.0
+        };
+        let [on_front, on_rear] = sample_layer_stack(&mut self.on_layers, self.rpm, sample_rate);
+        let load_exp = self.config.load_exponent.unwrap_or(0.75);
+        let u = self.load.clamp(0.0, 1.0).powf(load_exp);
+        let (mut front, mut rear) = if !self.off_layers.is_empty() {
+            let [off_front, off_rear] =
+                sample_layer_stack(&mut self.off_layers, self.rpm, sample_rate);
+            let angle = u * std::f32::consts::FRAC_PI_2;
+            let (off_w, on_w) = (angle.cos(), angle.sin());
+            let env = 0.62 + 0.48 * u;
+            (
+                (off_front * off_w + on_front * on_w) * env * running,
+                (off_rear * off_w + on_rear * on_w) * env * running,
+            )
+        } else {
+            let front_load = 0.48 + 0.62 * u;
+            let rear_load = 0.54 + 0.56 * u;
+            (on_front * front_load * running, on_rear * rear_load * running)
+        };
+
+        let rpm_norm = ((self.rpm - self.engine_idle_rpm)
+            / (self.engine_redline_rpm - self.engine_idle_rpm).max(1.0))
+        .clamp(0.0, 1.0);
+        let overdrive = self.config.overdrive.unwrap_or(0.35);
+        if overdrive > 0.0 && self.load > 0.40 {
+            let blend = ((self.load - 0.40) / 0.60).clamp(0.0, 1.0);
+            let drive = 1.0 + overdrive * (0.35 + 0.65 * rpm_norm) * blend;
+            let norm = drive.tanh().max(1e-5);
+            let front_sat = (front * drive).tanh() / norm;
+            let rear_sat = (rear * drive).tanh() / norm;
+            front += (front_sat - front) * blend;
+            rear += (rear_sat - rear) * blend;
+        }
+        let front_gain = self.config.front_gain.unwrap_or(1.0);
+        let rear_gain = self.config.rear_gain.unwrap_or(1.0);
+        front *= front_gain;
+        rear *= rear_gain;
+
+        let idle_sample = if self.has_idle {
+            let idle_gain = 0.85 * idle_t.sqrt() * (1.0 - 0.50 * u);
+            let step = (self.idle.pcm.rate / sample_rate) * (self.rpm / idle_ref).clamp(0.70, 1.50);
+            self.idle.sample(step) * idle_gain
+        } else {
+            0.0
+        };
+
+        let turbo_sample = self
+            .turbo_spool
+            .as_mut()
+            .map_or(0.0, |turbo| turbo.sample(sample_rate, false));
+
+        CarSound {
+            engine: gain
+                * (0.86 * front * self.firing
+                    + 0.25 * idle_sample
+                    + turbo_sample
+                    + 0.14 * transmission),
+            exhaust: gain
+                * exhaust_damage_gain
+                * (0.94 * rear * self.firing + 0.72 * idle_sample + 0.15 * turbo_sample + pops),
+            ..Default::default()
+        }
+    }
+
+    fn sample_rpm_3layer(
+        &mut self,
+        sample_rate: f32,
+        gain: f32,
+        exhaust_damage_gain: f32,
+        transmission: f32,
+        pops: f32,
+    ) -> CarSound {
+        let slow_rpm = self.config.slow_rpm.unwrap_or(2_800.0);
+        let mid_rpm = self.config.mid_rpm.unwrap_or(4_600.0);
+        let top_rpm = self.config.top_rpm.unwrap_or(6_500.0);
+        let idle_ref = self.config.idle_rpm.unwrap_or(self.engine_idle_rpm);
+
+        let idle_t = if self.has_idle {
+            1.0 - smoothstep(self.rpm, idle_ref + 150.0, slow_rpm * 0.88)
+        } else {
+            0.0
+        };
+        let t_sm = smoothstep(
+            self.rpm,
+            slow_rpm + 0.22 * (mid_rpm - slow_rpm),
+            mid_rpm - 0.08 * (mid_rpm - slow_rpm),
+        );
+        let t_mt = smoothstep(
+            self.rpm,
+            mid_rpm + 0.18 * (top_rpm - mid_rpm),
+            top_rpm - 0.08 * (top_rpm - mid_rpm),
+        );
+        let (sm_s, sm_m) = (
+            (t_sm * std::f32::consts::FRAC_PI_2).cos(),
+            (t_sm * std::f32::consts::FRAC_PI_2).sin(),
+        );
+        let (mt_m, mt_t) = (
+            (t_mt * std::f32::consts::FRAC_PI_2).cos(),
+            (t_mt * std::f32::consts::FRAC_PI_2).sin(),
+        );
+        let running = if self.has_idle {
+            (1.0 - 0.85 * idle_t).sqrt()
+        } else {
+            1.0
+        };
+        let slow_gain = 0.88 * running * sm_s;
+        let mid_gain = 0.88 * running * sm_m * mt_m;
+        let top_gain = 0.92 * running * sm_m * mt_t;
+        let idle_gain = if self.has_idle {
+            0.85 * idle_t.sqrt() * (1.0 - 0.45 * self.load)
+        } else {
+            0.0
+        };
+
+        let [slow_front, slow_rear] =
+            self.slow
+                .sample_for_rpm(self.rpm, slow_rpm, sample_rate, 0.35, 2.20);
+        let [mid_front, mid_rear] =
+            self.mid
+                .sample_for_rpm(self.rpm, mid_rpm, sample_rate, 0.45, 2.20);
+        let [top_front, top_rear] =
+            self.turbo
+                .sample_for_rpm(self.rpm, top_rpm, sample_rate, 0.45, 2.20);
+        let rpm_norm = ((self.rpm - self.engine_idle_rpm)
+            / (self.engine_redline_rpm - self.engine_idle_rpm).max(1.0))
+        .clamp(0.0, 1.0);
+        let front_load = 0.44 + 0.72 * self.load;
+        let rear_load = 0.54 + 0.64 * self.load;
+        let mut front =
+            (slow_front * slow_gain + mid_front * mid_gain + top_front * top_gain) * front_load;
+        let mut rear =
+            (slow_rear * slow_gain + mid_rear * mid_gain + top_rear * top_gain) * rear_load;
+        // Dynamic throttle-opening low-pass: warm & mellow at light cruise,
+        // wide-open rally roar under full throttle.
+        let fc = 1_650.0 + 14_000.0 * self.load.powf(0.75) + 2_500.0 * rpm_norm;
+        let alpha = (std::f32::consts::TAU * fc / sample_rate).clamp(0.0, 1.0);
+        self.front_lp += (front - self.front_lp) * alpha;
+        self.rear_lp += (rear - self.rear_lp) * alpha;
+        front = self.front_lp;
+        rear = self.rear_lp;
+        // Load + RPM dependent rally exhaust/intake overdrive.
+        if self.load > 0.15 {
+            let drive = 1.0 + 1.45 * self.load * (0.35 + 0.65 * rpm_norm);
+            let norm = drive.tanh().max(1e-5);
+            let blend = ((self.load - 0.15) / 0.85).clamp(0.0, 1.0);
+            let front_sat = (front * drive).tanh() / norm;
+            let rear_sat = (rear * drive).tanh() / norm;
+            front += (front_sat - front) * blend;
+            rear += (rear_sat - rear) * blend;
+        }
+        let idle_sample = if self.has_idle {
+            let step = (self.idle.pcm.rate / sample_rate) * (self.rpm / idle_ref).clamp(0.70, 1.50);
+            self.idle.sample(step) * idle_gain
+        } else {
+            0.0
+        };
+        CarSound {
+            engine: gain * (0.82 * front * self.firing + 0.25 * idle_sample + 0.14 * transmission),
+            exhaust: gain
+                * exhaust_damage_gain
+                * (0.94 * rear * self.firing + 0.72 * idle_sample + pops),
+            ..Default::default()
+        }
+    }
+
+    fn sample_legacy(
+        &mut self,
+        sample_rate: f32,
+        gain: f32,
+        exhaust_damage_gain: f32,
+        transmission: f32,
+        pops: f32,
+    ) -> CarSound {
+        // Adapt the PC game's pitch and load layers to the vehicle's own RPM range.
+        // DirectSound used these as playback frequencies, including for the 32 kHz WAVs.
+        let pitch = 2_000.0 + 6_500.0 * (self.rpm / self.engine_redline_rpm).clamp(0.0, 1.0);
+        let idle = 1.0 - ramp(self.rpm, self.engine_idle_rpm, 1_950.0);
+        let running = ramp(self.rpm, 1_300.0, 2_150.0);
+        let slow = 1.0 - ramp(self.rpm, 1_700.0, 2_900.0);
+        let boost = self.load * self.boost;
+        let slow_step =
+            BASE_FREQUENCY * (0.25 * ramp(pitch, 2_000.0, 3_000.0)).exp2() / sample_rate;
+        let mid_step =
+            11_025.0 * ((pitch.clamp(2_200.0, 8_500.0) - 2_200.0) / 3_150.0).exp2() / sample_rate;
+        let [slow_front, slow_rear] = self.slow.sample(slow_step);
+        let [mid_front, mid_rear] = self.mid.sample(mid_step);
+        let [turbo_front, turbo_rear] = self.turbo.sample(mid_step);
+        let slow_gain = 0.75 * slow * (1.0 - 0.45 * idle);
+        let mid_gain = 0.85 * running * (1.0 - boost);
+        let turbo_gain = running * boost;
+        let front = slow_front * slow_gain + mid_front * mid_gain + turbo_front * turbo_gain;
+        let rear = slow_rear * slow_gain + mid_rear * mid_gain + turbo_rear * turbo_gain;
+        let idle = self.idle.sample(BASE_FREQUENCY / sample_rate) * idle * (1.0 - self.load);
+        CarSound {
+            engine: gain * (0.80 * front * self.firing + 0.14 * transmission),
+            exhaust: gain * exhaust_damage_gain * (0.92 * rear * self.firing + 0.65 * idle + pops),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn exhaust_sample(&mut self, sample_rate: f32) -> f32 {
+        let step = PLAYBACK_HZ / sample_rate;
+        let index = ((self.detonation >> 8 & 7) as usize).min(self.backfire.len() - 1);
+        let pcm = &self.backfire[index];
+        // Let the shift one-shot finish on the audio clock, even on a long render frame.
+        let gain = if index == SHIFT_POP {
+            4.0
+        } else {
+            OVERRUN_GAIN * f32::from(self.detonation as u8) / 255.0
+        };
+        if index == SHIFT_POP || (self.detonation as u8) > 0 {
+            self.detonation_env = 1.0;
+        } else {
+            self.detonation_env = (self.detonation_env - 1.0 / (0.018 * sample_rate)).max(0.0);
+        }
+        let pitch = if index == SHIFT_POP {
+            1.0
+        } else {
+            self.detonation_pitch
+        };
+        let pop = if self.detonation_env > 0.0 {
+            let s = pcm.at(self.detonation_cursor) * gain * self.detonation_env;
+            self.detonation_cursor =
+                (self.detonation_cursor + step * pitch).min(pcm.samples.len() as f32);
+            s
+        } else {
+            0.0
+        };
+        if self.chatter_command & 1 != 0 {
+            self.chatter_env = 1.0;
+        } else {
+            self.chatter_env = (self.chatter_env - 1.0 / (0.022 * sample_rate)).max(0.0);
+        }
+        let chatter = if self.chatter_env > 0.0 {
+            let s = self.chatter.at(self.chatter_cursor) * self.chatter_env;
+            self.chatter_cursor = (self.chatter_cursor + step).min(self.chatter.samples.len() as f32);
+            s
+        } else {
+            0.0
+        };
+        pop + 0.50 * chatter
+    }
+
+    pub(super) fn limiter_sample(&mut self, sample_rate: f32) -> f32 {
+        let position = self.limiter_cursor;
+        if position >= 680.0 {
+            return 0.0;
+        }
+        self.limiter_cursor += 1.22 * PLAYBACK_HZ / sample_rate;
+        let release = (1.0 - ramp(position, 240.0, 680.0)).powi(2);
+        self.backfire[SHIFT_POP].at(position) * (0.8 * release)
+    }
+
+    pub(super) fn launch_sample(&mut self, sample_rate: f32) -> f32 {
+        let Some((index, cursor)) = &mut self.launch_voice else {
+            return 0.0;
+        };
+        let pcm = &self.backfire[*index];
+        let sample = pcm.at(*cursor);
+        *cursor += PLAYBACK_HZ / sample_rate;
+        if *cursor >= pcm.samples.len() as f32 {
+            *index = (*index + 1) % SHIFT_POP;
+            *cursor = 0.0;
+        }
+        LAUNCH_POP_GAIN * sample
+    }
+}
+
+fn ignition_crack() -> Vec<f32> {
+    let mut noise = 7_u32;
+    let mut low_noise = 0.0;
+    let mut phase = 0.0;
+    (0..1_191)
+        .map(|index| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let noise_sample = noise as i32 as f32 / i32::MAX as f32;
+            low_noise += (noise_sample - low_noise) * 0.3;
+            let time = index as f32 / PLAYBACK_HZ;
+            phase += std::f32::consts::TAU * (240.0 - 145.0 * ramp(time, 0.0, 0.03)) / PLAYBACK_HZ;
+            let thump = 0.23 * phase.sin() * (-85.0 * time).exp();
+            let snap = 0.52 * (noise_sample - low_noise) * (-190.0 * time).exp();
+            thump + snap
+        })
+        .collect()
+}

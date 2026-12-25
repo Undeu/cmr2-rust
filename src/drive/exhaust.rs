@@ -1,8 +1,17 @@
 use std::f32::consts::PI;
 
-use crate::gfx::rand::rand;
-
 use super::{engine::REDLINE_RPM, physics::STEP, powertrain::Powertrain};
+
+const DEFAULT_RNG_SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+fn next_rand(rng: &mut u64) -> u32 {
+    let mut x = if *rng == 0 { DEFAULT_RNG_SEED } else { *rng };
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *rng = x;
+    (x >> 32) as u32
+}
 
 pub(super) const PLAYBACK_HZ: f32 = 22_050.0;
 pub(super) const EXHAUST_TICK: f32 = 1.0 / 25.0;
@@ -262,16 +271,20 @@ pub(super) fn flame_probability(intensity: f32, is_shift: bool) -> f32 {
     }
 }
 
-pub(super) fn sample_flame_intensity(sound_intensity: f32, is_shift: bool) -> f32 {
+pub(super) fn sample_flame_intensity(
+    sound_intensity: f32,
+    is_shift: bool,
+    rng: &mut u64,
+) -> f32 {
     let s = sound_intensity.clamp(0.0, 1.0);
     let flare_prob = if s < 0.30 {
         0.0
     } else {
         ((s - 0.30) / 0.70).powf(1.5) * 0.14 + if is_shift { 0.04 } else { 0.0 }
     };
-    let flare_roll = (rand() % 10_000) as f32 / 10_000.0;
+    let flare_roll = (next_rand(rng) % 10_000) as f32 / 10_000.0;
     if flare_roll < flare_prob {
-        let u3 = (rand() % 10_000) as f32 / 10_000.0;
+        let u3 = (next_rand(rng) % 10_000) as f32 / 10_000.0;
         return (0.82 + 0.18 * u3).clamp(0.82, 1.0);
     }
 
@@ -279,8 +292,8 @@ pub(super) fn sample_flame_intensity(sound_intensity: f32, is_shift: bool) -> f3
     if is_shift {
         base = (base + 0.04).min(0.72);
     }
-    let u1 = (rand() % 10_000) as f32 / 10_000.0;
-    let u2 = (rand() % 10_000) as f32 / 10_000.0;
+    let u1 = (next_rand(rng) % 10_000) as f32 / 10_000.0;
+    let u2 = (next_rand(rng) % 10_000) as f32 / 10_000.0;
     let noise = (u1 - 0.5) * 1.7 + (u2 - 0.5) * 0.3;
     let spread = 0.22 + 0.38 * s;
     (base + noise * spread).clamp(0.06, 0.78)
@@ -290,10 +303,10 @@ fn encode_flash(intensity: f32) -> u8 {
     ((intensity.clamp(0.0, 1.0) * 255.0).round() as u8).max(1)
 }
 
-fn roll_flame(intensity: f32, is_shift: bool) -> u8 {
+fn roll_flame(intensity: f32, is_shift: bool, rng: &mut u64) -> u8 {
     let prob = flame_probability(intensity, is_shift);
-    if prob > 0.0 && (rand() % 10_000) as f32 / 10_000.0 < prob {
-        encode_flash(sample_flame_intensity(intensity, is_shift))
+    if prob > 0.0 && (next_rand(rng) % 10_000) as f32 / 10_000.0 < prob {
+        encode_flash(sample_flame_intensity(intensity, is_shift, rng))
     } else {
         0
     }
@@ -301,6 +314,7 @@ fn roll_flame(intensity: f32, is_shift: bool) -> u8 {
 
 pub(super) struct Exhaust {
     tracks: [DetonationTrack; 5],
+    rng: u64,
     gear: i8,
     overrun: bool,
     quiet: bool,
@@ -345,6 +359,7 @@ impl Exhaust {
     pub fn from_tracks(tracks: [DetonationTrack; 5]) -> Self {
         Self {
             tracks,
+            rng: DEFAULT_RNG_SEED,
             gear: 0,
             overrun: false,
             quiet: false,
@@ -438,7 +453,7 @@ impl Exhaust {
             {
                 let event = track.events[self.launch_next_event];
                 self.launch_next_event += 1;
-                max_flash = max_flash.max(roll_flame(event.intensity, false));
+                max_flash = max_flash.max(roll_flame(event.intensity, false, &mut self.rng));
             }
             if self.launch_elapsed_s >= track.duration_s {
                 self.launch_elapsed_s -= track.duration_s;
@@ -463,7 +478,7 @@ impl Exhaust {
             let event = events[self.next_event];
             self.next_event += 1;
             if audible {
-                max_flash = max_flash.max(roll_flame(event.intensity, is_shift));
+                max_flash = max_flash.max(roll_flame(event.intensity, is_shift, &mut self.rng));
             }
         }
         max_flash
@@ -530,7 +545,7 @@ impl Exhaust {
             self.timer = if self.quiet {
                 (10.0 + (3_000.0 - revs.max(3_000.0)) * 0.005) * 0.01
             } else {
-                (5 + rand() % 10) as f32 * 0.01
+                (5 + next_rand(&mut self.rng) % 10) as f32 * 0.01
             };
         }
 
@@ -547,14 +562,15 @@ impl Exhaust {
             self.quiet = false;
             self.overrun_gap = 0.0;
             self.overrun_gain = 255;
-            self.timer = (10 + rand() % 10) as f32 * 0.01;
+            self.timer = (10 + next_rand(&mut self.rng) % 10) as f32 * 0.01;
         }
         if self.overrun && !self.quiet && self.remaining == 0.0 {
             self.overrun_gap = (self.overrun_gap - STEP).max(0.0);
             if self.overrun_gap <= 0.0 {
-                let mut idx = (rand() % SHIFT_POP as u32) as usize;
+                let mut idx = (next_rand(&mut self.rng) % SHIFT_POP as u32) as usize;
                 if SHIFT_POP > 1 && idx as u32 == self.last_overrun_sample {
-                    idx = (idx + 1 + (rand() % (SHIFT_POP as u32 - 1)) as usize) % SHIFT_POP;
+                    idx = (idx + 1 + (next_rand(&mut self.rng) % (SHIFT_POP as u32 - 1)) as usize)
+                        % SHIFT_POP;
                 }
                 self.last_overrun_sample = idx as u32;
                 let first_pop = self.overrun_first_pop;
@@ -562,14 +578,14 @@ impl Exhaust {
                 self.overrun_gain = if first_pop {
                     255
                 } else {
-                    (105 + (rand() % 151)) as u8
+                    (105 + (next_rand(&mut self.rng) % 151)) as u8
                 };
                 self.start_voice(idx);
                 // Bimodal irregular timing: tight staccato cluster or organic pause.
-                self.overrun_gap = if rand() % 100 < 45 {
-                    (25 + rand() % 70) as f32 * 0.001
+                self.overrun_gap = if next_rand(&mut self.rng) % 100 < 45 {
+                    (25 + next_rand(&mut self.rng) % 70) as f32 * 0.001
                 } else {
-                    (110 + rand() % 170) as f32 * 0.001
+                    (110 + next_rand(&mut self.rng) % 170) as f32 * 0.001
                 };
             }
         }
@@ -712,12 +728,13 @@ mod tests {
     fn flame_intensity_correlates_with_sound_and_varies_stochastically() {
         const N: usize = 600;
         let sample_stats = |s: f32| {
+            let mut rng = DEFAULT_RNG_SEED;
             let mut sum = 0.0_f32;
             let mut min = f32::INFINITY;
             let mut max = f32::NEG_INFINITY;
             let mut flares = 0usize;
             for _ in 0..N {
-                let v = sample_flame_intensity(s, false);
+                let v = sample_flame_intensity(s, false, &mut rng);
                 sum += v;
                 min = min.min(v);
                 max = max.max(v);

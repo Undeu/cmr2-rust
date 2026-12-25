@@ -1,0 +1,540 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+use crate::Result;
+use crate::drive::{
+    engine::REDLINE_RPM,
+    exhaust::{Exhaust, ExhaustSound, PLAYBACK_HZ, SHIFT_POP},
+};
+
+use super::{
+    AudioSource, EngineMixer,
+    config::{BankConfig, BankMode},
+    super::{EngineTransients, limit_peak, wav::synthetic_wav},
+};
+
+pub(super) fn synthetic_bank(config: BankConfig) -> EngineMixer {
+    let wave: Vec<i16> = (0..1_600)
+        .map(|i| {
+            let t = i as f32 / 1_600.0 * std::f32::consts::TAU * 8.0;
+            (t.sin() * 16_000.0) as i16
+        })
+        .collect();
+    let wav = synthetic_wav(22_050, &wave);
+    let stem = config.stem.clone().unwrap_or_else(|| "test".to_owned());
+    let names = [
+        "detidle.wav".to_owned(),
+        format!("fs-{stem}.wav"),
+        format!("rs-{stem}.wav"),
+        format!("fm-{stem}.wav"),
+        format!("rm-{stem}.wav"),
+        format!("ft-{stem}.wav"),
+        format!("rt-{stem}.wav"),
+        "whine.wav".to_owned(),
+        "chatter.wav".to_owned(),
+        "det1.wav".to_owned(),
+        "det2.wav".to_owned(),
+        "det3.wav".to_owned(),
+        "det4.wav".to_owned(),
+    ];
+    let entries: BTreeMap<&str, &[u8]> = names
+        .iter()
+        .map(|name| (name.as_str(), wav.as_slice()))
+        .collect();
+    EngineMixer::load(&entries, &stem, config).unwrap()
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
+    for car in ["206", "mini", "stratos", "subaru"] {
+        let mut mixer = AudioSource::Installed(car).load(&game)?;
+        if matches!(car, "206" | "subaru") {
+            assert!(
+                mixer.turbo.front.restart >= (0x5a08 / 2) as f32,
+                "{car} ft loop restart = {}",
+                mixer.turbo.front.restart
+            );
+            assert!(
+                mixer.turbo.rear.restart >= (0x715a / 2) as f32,
+                "{car} rt loop restart = {}",
+                mixer.turbo.rear.restart
+            );
+        }
+        let pop = &mixer.backfire[SHIFT_POP];
+        let (index, &peak) = pop
+            .samples
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+            .unwrap();
+        assert!(peak.abs() > 0.10, "{car} : {peak}");
+        mixer.set_exhaust(1 << 11 | (SHIFT_POP as u32) << 8, 0);
+        mixer.detonation_cursor = index as f32;
+        assert_eq!(mixer.exhaust_sample(48_000.0), 4.0 * peak);
+        assert_eq!(mixer.limiter_sample(48_000.0), 0.0);
+        for cut in [3, 5] {
+            mixer.set_limiter(cut);
+            let crack_peak = (0..1_600)
+                .map(|_| mixer.limiter_sample(48_000.0).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                crack_peak > 0.08 && crack_peak <= 0.8 * peak.abs(),
+                "{car}: {crack_peak}"
+            );
+            assert_eq!(mixer.limiter_sample(48_000.0), 0.0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn overrun_and_launch_play_the_boosted_rapid_pops() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
+    let mut mixer = AudioSource::Installed("206").load(&game)?;
+    let overrun_gain = 2.0 * 10.0_f32.powf(3.0 / 20.0);
+    mixer.set_exhaust(1 << 11 | 255, 0);
+    for index in 0..mixer.backfire[0].samples.len() {
+        let expected = mixer.backfire[0].samples[index] * overrun_gain;
+        assert!((mixer.exhaust_sample(PLAYBACK_HZ) - expected).abs() < 1e-6);
+    }
+
+    let launch_gain = 2.0 * 10.0_f32.powf(6.0 / 20.0);
+    let expected: Vec<_> = mixer.backfire[..SHIFT_POP]
+        .iter()
+        .flat_map(|pcm| pcm.samples.iter().map(|sample| sample * launch_gain))
+        .collect();
+    assert!(expected.iter().any(|sample| sample.abs() > 0.10));
+    mixer.set_launch(true);
+    for sample in expected.iter().cycle().take(expected.len() * 2) {
+        assert!((mixer.launch_sample(PLAYBACK_HZ) - sample).abs() < 1e-6);
+    }
+    mixer.set_launch(false);
+    assert_eq!(mixer.launch_sample(PLAYBACK_HZ), 0.0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn replay_can_play_the_same_exhaust_commands_after_a_reset() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
+    let mut mixer = AudioSource::Installed("206").load(&game)?;
+    for sample in [0, SHIFT_POP as u32] {
+        let command = EngineTransients {
+            limiter: 3,
+            exhaust: ExhaustSound {
+                detonation: 1 << 11 | sample << 8 | 255,
+                chatter: 3,
+            },
+            reset: mixer.transient_reset + 1,
+        };
+        let mut render = |commands| {
+            mixer.set_transients(commands);
+            (0..4_096)
+                .map(|_| {
+                    [
+                        mixer.exhaust_sample(PLAYBACK_HZ),
+                        mixer.limiter_sample(PLAYBACK_HZ),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = render(command);
+        assert!(first.iter().any(|sample| sample[0].abs() > 0.1));
+        assert!(first.iter().any(|sample| sample[1].abs() > 0.08));
+        assert_eq!(
+            first,
+            render(EngineTransients {
+                reset: command.reset + 1,
+                ..command
+            })
+        );
+        let silence = render(EngineTransients {
+            reset: command.reset + 2,
+            ..Default::default()
+        });
+        assert!(silence.iter().all(|sample| *sample == [0.0; 2]));
+    }
+    Ok(())
+}
+
+#[test]
+fn impreza_sound_bank_blends_on_off_layers_and_turbo_to_redline() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/impreza/sound");
+    let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
+    mixer.engine_idle_rpm = 1_100.0;
+    mixer.engine_redline_rpm = 7_500.0;
+    mixer.fade_in = 1.0;
+
+    assert_eq!(mixer.config.mode, BankMode::Multitrack);
+    assert!(mixer.interior_mix.is_some());
+    assert!(mixer.exterior_mix.is_some());
+    assert!(mixer.turbo_spool.is_some());
+
+    // Check continuity across 0%, 15%, 45%, 100% throttle from idle to redline
+    // across Interior, Exterior Chase (15 deg), and Exterior Hood (165 deg).
+    for (label, interior, cone, dist) in [
+        ("interior", 1.0_f32, 0.0_f32, 0.0_f32),
+        ("ext_chase", 0.0, 15.0, 4.5),
+        ("ext_hood", 0.0, 165.0, 1.4),
+    ] {
+        mixer.target_interior = interior;
+        mixer.interior_blend = interior;
+        mixer.target_cone_angle = cone;
+        mixer.cone_angle_deg = cone;
+        mixer.target_listener_distance = dist;
+        mixer.listener_distance_m = dist;
+        for load in [0.0_f32, 0.15, 0.45, 1.0] {
+            mixer.target_load = load;
+            mixer.load = load;
+            mixer.prev_throttle_for_oneshot = load;
+            mixer.under_load = load >= 0.05;
+            for rpm in [1_100.0_f32, 1_800.0, 2_500.0, 3_500.0, 4_800.0, 6_200.0, 7_500.0] {
+                mixer.rpm = rpm;
+                let boost = if load > 0.05 {
+                    (load.sqrt() * ((rpm - 1_000.0) / 2_350.0).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                mixer.boost = boost;
+                mixer.control_remaining = 0;
+                let mut sum_sq = 0.0_f64;
+                let frames = 2_048;
+                for _ in 0..frames {
+                    let s = mixer.sample(rpm, 90.0, boost, 48_000.0, 1.0, false);
+                    assert!(s.engine.is_finite() && s.exhaust.is_finite());
+                    assert!(limit_peak(s.engine).abs() <= 1.0);
+                    assert!(limit_peak(s.exhaust).abs() <= 1.0);
+                    let mono = s.engine + s.exhaust;
+                    sum_sq += f64::from(mono * mono);
+                }
+                let rms = (sum_sq / frames as f64).sqrt() as f32;
+                assert!(
+                    (0.04..=0.55).contains(&rms),
+                    "RMS hors plage ({label} load={load} rpm={rpm}) : {rms}"
+                );
+            }
+        }
+    }
+
+    // Verify throttle stab oneshots trigger and rearm/reset cleanly.
+    mixer.target_interior = 1.0;
+    mixer.interior_blend = 1.0;
+    mixer.rpm = 2_200.0;
+    mixer.target_load = 0.0;
+    mixer.load = 0.0;
+    mixer.prev_throttle_for_oneshot = 0.0;
+    mixer.set_transients(EngineTransients {
+        reset: 1,
+        ..Default::default()
+    });
+    mixer.target_load = 0.85;
+    mixer.load = 0.85;
+    let _ = mixer.sample(2_200.0, 40.0, 0.3, 48_000.0, 1.0, false);
+    let triggered = mixer
+        .interior_mix
+        .as_ref()
+        .unwrap()
+        .tracks
+        .iter()
+        .flat_map(|t| &t.oneshots)
+        .any(|os| !os.armed && os.cursor < os.pcm.samples.len() as f32);
+    assert!(
+        triggered,
+        "au moins un oneshot acc doit se déclencher sur un coup de gaz"
+    );
+    mixer.set_transients(EngineTransients {
+        reset: 2,
+        ..Default::default()
+    });
+    let all_rearmed = mixer
+        .interior_mix
+        .as_ref()
+        .unwrap()
+        .tracks
+        .iter()
+        .flat_map(|t| &t.oneshots)
+        .all(|os| os.armed && os.cooldown == 0.0);
+    assert!(all_rearmed, "reset doit réarmer tous les oneshots");
+
+    // Verify shift_pop and chatter work.
+    let pop_peak = mixer.backfire[SHIFT_POP]
+        .samples
+        .iter()
+        .fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+    assert!(pop_peak > 0.10, "shift_pop trop faible : {pop_peak}");
+
+    // Optional: render 3 stereo 48 kHz audit sweeps when CMR2_AUDIT_SWEEP_DIR is set.
+    if let Ok(out_dir) = std::env::var("CMR2_AUDIT_SWEEP_DIR") {
+        let out_dir = Path::new(&out_dir);
+        fs::create_dir_all(out_dir)?;
+        let sr = 48_000_u32;
+        let sr_f = sr as f32;
+        let smoothing = 1.0 - (-65.0 / sr_f).exp();
+        let boost_lag = 1.0 - (-1.0 / (0.18 * sr_f)).exp();
+        let boost_decay = 1.0 - (-1.0 / (0.25 * sr_f)).exp();
+        for (filename, interior, cone, dist, exhaust_delay_samples) in [
+            ("audit_interior.wav", 1.0_f32, 0.0_f32, 0.0_f32, 0usize),
+            ("audit_exterior_chase.wav", 0.0, 15.0, 4.5, 72usize), // ~1.5 ms Steam Audio offset
+            ("audit_exterior_hood.wav", 0.0, 165.0, 1.4, 144usize), // ~3.0 ms engine-to-exhaust offset
+        ] {
+            let mut m = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
+            m.engine_idle_rpm = 1_100.0;
+            m.engine_redline_rpm = 7_500.0;
+            m.rpm = 1_100.0;
+            m.fade_in = 1.0;
+            m.target_interior = interior;
+            m.interior_blend = interior;
+            m.target_cone_angle = cone;
+            m.cone_angle_deg = cone;
+            m.target_listener_distance = dist;
+            m.listener_distance_m = dist;
+
+            let mut exhaust = Exhaust::from_tracks(m.detonation_tracks());
+            let mut stereo_i16 = Vec::<i16>::new();
+            let mut delay_buf = vec![0.0_f32; exhaust_delay_samples.max(1)];
+            let mut delay_pos = 0usize;
+            let mut boost_state = 0.0_f32;
+
+            let mut push_frame =
+                |rpm: f32, speed: f32, throttle: f32, limiter_cut: bool, gear: i8, shifting: bool| {
+                    let boost_tgt = if throttle > 0.02 {
+                        (throttle.sqrt() * ((rpm - 1_000.0) / 2_350.0).clamp(0.0, 1.0))
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    boost_state += (boost_tgt - boost_state)
+                        * if boost_tgt > boost_state {
+                            boost_lag
+                        } else {
+                            boost_decay
+                        };
+                    m.under_load = throttle >= 0.05 || limiter_cut;
+                    m.target_load = if limiter_cut { 1.0 } else { throttle };
+                    if stereo_i16.len() % 800 == 0 {
+                        let rpm_scaled = rpm * REDLINE_RPM / 7_500.0;
+                        let _ = exhaust.step(
+                            rpm_scaled,
+                            gear,
+                            !limiter_cut && throttle >= 0.05,
+                            shifting,
+                            true,
+                        );
+                        let es = exhaust.sound();
+                        let lim_cmd = u32::from(limiter_cut) | if limiter_cut { 2 } else { 0 };
+                        m.set_limiter(lim_cmd);
+                        m.set_exhaust(es.detonation, es.chatter);
+                    }
+                    let s = m.sample(rpm, speed, boost_state, sr_f, smoothing, false);
+                    let ex = if exhaust_delay_samples > 0 {
+                        let out = delay_buf[delay_pos];
+                        delay_buf[delay_pos] = s.exhaust;
+                        delay_pos = (delay_pos + 1) % exhaust_delay_samples;
+                        out
+                    } else {
+                        s.exhaust
+                    };
+                    let l = limit_peak(0.707 * s.engine + 0.707 * ex);
+                    let r = limit_peak(0.707 * s.engine + 0.707 * ex);
+                    stereo_i16.push((l * 32_767.0).round().clamp(-32_768.0, 32_767.0) as i16);
+                    stereo_i16.push((r * 32_767.0).round().clamp(-32_768.0, 32_767.0) as i16);
+                };
+
+            for _ in 0..(sr as usize) {
+                push_frame(1_100.0, 0.0, 0.0, false, 0, false);
+            }
+            let n2 = (2.8 * sr_f) as usize;
+            for i in 0..n2 {
+                let t = i as f32 / n2 as f32;
+                push_frame(1_100.0 + 3_900.0 * t, 20.0 + 65.0 * t, 0.15, false, 2, false);
+            }
+            let n3m = (2.8 * sr_f) as usize;
+            for i in 0..n3m {
+                let t = i as f32 / n3m as f32;
+                push_frame(2_000.0 + 4_000.0 * t, 45.0 + 75.0 * t, 0.45, false, 3, false);
+            }
+            let n3 = (4.2 * sr_f) as usize;
+            for i in 0..n3 {
+                let t = i as f32 / n3 as f32;
+                push_frame(1_100.0 + 6_400.0 * t, 20.0 + 130.0 * t, 1.0, false, 3, false);
+            }
+            let n4 = (0.5 * sr_f) as usize;
+            for i in 0..n4 {
+                let cut = (i / 2_400) % 2 == 0;
+                push_frame(7_500.0, 150.0, 1.0, cut, 3, false);
+            }
+            let n5a = (0.12 * sr_f) as usize;
+            for _ in 0..n5a {
+                push_frame(6_200.0, 152.0, 0.0, false, 4, true);
+            }
+            let n5b = (1.8 * sr_f) as usize;
+            for i in 0..n5b {
+                let t = i as f32 / n5b as f32;
+                push_frame(5_200.0 + 2_300.0 * t, 152.0 + 30.0 * t, 1.0, false, 4, false);
+            }
+            let n6 = (3.2 * sr_f) as usize;
+            for i in 0..n6 {
+                let t = i as f32 / n6 as f32;
+                push_frame(7_500.0 - 5_300.0 * t, 180.0 - 110.0 * t, 0.0, false, 4, false);
+            }
+            let n7 = (2.0 * sr_f) as usize;
+            for i in 0..n7 {
+                let t = i as f32 / n7 as f32;
+                push_frame(2_200.0 + 4_200.0 * t, 70.0 + 70.0 * t, 1.0, false, 4, false);
+            }
+
+            let data_bytes = (stereo_i16.len() * 2) as u32;
+            let mut wav = Vec::with_capacity((44 + data_bytes) as usize);
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+            wav.extend_from_slice(b"WAVE");
+            wav.extend_from_slice(b"fmt ");
+            wav.extend_from_slice(&16_u32.to_le_bytes());
+            wav.extend_from_slice(&1_u16.to_le_bytes());
+            wav.extend_from_slice(&2_u16.to_le_bytes());
+            wav.extend_from_slice(&sr.to_le_bytes());
+            wav.extend_from_slice(&(sr * 4).to_le_bytes());
+            wav.extend_from_slice(&4_u16.to_le_bytes());
+            wav.extend_from_slice(&16_u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_bytes.to_le_bytes());
+            for s in stereo_i16 {
+                wav.extend_from_slice(&s.to_le_bytes());
+            }
+            fs::write(out_dir.join(filename), wav)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stratos_sound_bank_blends_all_three_rpm_layers_up_to_redline() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/stratos/sound");
+    let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
+    mixer.engine_idle_rpm = 1_050.0;
+    mixer.engine_redline_rpm = 8_300.0;
+    mixer.under_load = true;
+    mixer.fade_in = 1.0;
+
+    // Prelooped WAVs keep their exact sample count with restart == 0.0.
+    assert_eq!(mixer.slow.front.restart, 0.0);
+    assert_eq!(mixer.mid.front.restart, 0.0);
+    assert_eq!(mixer.turbo.front.restart, 0.0);
+
+    // Verify RMS stays smoothly bounded across 1050..8300 RPM with boost == 0.0 (N/A).
+    let mut rms_values = Vec::new();
+    for rpm in [
+        1_050.0_f32,
+        2_000.0,
+        2_800.0,
+        3_700.0,
+        4_600.0,
+        5_600.0,
+        6_500.0,
+        7_500.0,
+        8_300.0,
+    ] {
+        mixer.rpm = rpm;
+        mixer.load = 1.0;
+        let mut sum_sq = 0.0_f64;
+        let frames = 2_048;
+        for _ in 0..frames {
+            let s = mixer.sample(rpm, 80.0, 0.0, 48_000.0, 1.0, false);
+            assert!(s.engine.is_finite() && s.exhaust.is_finite());
+            assert!(limit_peak(s.engine).abs() <= 1.0);
+            assert!(limit_peak(s.exhaust).abs() <= 1.0);
+            let mono = 0.5 * (s.engine + s.exhaust);
+            sum_sq += f64::from(mono * mono);
+        }
+        let rms = (sum_sq / frames as f64).sqrt() as f32;
+        assert!(rms > 0.02, "RMS trop faible à {rpm} tr/min : {rms}");
+        rms_values.push((rpm, rms));
+    }
+
+    // Verify the top layer (`turbo`) is genuinely active at 7000 and 8300 RPM even with boost == 0.0.
+    let before_pos = mixer.turbo.front.position;
+    mixer.rpm = 7_500.0;
+    let _ = mixer.sample(7_500.0, 120.0, 0.0, 48_000.0, 1.0, false);
+    assert_ne!(mixer.turbo.front.position, before_pos);
+
+    // Silence slow & mid to prove top layer alone produces strong audio at 8300 RPM with boost == 0.0.
+    mixer.slow.front.pcm.samples = vec![0.0; mixer.slow.front.pcm.samples.len()].into();
+    mixer.slow.rear.pcm.samples = vec![0.0; mixer.slow.rear.pcm.samples.len()].into();
+    mixer.mid.front.pcm.samples = vec![0.0; mixer.mid.front.pcm.samples.len()].into();
+    mixer.mid.rear.pcm.samples = vec![0.0; mixer.mid.rear.pcm.samples.len()].into();
+    mixer.rpm = 8_300.0;
+    let top_peak = (0..1_024)
+        .map(|_| {
+            let s = mixer.sample(8_300.0, 140.0, 0.0, 48_000.0, 1.0, false);
+            s.engine.abs().max(s.exhaust.abs())
+        })
+        .fold(0.0_f32, f32::max);
+    assert!(top_peak > 0.15, "Couche top muette à 8300 tr/min : {top_peak}");
+
+    // Verify shift pop and limiter crack still work via ignition_crack().
+    let pop_peak = mixer.backfire[SHIFT_POP]
+        .samples
+        .iter()
+        .fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+    assert!(pop_peak > 0.10);
+    mixer.set_limiter(3);
+    let crack_peak = (0..1_600)
+        .map(|_| mixer.limiter_sample(48_000.0).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(crack_peak > 0.08);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn stratos_sound_bank_loads_installed_whine_from_pc_archive() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/stratos/sound");
+    let mixer = AudioSource::Folder(&dir).load(&game)?;
+    let whine_peak = mixer
+        .whine
+        .pcm
+        .samples
+        .iter()
+        .fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+    assert!(
+        whine_peak > 0.10,
+        "whine.wav installé non chargé : {whine_peak}"
+    );
+    Ok(())
+}
+
+#[test]
+fn exhaust_sample_clamps_out_of_range_backfire_index() {
+    let mut mixer = synthetic_bank(BankConfig::default());
+    // 3-bit index 7 exceeds backfire.len() (5) and must clamp without panicking.
+    mixer.set_exhaust((1 << 11) | (7 << 8) | 255, 1);
+    for _ in 0..64 {
+        let s = mixer.exhaust_sample(48_000.0);
+        assert!(s.is_finite());
+    }
+}
+
+#[test]
+fn synthetic_engine_mixer_legacy_and_3layer_and_pause_muting() {
+    let mut legacy = synthetic_bank(BankConfig::default());
+    legacy.under_load = true;
+    legacy.set_exhaust((1 << 11) | 255, 1);
+    let running = legacy.sample(4_500.0, 60.0, 0.5, 48_000.0, 1.0, false);
+    assert!(running.engine.is_finite() && running.exhaust.is_finite());
+
+    let mut three_layer = synthetic_bank(BankConfig {
+        mode: BankMode::Rpm3Layer,
+        prelooped: true,
+        slow_rpm: Some(2_800.0),
+        mid_rpm: Some(4_600.0),
+        top_rpm: Some(6_500.0),
+        ..Default::default()
+    });
+    three_layer.under_load = true;
+    three_layer.set_exhaust((1 << 11) | 255, 1);
+    let s = three_layer.sample(5_200.0, 90.0, 0.0, 48_000.0, 1.0, true);
+    assert!(s.engine.is_finite() && s.exhaust.is_finite());
+}

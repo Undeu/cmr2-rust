@@ -375,7 +375,6 @@ dependencies = [
  "audionimbus",
  "bytemuck",
  "cmr2-formats",
- "cpal",
  "flate2",
  "glam",
  "image",

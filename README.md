@@ -30,7 +30,7 @@ Réimplémentation native en **Rust (édition 2024)** du moteur de *Colin McRae 
 
 ### Audio spatialisé (`src/drive/engine_audio/`) & manettes
 - **Steam Audio intégré par défaut** (`audionimbus`) : occlusion et jusqu'à 12 rebonds sur le terrain HPC et le décor solide (moteur, échappement, 4 pneus, impacts) + réverbération diffuse.
-- **Sortie Windows WASAPI** (`WAVEFORMATEXTENSIBLE` 5.1 / 7.1 + repli stéréo) et repli `cpal` hors Windows.
+- **Sortie Windows WASAPI** (`WAVEFORMATEXTENSIBLE` 5.1 / 7.1 + repli stéréo).
 - **Manettes et volants** via `sdl3` compilé statiquement.
 
 ### Formats PC, interface & SDK

@@ -165,6 +165,16 @@ impl Engine {
     pub fn inertia_inverse(&self) -> f32 {
         1.0 / self.spec.inertia_kg_m2
     }
+
+    pub fn audio_load(&self) -> f32 {
+        if self.limiter_cut {
+            1.0
+        } else {
+            // Invert airflow curve: combustion = throttle * (1.35 - 0.35 * throttle).
+            let c = self.combustion.clamp(0.0, 1.0);
+            ((1.35 - (1.8225 - 1.40 * c).max(0.0).sqrt()) / 0.70).clamp(0.0, 1.0)
+        }
+    }
 }
 
 fn torque_at(curve: &[[f32; 2]], rpm: f32) -> f32 {
