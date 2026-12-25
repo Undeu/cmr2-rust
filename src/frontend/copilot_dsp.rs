@@ -14,7 +14,7 @@ const WET_GAIN: f32 = 0.18;
 
 /// Subtle M/S phase decorrelation term derived from `ap_l - ap_r` and `refl_l - refl_r`.
 /// Strictly linear and cancels identically in mono `(L + R) * 0.5`.
-const HEADSET_WIDTH_GAIN: f32 = 4.2;
+const HEADSET_WIDTH_GAIN: f32 = 3.2;
 
 /// Linear safety ceiling (never reached in normal operation thanks to headroom trim).
 const SAFETY_CLAMP: f32 = 0.99;
@@ -290,7 +290,8 @@ impl CopilotHeadsetDsp {
         let ap_r = self.ap_r.process(x_eq);
 
         // Zero-mono-loss M/S phase decorrelation inside the headset cavity.
-        let side = ((ap_l - ap_r) + 0.65 * (refl_l - refl_r)) * HEADSET_WIDTH_GAIN;
+        // Lean on the foam-damped earcup reflections so sharp transients stay well under headroom.
+        let side = (0.30 * (ap_l - ap_r) + 1.10 * (refl_l - refl_r)) * HEADSET_WIDTH_GAIN;
 
         let wet_l = (0.55 * refl_l + 0.45 * ap_l + side) * WET_GAIN;
         let wet_r = (0.55 * refl_r + 0.45 * ap_r - side) * WET_GAIN;
@@ -561,14 +562,22 @@ mod tests {
             );
         }
 
-        // Full-scale +/-1.0 square/impulse + vocal-band sine must stay strictly < 0.98.
+        // Full-scale +/-1.0 vocal-band sine and square wave must stay strictly < 0.98.
         let full_scale: Vec<f32> = (0..frames)
             .map(|n| if n % 147 < 73 { 1.0 } else { -1.0 })
             .collect();
         let out_fs: Vec<f32> =
             CopilotHeadsetSource::new(SamplesBuffer::new(1, sr, full_scale)).collect();
         let peak = out_fs.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-        assert!(peak < 0.98, "full-scale peak={peak:.4} must be < 0.98");
+        assert!(peak < 0.98, "full-scale square peak={peak:.4} must be < 0.98");
+
+        let out_sine_fs: Vec<f32> =
+            CopilotHeadsetSource::new(sine_buffer(1000.0, 1.0, sr, frames)).collect();
+        let sine_peak = out_sine_fs.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(
+            sine_peak < 0.98,
+            "full-scale sine peak={sine_peak:.4} must be < 0.98"
+        );
     }
 
     #[test]
