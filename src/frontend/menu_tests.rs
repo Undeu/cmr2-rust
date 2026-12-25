@@ -223,7 +223,11 @@ use super::*;
         let mut setup = CarSetup::default();
         setup.adjust(Adjustment::Suspension, 3);
         let settings = Settings {
-            service_save: Some(ServiceSave { rally, setup }),
+            service_save: Some(ServiceSave {
+                rally,
+                setup,
+                car_state: crate::drive::PersistentCarState::default(),
+            }),
             ..Settings::default()
         };
         let restored: Settings = serde_json::from_slice(&serde_json::to_vec(&settings)?)?;
