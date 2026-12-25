@@ -496,19 +496,19 @@ pub(super) fn step_props(
     collider: &CarCollider,
     terrain: &Terrain,
     billboard: BillboardBasis,
-    previous: Car,
+    previous_pose: CarPose,
     car: &mut Car,
     axles: Axles,
     mut strikes: Option<&mut Vec<PropStrike>>,
 ) {
-    let initial_travel = car.position - previous.position;
+    let initial_travel = car.position - previous_pose.position;
     if initial_travel != Vec3::ZERO || car.angular_speed != Vec3::ZERO {
         let pole_pose = |id: usize| match &props[id].shape {
             Shape::UtilityPole(pole) if pole.intact() => Some(pole.transform(1.0)),
             _ => None,
         };
         if let Some((id, impact)) = obstacles
-            .hit_pole(collider, previous.pose(), initial_travel, pole_pose)
+            .hit_pole(collider, previous_pose, initial_travel, pole_pose)
             .or_else(|| obstacles.hit_pole(collider, car.pose(), Vec3::ZERO, pole_pose))
             && let Shape::UtilityPole(pole) = &mut props[id].shape
         {
@@ -522,7 +522,7 @@ pub(super) fn step_props(
             }
         }
     }
-    let travel = car.position - previous.position;
+    let travel = car.position - previous_pose.position;
     let flat = travel.with_y(0.0);
     let direction = flat
         .try_normalize()
@@ -534,7 +534,7 @@ pub(super) fn step_props(
         // Query the path the rigid scenery actually allowed the car to take.
         // Each prop gets one impact, and consumes only part of the car's speed.
         while let Some((id, point)) = obstacles
-            .hit_prop(collider, previous.pose(), travel, |id| {
+            .hit_prop(collider, previous_pose, travel, |id| {
                 props[id].motion.is_none()
             })
             .or_else(|| {
@@ -594,7 +594,7 @@ pub(super) fn step_props(
         }
     }
     if travel != Vec3::ZERO
-        && let Some(point) = obstacles.brush_contact(collider, previous.pose(), pose)
+        && let Some(point) = obstacles.brush_contact(collider, previous_pose, pose)
     {
         apply_passage_drag(car, pose, axles, point, true);
     }
@@ -884,7 +884,7 @@ mod tests {
             &collider,
             &terrain,
             basis,
-            prev,
+            prev.pose(),
             &mut moving,
             axles,
             None,
@@ -906,7 +906,7 @@ mod tests {
             &collider,
             &terrain,
             basis,
-            prev_parked,
+            prev_parked.pose(),
             &mut parked,
             axles,
             None,

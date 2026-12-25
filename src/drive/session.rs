@@ -167,7 +167,8 @@ pub(super) struct DriveSession {
     pub(super) setup: CarSetup,
     pub(super) installed_stage: Option<Stage>,
     pub(super) env_mirrors_enabled: bool,
-    pub(super) automated_review: bool,}
+    pub(super) automated_review: bool,
+    pub(super) off_track_timer: f32,}
 
 impl DriveSession {
     pub(super) fn reset_stage(&mut self, race: &mut RaceOverlay<'_>) {
@@ -184,6 +185,7 @@ impl DriveSession {
         self.eye = chase_camera(&self.car, &self.terrain);
         self.elapsed = 0.0;
         self.exhaust_elapsed = 0.0;
+        self.off_track_timer = 0.0;
         self.exhaust.reset();
         if let Some(audio) = &self.audio {
             audio.reset_transients();

@@ -708,9 +708,6 @@ impl Patch {
             pressure_ratio: pressure / tarmac_hard::IDEAL_PRESSURE - 1.0,
             patch_length,
             lateral_stiffness_scale: TREAD_LATERAL_STIFFNESS_SCALE * width_stiffness,
-            // At the fixed optimal temperature neither thermal defect develops.
-            grain: 0.0,
-            blister: 0.0,
         };
         let mut components = [MaterialContact {
             contact: base_contact,
@@ -720,13 +717,11 @@ impl Patch {
             stud_capacity: Vec2::ZERO,
             load_efficiency: 0.0,
         }; MAX_SURFACES];
-        let grip_multiplier =
-            tarmac_hard::grip_multiplier(pressure, tarmac_hard::IDEAL_TEMPERATURE);
         for (component, &(surface, share)) in components.iter_mut().zip(surfaces) {
             let load_efficiency = surface.load_efficiency(self.load, reference_load);
             // The brush already models load sensitivity. Loose ground applies
             // the full additional reduction to its soil reaction.
-            let friction = surface.grip * load_efficiency.sqrt() * grip_multiplier * width_grip;
+            let friction = surface.grip * load_efficiency.sqrt() * width_grip;
             let stud_capacity = if surface.stud_peak > 0.0 && self.load > 0.0 {
                 let stud_load = reference_load
                     * (self.load / reference_load).powf(STUD_LOAD_EXPONENT)
@@ -762,7 +757,7 @@ impl Patch {
         let length = TREAD_RELAXATION_LENGTH * (length_at_limit + blend * (1.0 - length_at_limit));
         let response = (speed * STEP / length).min(1.0);
         let rolling = tarmac_hard::ROLLING_RESISTANCE;
-        let rr_pressure = tarmac_hard::rolling_pressure_gain(pressure);
+        let rr_pressure = 1.0;
         let dry_asphalt_share: f32 = components
             .iter()
             .filter(|part| part.surface.dry_asphalt_curve)

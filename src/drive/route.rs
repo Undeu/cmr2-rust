@@ -14,7 +14,6 @@ pub(super) struct Route {
     split_times: Vec<f32>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct RecoveryPose {
     pub position: Vec2,
@@ -22,7 +21,6 @@ pub(super) struct RecoveryPose {
     pub gate_index: usize,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TrackStatus {
     OnTrack,
@@ -43,13 +41,9 @@ const CORNER_LOOKAHEAD: usize = 4;
 const CORNER_BEND_COS: f32 = 0.94;
 const SHORT_GATE_STEP_M: f32 = 3.0;
 const CORNER_PROXIMITY_M: f32 = 35.0;
-#[allow(dead_code)]
 const MISSED_GATE_LOOKAHEAD: usize = 12;
-#[allow(dead_code)]
 const MISSED_GATE_PAST_M: f32 = 15.0;
-#[allow(dead_code)]
 const MISSED_GATE_SPAN_MARGIN_M: f32 = 5.0;
-#[allow(dead_code)]
 const OFF_TRACK_MARGIN_M: f32 = 12.0;
 
 fn gate_crossed(gate: &Gate, previous: Vec2, current: Vec2) -> bool {
@@ -136,7 +130,8 @@ impl Route {
             .rposition(|(_, flags, _)| flags & 1 != 0)
             .filter(|&i| i > 0)
             .ok_or("Arrivée absente du tracé")?;
-        let start = nodes[..finish]
+        let start_limit = (finish / 3).max(1).min(finish);
+        let start = nodes[..start_limit]
             .iter()
             .enumerate()
             .min_by(|(_, a), (_, b)| {
@@ -286,7 +281,6 @@ impl Route {
         self.split_times.clear();
     }
 
-    #[allow(dead_code)]
     pub fn track_status(&self, position: Vec2) -> TrackStatus {
         if self.next >= self.gates.len() {
             return TrackStatus::OnTrack;
@@ -340,7 +334,6 @@ impl Route {
         }
     }
 
-    #[allow(dead_code)]
     pub fn recovery_pose(&self, _position: Vec2) -> Option<RecoveryPose> {
         if self.gates.is_empty() {
             return None;
@@ -354,7 +347,6 @@ impl Route {
         })
     }
 
-    #[allow(dead_code)]
     pub fn align_after_recovery(&mut self, gate_index: usize) {
         self.call_next = gate_index.min(self.gates.len());
     }
@@ -522,6 +514,37 @@ mod tests {
         assert!(pose.heading.abs() < 1e-5);
         route.align_after_recovery(pose.gate_index);
         assert_eq!(route.next_call(pose.position, 10.0), Some(20));
+        Ok(())
+    }
+
+    #[test]
+    fn from_nodes_on_looped_super_special_picks_first_lap_start() -> Result<()> {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-20.0, 0.0, -20.0),
+                vec3(40.0, 0.0, -20.0),
+                vec3(-20.0, 0.0, 40.0),
+                vec3(40.0, 0.0, 40.0),
+            ],
+            [(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [1, 2, 3]])],
+        );
+        // Two-lap loop: node 0 is at (0.5, 0.0), while lap-2 node 6 passes even closer
+        // to spawn (0.0, 0.0) at (0.05, 0.0).
+        let nodes = [
+            (vec2(0.5, 0.0), 0u8, None),
+            (vec2(10.0, 0.0), 0, None),
+            (vec2(20.0, 10.0), 0, None),
+            (vec2(10.0, 20.0), 0, None),
+            (vec2(0.0, 10.0), 1, None), // split at end of lap 1
+            (vec2(0.05, 0.0), 0, None), // lap 2 passes closer to start!
+            (vec2(10.0, 0.0), 0, None),
+            (vec2(20.0, 10.0), 0, None),
+            (vec2(10.0, 20.0), 0, None),
+            (vec2(0.0, 10.0), 1, None), // finish
+        ];
+        let route = Route::from_nodes(&nodes, vec2(0.0, 0.0), &terrain)?;
+        assert_eq!(route.splits(), 2, "doit conserver les deux tours complets");
+        assert_eq!(route.gates.len(), 9, "doit démarrer au nœud 0 du tour 1");
         Ok(())
     }
 

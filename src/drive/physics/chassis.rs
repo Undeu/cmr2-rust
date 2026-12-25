@@ -725,13 +725,13 @@ impl Car {
                 );
             }
         }
-        self.powertrain.damage = self.damage;
         let prev_gear = self.powertrain.selected_gear;
         let rotation_steps = self.powertrain.step(
             controls,
             speed,
             ground_speed,
             wheels.map(|wheel| wheel.spin_rate),
+            &self.damage,
             |i, rotation| {
                 if let Some(patch) = wheel_steps[i].patch {
                     let mut wheel = wheels[i];
@@ -883,7 +883,7 @@ impl Car {
             });
         }
         self.powertrain
-            .finish(self.wheels.map(|wheel| wheel.spin_rate));
+            .finish(self.wheels.map(|wheel| wheel.spin_rate), &self.damage);
 
         // Skid plate and underbody support when the car runs out of wheel travel.
         self.underbody_loads = [0.0; 3];

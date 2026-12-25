@@ -242,7 +242,6 @@ pub(super) struct Powertrain {
     pub centre_pressure: f32,
     pub rear_connected: bool,
     pub selected_gear: i8,
-    pub damage: DamageEffects,
     spec: TransmissionSpec,
     service_brake_torque_nm: f32,
     handbrake_torque_nm: f32,
@@ -312,7 +311,6 @@ impl Powertrain {
             centre_pressure: 0.0,
             rear_connected: true,
             selected_gear: 1,
-            damage: DamageEffects::NONE,
             spec,
             service_brake_torque_nm,
             handbrake_torque_nm: handbrake_torque_nm.unwrap_or(HANDBRAKE_TORQUE),
@@ -426,6 +424,7 @@ impl Powertrain {
         forward_speed: f32,
         vehicle_speed: f32,
         wheel_spin: [f32; 4],
+        damage: &DamageEffects,
         mut wheel_response: impl FnMut(usize, &WheelRotation) -> f32,
     ) -> [WheelRotation; 4] {
         self.shift_remaining = (self.shift_remaining - STEP).max(0.0);
@@ -487,16 +486,16 @@ impl Powertrain {
         // Give the first part of the pedal enough travel for braking in a bend.
         let brake_demand = pedal * (0.45 + 0.55 * pedal);
         let brakes = self.brake_shares.map(|share| {
-            share * brake_demand * self.service_brake_torque_nm * self.brake_scale * self.damage.brake_scale
+            share * brake_demand * self.service_brake_torque_nm * self.brake_scale * damage.brake_scale
         });
         let brakes: [f32; 4] = std::array::from_fn(|i| {
             let side = if i % 2 == 0 {
-                1.0 + self.damage.brake_yaw_imbalance
+                1.0 + damage.brake_yaw_imbalance
             } else {
-                1.0 - self.damage.brake_yaw_imbalance
+                1.0 - damage.brake_yaw_imbalance
             };
             let bearing_drag =
-                self.damage.wheel_bearing_friction_nm[i] * (1.0 + 0.015 * wheel_spin[i].abs());
+                damage.wheel_bearing_friction_nm[i] * (1.0 + 0.015 * wheel_spin[i].abs());
             (brakes[i] * side.max(0.2))
                 + bearing_drag
                 + if i >= 2 && controls.handbrake {
@@ -548,9 +547,9 @@ impl Powertrain {
         } else {
             0.0
         };
-        let damaged_throttle = (throttle * self.damage.power_scale).clamp(0.0, 1.0);
+        let damaged_throttle = (throttle * damage.power_scale).clamp(0.0, 1.0);
         let cut_ignition = (cut && !self.blip)
-            || (throttle > 0.05 && (self.damage.ignition_cut || self.damage.power_scale <= 0.0));
+            || (throttle > 0.05 && (damage.ignition_cut || damage.power_scale <= 0.0));
         self.engine.step(
             if cut { shift_throttle } else { damaged_throttle },
             cut_ignition,
@@ -564,7 +563,7 @@ impl Powertrain {
                 + centre_diff.throttle_gain * throttle
                 + (0.006 * dot(CENTRE, self.output_spin).abs()).min(0.16))
                 * (1.0 - centre_diff.brake_release * pedal)
-                * self.damage.diff_lock_scale
+                * damage.diff_lock_scale
         } else {
             0.0
         };
@@ -607,7 +606,7 @@ impl Powertrain {
 
             if ratio != 0.0 {
                 let slip = self.input_spin - ratio * dot(carrier, self.output_spin);
-                let gear_lash = self.damage.drivetrain_gear_backlash_rad;
+                let gear_lash = damage.drivetrain_gear_backlash_rad;
                 let in_gear_lash = gear_lash > 0.0
                     && (self.gear_lash_angle + slip * STEP).abs() < gear_lash;
                 let gear_gain = if in_gear_lash { 0.05 } else { 1.0 };
@@ -639,21 +638,21 @@ impl Powertrain {
                         preload,
                         power,
                         coast,
-                    ) * self.damage.diff_lock_scale;
+                    ) * damage.diff_lock_scale;
                     self.limit_differential(weights, limit, &mut axle_impulse[axle]);
                 }
             }
 
             for (i, wheel) in wheels.iter_mut().enumerate() {
-                if !self.driven(i) || self.damage.wheel_halfshaft_snapped[i] {
-                    if self.damage.wheel_halfshaft_snapped[i] {
+                if !self.driven(i) || damage.wheel_halfshaft_snapped[i] {
+                    if damage.wheel_halfshaft_snapped[i] {
                         self.shaft_twist[i] = 0.0;
                     }
                     continue;
                 }
                 let inverse_output = 1.0 / OUTPUT_INERTIA[i];
-                let total_lash = self.damage.wheel_halfshaft_backlash_rad[i]
-                    + 0.5 * self.damage.drivetrain_diff_backlash_rad;
+                let total_lash = damage.wheel_halfshaft_backlash_rad[i]
+                    + 0.5 * damage.drivetrain_diff_backlash_rad;
                 let (spring_bias, eff_softness) = if total_lash > 0.0 {
                     let abs_t = self.shaft_twist[i].abs();
                     if abs_t < total_lash {
@@ -719,9 +718,9 @@ impl Powertrain {
         })
     }
 
-    pub fn finish(&mut self, wheel_spin: [f32; 4]) {
+    pub fn finish(&mut self, wheel_spin: [f32; 4], damage: &DamageEffects) {
         let ratio = self.reduction(self.gear());
-        let gear_lash = self.damage.drivetrain_gear_backlash_rad;
+        let gear_lash = damage.drivetrain_gear_backlash_rad;
         if gear_lash > 0.0 && ratio != 0.0 {
             let carrier = self.carrier_weights();
             let carrier_spin = dot(carrier, self.output_spin);
@@ -879,10 +878,15 @@ mod tests {
     // transmission reacts to the load. This isolates the rotating assembly.
     fn drums(drive: &mut Powertrain, controls: Controls, wheel_spin: [f32; 4]) {
         let speed = dot(AWD, wheel_spin) * tarmac_hard::RADIUS;
-        drive.step(controls, speed, speed.abs(), wheel_spin, |i, _| {
-            wheel_spin[i]
-        });
-        drive.finish(wheel_spin);
+        drive.step(
+            controls,
+            speed,
+            speed.abs(),
+            wheel_spin,
+            &DamageEffects::NONE,
+            |i, _| wheel_spin[i],
+        );
+        drive.finish(wheel_spin, &DamageEffects::NONE);
     }
 
     #[test]
@@ -996,7 +1000,14 @@ mod tests {
                 ..Controls::default()
             };
             drive
-                .step(brake, 12.8, 12.8, wheel_spin, |i, _| wheel_spin[i])
+                .step(
+                    brake,
+                    12.8,
+                    12.8,
+                    wheel_spin,
+                    &DamageEffects::NONE,
+                    |i, _| wheel_spin[i],
+                )
                 .map(|wheel| wheel.spin_rate(0.0, 0.0))
         };
         let base = free_braking_spin(Powertrain::default());
@@ -1132,7 +1143,9 @@ mod tests {
         let mut braking = drive;
         let step = |drive: &mut Powertrain, controls: Controls| {
             drive
-                .step(controls, 10.0, 10.0, spins, |i, _| spins[i])
+                .step(controls, 10.0, 10.0, spins, &DamageEffects::NONE, |i, _| {
+                    spins[i]
+                })
                 .map(|wheel| wheel.spin_rate(0.0, 0.0))
         };
         let both = step(
@@ -1219,6 +1232,7 @@ mod tests {
                     speed,
                     speed,
                     wheels.map(|wheel| wheel.spin_rate),
+                    &DamageEffects::NONE,
                     |i, rotation| {
                         let mut wheel = wheels[i];
                         patch.solve(&mut wheel, rotation);
@@ -1228,7 +1242,7 @@ mod tests {
                 for (wheel, rotation) in wheels.iter_mut().zip(rotations) {
                     patch.solve(wheel, &rotation);
                 }
-                drive.finish(wheels.map(|wheel| wheel.spin_rate));
+                drive.finish(wheels.map(|wheel| wheel.spin_rate), &DamageEffects::NONE);
             }
             wheels.map(|wheel| wheel.spin_rate)
         };
@@ -1308,7 +1322,14 @@ mod tests {
             handbrake: true,
             ..MANUAL_THROTTLE
         };
-        let _rotations = drive.step(controls, 10.0, 10.0, [35.0; 4], |_, _| 35.0);
+        let _rotations = drive.step(
+            controls,
+            10.0,
+            10.0,
+            [35.0; 4],
+            &DamageEffects::NONE,
+            |_, _| 35.0,
+        );
         assert!(drive.rear_connected);
         assert_eq!(drive.handbrake_torque_nm, 2_200.0);
     }
@@ -1357,14 +1378,28 @@ mod tests {
             ..Controls::default()
         };
         // Forward gear: pressing brake lights the brake lamps.
-        drive.step(brake_trigger, 10.0, 10.0, [30.0; 4], |_, r| r.spin_rate(0.0, 0.0));
+        drive.step(
+            brake_trigger,
+            10.0,
+            10.0,
+            [30.0; 4],
+            &DamageEffects::NONE,
+            |_, r| r.spin_rate(0.0, 0.0),
+        );
         assert_eq!(drive.service_brake_pedal(), 1.0);
 
         // Engage reverse and hold brake trigger while reversing: brake trigger acts as reverse
         // throttle, so service braking is 0.0 (brake lamps must be OFF).
         drive.selected_gear = -1;
         drive.shift_remaining = 0.0;
-        drive.step(brake_trigger, -2.0, 2.0, [-6.0; 4], |_, r| r.spin_rate(0.0, 0.0));
+        drive.step(
+            brake_trigger,
+            -2.0,
+            2.0,
+            [-6.0; 4],
+            &DamageEffects::NONE,
+            |_, r| r.spin_rate(0.0, 0.0),
+        );
         assert_eq!(drive.service_brake_pedal(), 0.0);
 
         // In reverse, pressing throttle brakes the car: service braking is > 0.0 (lamps ON).
@@ -1372,7 +1407,14 @@ mod tests {
             accelerate: 0.8,
             ..Controls::default()
         };
-        drive.step(throttle_brake, -2.0, 2.0, [-6.0; 4], |_, r| r.spin_rate(0.0, 0.0));
+        drive.step(
+            throttle_brake,
+            -2.0,
+            2.0,
+            [-6.0; 4],
+            &DamageEffects::NONE,
+            |_, r| r.spin_rate(0.0, 0.0),
+        );
         assert_eq!(drive.service_brake_pedal(), 0.8);
     }
 }

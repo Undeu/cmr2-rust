@@ -11,7 +11,6 @@ pub(super) const RATE: f32 = 296_163.0;
 pub(super) const DAMPING: f32 = 500.0;
 const RATE_REFERENCE_PRESSURE: f32 = 23.0;
 pub(super) const IDEAL_PRESSURE: f32 = 29.0;
-pub(super) const IDEAL_TEMPERATURE: f32 = 85.0;
 pub(super) const PRESSURE_RATE_GAIN: f32 = 9398.0;
 pub(super) const RELAXATION_LENGTH: f32 = 0.07478;
 pub(super) const REFERENCE_LOAD: f32 = 2843.0;
@@ -32,7 +31,6 @@ const DRY_ASPHALT_LATERAL_PEAK_SCALE: f32 = 0.87;
 const DRY_ASPHALT_LATERAL_FALLOFF_LEVEL: f32 = 0.965;
 const DRY_ASPHALT_EXCESS_LATERAL_SLIDE: f32 = 0.25;
 const PRESSURE_FLEX_GAIN: f32 = 0.5;
-const PRESSURE_D_GAIN: f32 = 0.004;
 const MAX_NORMALIZED_SLIP: f32 = 50.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,41 +69,6 @@ impl CompoundParams {
             &Self::BASE
         }
     }
-}
-
-// tcurve_slicksDTM90h.lut. Interpolation in temperature is linear.
-const TEMPERATURE_CURVE: [(f32, f32); 11] = [
-    (0.0, 0.92),
-    (20.0, 0.94),
-    (40.0, 0.97),
-    (60.0, 0.995),
-    (75.0, 1.0),
-    (95.0, 1.0),
-    (115.0, 0.98),
-    (160.0, 0.95),
-    (180.0, 0.95),
-    (240.0, 0.80),
-    (300.0, 0.60),
-];
-
-fn interpolate(curve: &[(f32, f32)], value: f32) -> f32 {
-    let i = curve.partition_point(|&(x, _)| x <= value);
-    let (x0, y0) = curve[i.saturating_sub(1)];
-    if i > 0 && i < curve.len() {
-        let (x1, y1) = curve[i];
-        y0 + (y1 - y0) * ((value - x0) / (x1 - x0))
-    } else {
-        y0
-    }
-}
-
-pub(super) fn grip_multiplier(pressure: f32, temperature: f32) -> f32 {
-    interpolate(&TEMPERATURE_CURVE, temperature)
-        / (1.0 + PRESSURE_D_GAIN * (pressure - IDEAL_PRESSURE).abs())
-}
-
-pub(super) fn rolling_pressure_gain(pressure: f32) -> f32 {
-    1.0 + 0.55 * (IDEAL_PRESSURE / pressure - 1.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,8 +153,6 @@ pub(super) struct Contact {
     pub pressure_ratio: f32,
     pub patch_length: f32,
     pub lateral_stiffness_scale: f32,
-    pub grain: f32,
-    pub blister: f32,
 }
 
 #[derive(Default)]
@@ -217,7 +178,6 @@ impl Contact {
         let peak_ref = ((1.0 + FLEX_GAIN) * FRICTION_LIMIT_ANGLE).tan();
         (peak_0 + (load_ratio - 1.0) * (peak_ref - peak_0))
             * (1.0 + 0.75 * (self.friction - 1.0))
-            * (1.0 + self.grain * 0.01)
             / (1.0 + PRESSURE_FLEX_GAIN * self.pressure_ratio)
     }
 
@@ -261,8 +221,7 @@ impl Contact {
         let angle = slip_angle + self.camber.sin() * CAMBER_GAIN;
         let (lateral, longitudinal) = slip_angle.sin_cos();
         let sliding_speed = self.speed * lateral.hypot(slip_ratio * longitudinal);
-        let blister_loss = 1.0 + 0.2 * (self.blister * 0.01).clamp(0.0, 1.0);
-        let grip = self.friction / ((1.0 + sliding_speed * SPEED_SENSITIVITY) * blister_loss);
+        let grip = self.friction / (1.0 + sliding_speed * SPEED_SENSITIVITY);
 
         // The reference load exponents give sublinear force versus load.
         let reference_capacity =
@@ -280,7 +239,7 @@ impl Contact {
             let across = across - (1.0 - params.excess_lateral_slide) * excess;
             let sliding_speed = self.speed * across.hypot(slip_ratio * longitudinal);
             (
-                self.friction / ((1.0 + sliding_speed * SPEED_SENSITIVITY) * blister_loss),
+                self.friction / (1.0 + sliding_speed * SPEED_SENSITIVITY),
                 params.lateral_falloff_level,
             )
         } else {
@@ -364,12 +323,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixed_tire_conditions_give_optimum_grip() {
-        assert_eq!(grip_multiplier(IDEAL_PRESSURE, IDEAL_TEMPERATURE), 1.0);
-        assert_eq!(rolling_pressure_gain(IDEAL_PRESSURE), 1.0);
-    }
-
-    #[test]
     fn dry_asphalt_preserves_lateral_force_at_high_load_and_slip() {
         let nominal = Contact {
             load: REFERENCE_LOAD,
@@ -380,8 +333,6 @@ mod tests {
             pressure_ratio: 0.0,
             patch_length: 0.15,
             lateral_stiffness_scale: 1.0,
-            grain: 0.0,
-            blister: 0.0,
         };
         let near_center = |dry| nominal.solve(0.0, 0.04, dry).force;
         assert!(near_center(true).y > near_center(false).y);
@@ -431,8 +382,6 @@ mod tests {
             pressure_ratio: 0.0,
             patch_length: 0.15,
             lateral_stiffness_scale: 1.0,
-            grain: 0.0,
-            blister: 0.0,
         };
         let firmer = Contact {
             lateral_stiffness_scale: 1.15,
@@ -478,8 +427,6 @@ mod tests {
             pressure_ratio: 0.0,
             patch_length: 0.15,
             lateral_stiffness_scale: 1.0,
-            grain: 0.0,
-            blister: 0.0,
         };
         let force = |ratio, dry| contact.solve(ratio, 0.0, dry).force.x;
         let peak = contact.peak_slip() / COMBINED_STIFFNESS_X;
@@ -502,8 +449,6 @@ mod tests {
             pressure_ratio: 0.0,
             patch_length: 0.15,
             lateral_stiffness_scale: 1.0,
-            grain: 0.0,
-            blister: 0.0,
         };
         let cases = [
             (&reference, -0.04, 0.0, vec3(-2890.2026, 0.0, 0.0)),
@@ -523,23 +468,6 @@ mod tests {
             ),
             (
                 &Contact {
-                    load: 4800.0,
-                    reference_load: REFERENCE_LOAD,
-                    speed: 35.0,
-                    camber: -0.025,
-                    friction: 0.75,
-                    pressure_ratio: -0.12,
-                    patch_length: 0.18,
-                    lateral_stiffness_scale: 1.0,
-                    grain: 2.0,
-                    blister: 3.0,
-                },
-                0.12,
-                0.09,
-                vec3(3646.3604, 2521.3845, 1.6304057),
-            ),
-            (
-                &Contact {
                     load: 1000.0,
                     speed: 8.0,
                     camber: 0.055,
@@ -551,23 +479,6 @@ mod tests {
                 0.02,
                 -0.19,
                 vec3(179.97154, -1524.1414, -1.6460727),
-            ),
-            (
-                &Contact {
-                    load: 1200.0,
-                    reference_load: REFERENCE_LOAD,
-                    speed: 2.0,
-                    camber: -0.08,
-                    friction: 0.95,
-                    pressure_ratio: 0.1,
-                    patch_length: 0.1,
-                    lateral_stiffness_scale: 1.0,
-                    grain: 4.0,
-                    blister: 12.0,
-                },
-                0.06,
-                0.01,
-                vec3(1617.9775, -14.723281, 0.12243879),
             ),
         ];
         for (contact, ratio, angle, expected) in cases {
@@ -591,8 +502,6 @@ mod tests {
             pressure_ratio: 0.0,
             patch_length: 0.15,
             lateral_stiffness_scale: 1.25,
-            grain: 0.0,
-            blister: 0.0,
         };
         let locked = contact.solve(-1.0, -0.15, true);
         assert!(locked.normalized_slip.is_finite());
@@ -611,8 +520,6 @@ mod tests {
             pressure_ratio: 0.0,
             patch_length: 0.15,
             lateral_stiffness_scale: 1.0,
-            grain: 0.0,
-            blister: 0.0,
         };
         assert_eq!(
             contact.solve(0.1, 0.15, false).force,

@@ -161,6 +161,44 @@ pub(super) struct CarCollider {
     local_bounds: Vec<Bounds>,
     panel_transforms: [Option<Mat4>; PANEL_COUNT],
     radius: f32,
+    scratch: std::cell::RefCell<SweptCarScratch>,
+}
+
+#[derive(Default)]
+struct SweptCarScratch {
+    transforms: Vec<Option<(Vec3, Quat)>>,
+    faces: Vec<(Option<Triangle>, Bounds, usize)>,
+    bounds: Vec<Bounds>,
+}
+
+impl SweptCarScratch {
+    fn refit(&mut self, car: &CarCollider, pose: CarPose, travel: Vec3) {
+        self.transforms.clear();
+        self.transforms
+            .extend(car.mounts.iter().map(|&mount| car.part_transform(pose, mount)));
+        self.faces.clear();
+        self.faces.extend(car.faces.iter().map(|face| {
+            let Some((origin, rotation)) = self.transforms[face.part] else {
+                return (None, Bounds::EMPTY, face.order);
+            };
+            let triangle = Triangle::new(face.vertices.map(|vertex| origin + rotation * vertex));
+            let bounds = triangle
+                .as_ref()
+                .map_or(Bounds::EMPTY, |face| face.bounds.swept(travel));
+            (triangle, bounds, face.order)
+        }));
+        // Refit the same hierarchy after moving the body and wheels. Children precede parents.
+        self.bounds.clear();
+        for node in &car.nodes {
+            let node_bounds = match node {
+                CarNode::Leaf(range) => self.faces[range.clone()]
+                    .iter()
+                    .fold(Bounds::EMPTY, |all, (_, bounds, _)| all.merge(*bounds)),
+                CarNode::Branch(left, right) => self.bounds[*left].merge(self.bounds[*right]),
+            };
+            self.bounds.push(node_bounds);
+        }
+    }
 }
 
 struct CarFace {
@@ -291,6 +329,7 @@ impl CarCollider {
             local_bounds,
             panel_transforms: [Some(Mat4::IDENTITY); PANEL_COUNT],
             radius,
+            scratch: std::cell::RefCell::new(SweptCarScratch::default()),
         }
     }
 
@@ -437,52 +476,13 @@ impl ParticleMotion {
     }
 }
 
-struct SweptCar<'a> {
+struct SweptCar<'a, 's> {
     nodes: &'a [CarNode],
-    bounds: Vec<Bounds>,
-    faces: Vec<(Option<Triangle>, Bounds, usize)>,
+    bounds: &'s [Bounds],
+    faces: &'s [(Option<Triangle>, Bounds, usize)],
 }
 
-impl<'a> SweptCar<'a> {
-    fn new(car: &'a CarCollider, pose: CarPose, travel: Vec3) -> Self {
-        let transforms: Vec<_> = car
-            .mounts
-            .iter()
-            .map(|&mount| car.part_transform(pose, mount))
-            .collect();
-        let faces: Vec<_> = car
-            .faces
-            .iter()
-            .map(|face| {
-                let Some((origin, rotation)) = transforms[face.part] else {
-                    return (None, Bounds::EMPTY, face.order);
-                };
-                let triangle =
-                    Triangle::new(face.vertices.map(|vertex| origin + rotation * vertex));
-                let bounds = triangle
-                    .as_ref()
-                    .map_or(Bounds::EMPTY, |face| face.bounds.swept(travel));
-                (triangle, bounds, face.order)
-            })
-            .collect();
-        // Refit the same hierarchy after moving the body and wheels. Children precede parents.
-        let mut bounds = Vec::<Bounds>::with_capacity(car.nodes.len());
-        for node in &car.nodes {
-            let node_bounds = match node {
-                CarNode::Leaf(range) => faces[range.clone()]
-                    .iter()
-                    .fold(Bounds::EMPTY, |all, (_, bounds, _)| all.merge(*bounds)),
-                CarNode::Branch(left, right) => bounds[*left].merge(bounds[*right]),
-            };
-            bounds.push(node_bounds);
-        }
-        Self {
-            nodes: &car.nodes,
-            bounds,
-            faces,
-        }
-    }
-
+impl SweptCar<'_, '_> {
     fn any_face(
         &self,
         node: usize,
@@ -1121,7 +1121,8 @@ impl<'a> NearbyObstacles<'a> {
             max: pose.position + radius,
         }
         .swept(travel);
-        let mut swept_car = None;
+        let mut scratch = car.scratch.borrow_mut();
+        let mut swept_car_ready = false;
         let root = car.nodes.len() - 1;
         let mut first = None;
         for current_cell in car_bounds.cells() {
@@ -1139,7 +1140,15 @@ impl<'a> NearbyObstacles<'a> {
                 {
                     continue;
                 }
-                let swept_car = swept_car.get_or_insert_with(|| SweptCar::new(car, pose, travel));
+                if !swept_car_ready {
+                    scratch.refit(car, pose, travel);
+                    swept_car_ready = true;
+                }
+                let swept_car = SweptCar {
+                    nodes: &car.nodes,
+                    bounds: &scratch.bounds,
+                    faces: &scratch.faces,
+                };
                 if !swept_car.bounds[root].intersects(obstacle.bounds) {
                     continue;
                 }

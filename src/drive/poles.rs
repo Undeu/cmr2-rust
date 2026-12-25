@@ -584,7 +584,7 @@ fn france_utility_poles_use_the_installed_placements_and_collider() -> crate::Re
                 &geometry.collider,
                 &data.terrain,
                 basis,
-                before,
+                before.pose(),
                 &mut car,
                 axles,
                 None,

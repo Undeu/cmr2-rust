@@ -1512,6 +1512,10 @@ impl<'a> RaceOverlay<'a> {
         self.clock_state.elapsed
     }
 
+    pub fn add_penalty(&mut self, seconds: f32) {
+        self.clock_state.elapsed += seconds.max(0.0);
+    }
+
     pub fn tick(&mut self, delta: f32) {
         if let Some(cue) = self.clock_state.tick(delta) {
             self.voice_sink = self

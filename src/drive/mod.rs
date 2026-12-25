@@ -388,6 +388,7 @@ async fn drive(
         installed_stage,
         env_mirrors_enabled,
         automated_review,
+        off_track_timer: 0.0,
     });
     loop {
         let pad = pads.poll();
@@ -508,7 +509,7 @@ async fn drive(
                         &scene.collider,
                         terrain,
                         *billboard,
-                        previous,
+                        previous.pose(),
                         car,
                         scene.axles,
                         None,
@@ -759,11 +760,13 @@ async fn drive(
                 particles,
                 exhaust,
                 exhaust_elapsed,
+                audio,
                 suspension_log,
                 sim_clock_s,
                 billboard,
                 weather_eye,
                 elapsed,
+                off_track_timer,
                 development_mode,
                 frametime_history,
                 damage_overlay,
@@ -860,6 +863,7 @@ async fn drive(
         if f9_pressed && let Some(log) = suspension_log {
             log.mark();
         }
+        let mut manual_recover = is_key_pressed(KeyCode::Backspace);
         let mut input = bound_controls(race.keys());
         input.accelerate = input.accelerate.max(pad.throttle);
         input.brake = input.brake.max(pad.brake);
@@ -941,7 +945,7 @@ async fn drive(
                     &scene.collider,
                     terrain,
                     *billboard,
-                    *previous_car,
+                    previous_car.pose(),
                     car,
                     scene.axles,
                     replay.as_mut().map(Replay::prop_strikes),
@@ -1093,6 +1097,67 @@ async fn drive(
                     }
                     if let Some(word) = route.next_call(car.position.xz(), car.velocity.length()) {
                         race.call(word);
+                    }
+                    if !crossed_finish {
+                        let up = car.pose().rotation * Vec3::Y;
+                        let upside_down = up.y < 0.25 && car.velocity.length() < 1.0;
+                        let off_track = matches!(
+                            route.track_status(car.position.xz()),
+                            route::TrackStatus::OffTrack { .. }
+                        );
+                        if off_track || upside_down {
+                            *off_track_timer += STEP;
+                        } else {
+                            *off_track_timer = 0.0;
+                        }
+                        if (manual_recover || *off_track_timer > 2.5)
+                            && let Some(pose) = route.recovery_pose(car.position.xz())
+                        {
+                            manual_recover = false;
+                            *off_track_timer = 0.0;
+                            let ground = terrain
+                                .ground(pose.position, car.position.y)
+                                .unwrap_or(terrain::Ground {
+                                    height: car.position.y,
+                                    normal: Vec3::Y,
+                                    surface: car.surface,
+                                });
+                            let normal = Quat::from_rotation_y(-pose.heading) * ground.normal;
+                            car.position = vec3(
+                                pose.position.x,
+                                ground.height + scene.axles.static_ride_height_for(car.tires),
+                                pose.position.y,
+                            );
+                            car.heading = pose.heading;
+                            car.pitch = normal.z.atan2(normal.y);
+                            car.roll = -normal.x.asin();
+                            car.velocity = Vec3::ZERO;
+                            car.angular_speed = Vec3::ZERO;
+                            car.steering = 0.0;
+                            car.steering_command = 0.0;
+                            for (wheel, strut) in car.wheels.iter_mut().zip(scene.axles.wheels) {
+                                wheel.travel = strut.static_travel;
+                                wheel.speed = 0.0;
+                                wheel.spin_rate = 0.0;
+                                wheel.contact_deflection = Vec2::ZERO;
+                                wheel.lateral_shear_m = 0.0;
+                                wheel.relaxed_slip = Vec2::ZERO;
+                                wheel.normalized_slip = 0.0;
+                            }
+                            car.powertrain.output_spin = [0.0; 4];
+                            car.powertrain.input_spin = 0.0;
+                            car.powertrain.shaft_twist = [0.0; 4];
+                            car.powertrain.shaft_torque = [0.0; 4];
+                            car.powertrain.clutch = 0.0;
+                            car.powertrain.selected_gear = 1;
+                            car.impacts = physics::Impacts::default();
+                            *previous_car = *car;
+                            route.align_after_recovery(pose.gate_index);
+                            if let Some(audio) = audio.as_ref() {
+                                audio.reset_transients();
+                            }
+                            race.add_penalty(5.0);
+                        }
                     }
                 }
             }
