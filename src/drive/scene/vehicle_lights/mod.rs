@@ -11,13 +11,13 @@ use crate::drive::damage::{ShellDeformation, ShellLayer};
 use crate::gfx::*;
 use crate::{decode, u16_at, u32_at};
 
-pub(super) use controller::{
+pub(in crate::drive::scene) use controller::{
     AutoHeadlightController, LampFlickerState, compute_bounce_vpl, compute_headlight_shadow_vp,
     compute_volumetric_scatter,
 };
-pub(super) use visuals::CarLightsVisuals;
+pub(in crate::drive::scene) use visuals::CarLightsVisuals;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LightKind {
+pub(in crate::drive::scene) enum LightKind {
     Headlight,
     RallyPod,
     Taillight,
@@ -28,13 +28,13 @@ pub(super) enum LightKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LightSide {
+pub(in crate::drive::scene) enum LightSide {
     Left,
     Right,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct LightEmitter {
+pub(in crate::drive::scene) struct LightEmitter {
     pub local_pos: Vec3,
     pub local_dir: Vec3,
     pub size: f32,
@@ -43,7 +43,7 @@ pub(super) struct LightEmitter {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CarLightRig {
+pub(in crate::drive::scene) struct CarLightRig {
     pub emitters: Vec<LightEmitter>,
     pub left_beam_pos: Vec3,
     pub right_beam_pos: Vec3,
@@ -53,13 +53,13 @@ pub(super) struct CarLightRig {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct EmitterHealth {
+pub(in crate::drive::scene) struct EmitterHealth {
     pub scale: f32,
     pub aim_offset: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct VehicleLightFrameState {
+pub(in crate::drive::scene) struct VehicleLightFrameState {
     pub headlight_level: f32,
     pub high_beam_level: f32,
     pub brake: f32,
@@ -120,7 +120,7 @@ fn average_pos(points: impl Iterator<Item = Vec3>, fallback: Vec3) -> Vec3 {
 }
 
 impl CarLightRig {
-    pub(super) fn from_emitters(emitters: Vec<LightEmitter>, center: Vec3, half: Vec3) -> Self {
+    pub(in crate::drive::scene) fn from_emitters(emitters: Vec<LightEmitter>, center: Vec3, half: Vec3) -> Self {
         let fb_left_head = vec3(center.x + half.x * 0.68, center.y + half.y * 0.05, center.z + half.z * 0.94);
         let fb_right_head = vec3(center.x - half.x * 0.68, center.y + half.y * 0.05, center.z + half.z * 0.94);
         let fb_left_tail = vec3(center.x + half.x * 0.70, center.y + half.y * 0.14, center.z - half.z * 0.94);
@@ -172,7 +172,7 @@ impl CarLightRig {
         }
     }
 
-    pub(super) fn from_bounds(center: Vec3, half: Vec3) -> Self {
+    pub(in crate::drive::scene) fn from_bounds(center: Vec3, half: Vec3) -> Self {
         let front_z = center.z + half.z * 0.94;
         let rear_z = center.z - half.z * 0.94;
         let head_y = center.y + half.y * 0.05;
@@ -226,7 +226,7 @@ impl CarLightRig {
         Self::from_emitters(emitters, center, half)
     }
 
-    pub(super) fn load(
+    pub(in crate::drive::scene) fn load(
         game: &Path,
         cin_stem: Option<&str>,
         body_y_offset: f32,
@@ -262,7 +262,7 @@ impl CarLightRig {
     }
 }
 
-pub(super) fn parse_cin_lights(
+pub(in crate::drive::scene) fn parse_cin_lights(
     cin: &[u8],
     body_y_offset: f32,
     fallback_center: Vec3,

@@ -1,3 +1,4 @@
+use crate::drive::damage::ShellDeformation;
 use crate::drive::{atmosphere::TimeOfDay, effects::Weather, obstacles::CarPose};
 use crate::gfx::*;
 
@@ -12,7 +13,7 @@ const AUTO_DWELL_SECONDS: f32 = 3.0;
 
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct AutoHeadlightController {
+pub(in crate::drive::scene) struct AutoHeadlightController {
     initialized: bool,
     headlights_on: bool,
     high_beam_on: bool,
@@ -25,7 +26,7 @@ pub(super) struct AutoHeadlightController {
 }
 
 impl AutoHeadlightController {
-    pub(super) fn reset(&mut self) {
+    pub(in crate::drive::scene) fn reset(&mut self) {
         self.initialized = false;
         self.headlights_on = false;
         self.high_beam_on = false;
@@ -36,19 +37,19 @@ impl AutoHeadlightController {
         self.pending_dt = 0.0;
     }
 
-    pub(super) fn queue_dt(&mut self, dt: f32) {
+    pub(in crate::drive::scene) fn queue_dt(&mut self, dt: f32) {
         self.pending_dt = (self.pending_dt + dt.clamp(0.0, 0.1)).min(0.25);
     }
 
-    pub(super) fn take_dt(&mut self) -> f32 {
+    pub(in crate::drive::scene) fn take_dt(&mut self) -> f32 {
         std::mem::take(&mut self.pending_dt)
     }
 
-    pub(super) fn is_on(&self) -> bool {
+    pub(in crate::drive::scene) fn is_on(&self) -> bool {
         self.headlights_on || self.headlight_level > 0.01
     }
 
-    pub(super) fn update(
+    pub(in crate::drive::scene) fn update(
         &mut self,
         sun_elevation_deg: f32,
         sky_ambient: Vec3,
@@ -157,7 +158,7 @@ impl AutoHeadlightController {
     }
 }
 
-pub(super) fn compute_headlight_shadow_vp(
+pub(in crate::drive::scene) fn compute_headlight_shadow_vp(
     left_pos: Vec3,
     right_pos: Vec3,
     dir: Vec3,
@@ -175,7 +176,7 @@ pub(super) fn compute_headlight_shadow_vp(
 /// Computes a single dynamic ground-bounce VPL placed ahead of the car where the active
 /// headlight beams hit the road surface. Returns `(pos, radius_m, linear_color, strength)`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compute_bounce_vpl(
+pub(in crate::drive::scene) fn compute_bounce_vpl(
     left_pos: Vec3,
     right_pos: Vec3,
     dir: Vec3,
@@ -212,7 +213,7 @@ pub(super) fn compute_bounce_vpl(
 }
 
 /// Computes volumetric fog/precipitation scatter density for headlight cones.
-pub(super) fn compute_volumetric_scatter(
+pub(in crate::drive::scene) fn compute_volumetric_scatter(
     weather: Weather,
     overcast: f32,
     mie_density: f32,
@@ -240,7 +241,7 @@ fn flicker_hash(n: u32, seed: u32) -> f32 {
 /// Light faults flicker strictly on G-force jolts/bumps; moderate-to-severe faults become
 /// hypersensitive to shocks and progressively add erratic, longer spontaneous dropouts.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct LampFlickerState {
+pub(in crate::drive::scene) struct LampFlickerState {
     drop_remaining_s: f32,
     drop_scale: f32,
     cooldown_s: f32,
@@ -261,11 +262,11 @@ impl Default for LampFlickerState {
 }
 
 impl LampFlickerState {
-    pub(super) fn reset(&mut self) {
+    pub(in crate::drive::scene) fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub(super) fn step(
+    pub(in crate::drive::scene) fn step(
         &mut self,
         shell: &ShellDeformation,
         local_pos: Vec3,

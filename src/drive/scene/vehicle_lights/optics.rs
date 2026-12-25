@@ -1,3 +1,4 @@
+use crate::drive::damage::ShellLayer;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -5,7 +6,7 @@ use super::super::car_mesh::{Alpha, Part};
 use super::{CarLightRig, LightEmitter, LightKind, LightSide};
 use crate::gfx::*;
 
-pub(super) fn generate_lens_corona_texture() -> Texture2D {
+pub(in crate::drive::scene) fn generate_lens_corona_texture() -> Texture2D {
     let size = 64u16;
     let mut bytes = vec![0u8; usize::from(size) * usize::from(size) * 4];
     let half = (f32::from(size) - 1.0) * 0.5;
@@ -30,7 +31,7 @@ pub(super) fn generate_lens_corona_texture() -> Texture2D {
     Texture2D::from_rgba8(size, size, &bytes)
 }
 
-pub(super) struct HeadlightOpticMesh {
+pub(in crate::drive::scene) struct HeadlightOpticMesh {
     emitter_index: usize,
     local_positions: Vec<Vec3>,
     local_normals: Vec<Vec3>,
@@ -528,7 +529,7 @@ fn collect_emitter_tris(
     selected
 }
 
-pub(super) fn build_headlight_optics(
+pub(in crate::drive::scene) fn build_headlight_optics(
     emitters: &[LightEmitter],
     parts: &[Part],
     texture_images: &HashMap<String, Image>,

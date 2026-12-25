@@ -1,9 +1,10 @@
+use super::LampFlickerState;
 use super::super::car_mesh::Part;
 use super::optics::{HeadlightOpticMesh, build_headlight_optics, generate_lens_corona_texture};
 use super::{CarLightRig, EmitterHealth, LightKind, LightSide, VehicleLightFrameState};
 use crate::gfx::*;
 
-pub(super) struct CarLightsVisuals {
+pub(in crate::drive::scene) struct CarLightsVisuals {
     pub rig: CarLightRig,
     corona: Texture2D,
     additive: Material,
@@ -20,7 +21,7 @@ pub(super) struct CarLightsVisuals {
 }
 
 impl CarLightsVisuals {
-    pub(super) fn new(
+    pub(in crate::drive::scene) fn new(
         rig: CarLightRig,
         parts: &[Part],
         texture_images: &HashMap<String, Image>,
@@ -53,7 +54,7 @@ impl CarLightsVisuals {
         }
     }
 
-    pub(super) fn reset_flicker(&mut self) {
+    pub(in crate::drive::scene) fn reset_flicker(&mut self) {
         self.left_beam_flicker.reset();
         self.right_beam_flicker.reset();
         self.left_tail_flicker.reset();
@@ -64,7 +65,7 @@ impl CarLightsVisuals {
         self.emitter_scale.fill(1.0);
     }
 
-    pub(super) fn step_emitter_flickers(
+    pub(in crate::drive::scene) fn step_emitter_flickers(
         &mut self,
         shell: &ShellDeformation,
         electrical_damage: f32,
@@ -93,7 +94,7 @@ impl CarLightsVisuals {
         }
     }
 
-    pub(super) fn draw(&mut self, pose: CarPose, eye: Vec3, shell: &ShellDeformation) {
+    pub(in crate::drive::scene) fn draw(&mut self, pose: CarPose, eye: Vec3, shell: &ShellDeformation) {
         let state = self.last_state;
         if state.headlight_level <= 0.005
             && state.brake <= 0.01
