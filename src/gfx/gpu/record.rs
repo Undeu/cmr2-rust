@@ -172,6 +172,7 @@ impl GpuState {
         // (drive.rs calls clear_background(sky) right before set_camera(&cam)), otherwise start
         // a fresh overlay 3D pass that preserves output_color (SetupView::draw_pc).
         let can_upgrade_empty_clear = self
+            .staging
             .passes
             .last()
             .is_some_and(|p| p.target == target && p.draws.is_empty() && p.clear_depth);
@@ -594,6 +595,7 @@ impl GpuState {
         }
         if let Some((_layer, pass_offset)) = self.active.active_shadow_pass {
             let alpha_mode = self
+                .active
                 .active_material
                 .as_ref()
                 .map_or(AlphaMode::Opaque, |m| m.state.borrow().alpha_mode);
@@ -675,6 +677,7 @@ impl GpuState {
         }
         if let Some((_layer, pass_offset)) = self.active.active_shadow_pass {
             let alpha_mode = self
+                .active
                 .active_material
                 .as_ref()
                 .map_or(AlphaMode::Opaque, |m| m.state.borrow().alpha_mode);
@@ -804,6 +807,7 @@ impl GpuState {
 
         // Try to merge with previous 2D draw if same texture & consecutive indices.
         let can_merge = self
+            .staging
             .passes
             .last()
             .filter(|p| p.target == TargetKind::Main && p.kind == PassKind::Ui2D)

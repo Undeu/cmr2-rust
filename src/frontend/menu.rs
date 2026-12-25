@@ -926,44 +926,6 @@ impl Settings {
                 (stage.is_greece_stage() && stage != DriveStage::GREECE)
                     .then(|| lookup(DriveStage::GREECE))
                     .flatten()
-            })
-            .or_else(|| match id {
-                Some("stratos") => self
-                    .stratos_setups
-                    .get(&stage)
-                    .or_else(|| {
-                        (stage.is_finland_stage() && stage != DriveStage::FINLAND)
-                            .then(|| self.stratos_setups.get(&DriveStage::FINLAND))
-                            .flatten()
-                    })
-                    .or_else(|| {
-                        (stage.is_greece_stage() && stage != DriveStage::GREECE)
-                            .then(|| self.stratos_setups.get(&DriveStage::GREECE))
-                            .flatten()
-                    })
-                    .or_else(|| {
-                        (stage == DriveStage::FRANCE)
-                            .then(|| self.sdk_setups.get("stratos"))
-                            .flatten()
-                    })
-                    .copied(),
-                None | Some(crate::drive::DEFAULT_CAR) => match stage.rally {
-                    crate::drive::RallyCountry::France => self.france_206_setup,
-                    crate::drive::RallyCountry::Sweden => self.sweden_206_setup,
-                    crate::drive::RallyCountry::Finland => {
-                        (self.car_setup != CarSetup::default()).then_some(self.car_setup)
-                    }
-                    _ => self
-                        .rally_206_setups
-                        .get(&stage)
-                        .or_else(|| {
-                            (stage.is_greece_stage() && stage != DriveStage::GREECE)
-                                .then(|| self.rally_206_setups.get(&DriveStage::GREECE))
-                                .flatten()
-                        })
-                        .copied(),
-                },
-                Some(other) => self.sdk_setups.get(other).copied(),
             });
         match id {
             None | Some(crate::drive::DEFAULT_CAR) => {
@@ -978,13 +940,10 @@ impl Settings {
 
     pub fn set_setup(&mut self, id: Option<&str>, stage: DriveStage, setup: CarSetup) {
         let car_key = id.unwrap_or(crate::drive::DEFAULT_CAR).to_owned();
-        let target_stage = if id.is_none() || id == Some(crate::drive::DEFAULT_CAR) {
-            if stage.is_finland_stage() {
-                self.car_setup = setup;
-                DriveStage::FINLAND
-            } else {
-                stage
-            }
+        let target_stage = if (id.is_none() || id == Some(crate::drive::DEFAULT_CAR))
+            && stage.is_finland_stage()
+        {
+            DriveStage::FINLAND
         } else {
             stage
         };

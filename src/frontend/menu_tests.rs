@@ -349,8 +349,8 @@ use super::*;
 
     #[test]
     fn rally_setups_keep_each_stage_and_round_trip_the_new_detent_ends() -> crate::Result<()> {
-        let mut settings: Settings = serde_json::from_str(
-            r#"{"sdk_setups":{"stratos":{"tires":"dry_tarmac","gearing":-12.5,"suspension":10,"brake_power":20,"steering":-1}}}"#,
+        let mut settings = Settings::from_json_bytes(
+            br#"{"sdk_setups":{"stratos":{"tires":"dry_tarmac","gearing":-12.5,"suspension":10,"brake_power":20,"steering":-1}}}"#,
         )?;
         let stratos = Some("stratos");
         let france = DriveStage::FRANCE;
@@ -410,9 +410,10 @@ use super::*;
             (0.0, 130.0),
             (10.0, 130.0),
         ] {
-            let legacy: Settings =
-                serde_json::from_value(serde_json::json!({ "car_setup": { "gearing": gearing } }))
+            let legacy_bytes =
+                serde_json::to_vec(&serde_json::json!({ "car_setup": { "gearing": gearing } }))
                     .unwrap();
+            let legacy = Settings::from_json_bytes(&legacy_bytes).unwrap();
             assert_eq!(
                 legacy
                     .saved_setup(None, DriveStage::FINLAND)

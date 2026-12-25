@@ -14,6 +14,7 @@ impl GpuState {
         }
         self.ensure_3d_ready();
         let rt_layout = self
+            .pipelines
             .gpu_3d
             .as_ref()
             .expect("3D GPU ready")

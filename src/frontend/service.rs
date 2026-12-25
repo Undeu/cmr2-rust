@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::OnceLock};
 
-use crate::gfx::*;
+use crate::gfx::{Color, GRAY, Rect, WHITE, clear_background, color_u8};
 use serde::Deserialize;
 
 use super::{

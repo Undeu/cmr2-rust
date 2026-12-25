@@ -70,6 +70,7 @@ impl GpuState {
         }
         if self.sky.sky_lut_dirty
             || self
+                .staging
                 .passes
                 .iter()
                 .any(|p| !matches!(p.kind, PassKind::Ui2D))

@@ -10,7 +10,10 @@ use std::{
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use crate::gfx::*;
+use crate::gfx::{
+    BLACK, FilterMode, Texture2D, WHITE, clear_background, get_time, next_frame, screen_height,
+    screen_width,
+};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 
 use super::assets::draw_sprite;

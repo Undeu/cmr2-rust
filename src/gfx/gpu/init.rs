@@ -1010,6 +1010,7 @@ impl GpuState {
     pub(super) fn ensure_3d_ready(&mut self) {
         if self.pipelines.gpu_3d.is_none() {
             let rx = self
+                .pipelines
                 .gpu_3d_rx
                 .take()
                 .expect("3D GPU init receiver missing before 3D init finished");
@@ -1020,6 +1021,7 @@ impl GpuState {
         }
         if self.post.targets_3d.is_none() {
             let lens_dirt_view = &self
+                .pipelines
                 .gpu_3d
                 .as_ref()
                 .expect("3D GPU ready")

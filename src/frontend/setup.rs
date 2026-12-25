@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::gfx::*;
+use crate::gfx::{
+    Camera3D, Color, Projection, Rect, Texture2D, WHITE, clear_background, color_u8,
+    get_frame_time,
+};
 
 use super::{
     assets::{Assets, Font, Strings},
