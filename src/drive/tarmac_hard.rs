@@ -11,6 +11,7 @@ pub(super) const RATE: f32 = 296_163.0;
 pub(super) const DAMPING: f32 = 500.0;
 const RATE_REFERENCE_PRESSURE: f32 = 23.0;
 pub(super) const IDEAL_PRESSURE: f32 = 29.0;
+pub(super) const IDEAL_TEMPERATURE: f32 = 85.0;
 pub(super) const PRESSURE_RATE_GAIN: f32 = 9398.0;
 pub(super) const RELAXATION_LENGTH: f32 = 0.07478;
 pub(super) const REFERENCE_LOAD: f32 = 2843.0;

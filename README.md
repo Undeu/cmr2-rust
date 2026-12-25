@@ -101,7 +101,7 @@ cargo run --release --locked -- --drive --manual
 | `--export-206-sdk-profile <dir>` | Exporte le profil de référence 206 WRC pour le SDK |
 | `--check-ui` / `--export-ui` | Vérifie ou exporte les ressources d'interface |
 
-**Raccourcis :** `Home` (panneau optique HDR) · `F7` (caméra bord de piste) · `F8` (épures & télémétrie) · `F9` (marqueur CSV + snap `t` / `t − 1 s`) · `F10` en pause (rechargement à chaud de `suspension.json`) · `Espace`/`R` en fin de spéciale (masquer résultats / rembobiner replay).
+**Raccourcis :** `Home` (panneau optique HDR) · `Retour arrière` / `Backspace` (remise en piste, +5 s) · `F7` (caméra bord de piste) · `F8` (épures & télémétrie) · `F9` (marqueur CSV + snap `t` / `t − 1 s`) · `F10` en pause (rechargement à chaud de `suspension.json`) · `Espace`/`R` en fin de spéciale (masquer résultats / rembobiner replay).
 
 **Variables d'environnement :** `CMR2_HDR=auto|1|0`, `CMR2_HDR_PEAK`, `CMR2_HDR_PAPER_WHITE`, `CMR2_HDR_UI_NITS`, `CMR2_LENS_EFFECTS=0|1`, `CMR2_PRESENT_MODE=fifo|mailbox|immediate`, `CMR2_TIME_OF_DAY`, `CMR2_DATETIME`, `CMR2_TIME_SCALE`, `CMR2_WEATHER`, `CMR2_EFFECTS_PREVIEW=water|terrain|mud|rain|snow|damage|fireworks`, `CMR2_CARS`, et les modes de revue automatisée (`CMR2_SERVICE_REVIEW`, `CMR2_FINISH_REVIEW`, `CMR2_COCKPIT_REVIEW`, `CMR2_SKY_REVIEW`, `CMR2_SMOKE_REVIEW`, `CMR2_LENS_REVIEW`, `CMR2_MAP_REVIEW`).
 
