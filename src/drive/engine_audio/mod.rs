@@ -391,14 +391,20 @@ impl Renderer {
         .ok();
     }
 
-    fn write_output_frame(&mut self, frame: &[f32; 8], target_volume: f32, write: &mut impl FnMut(f32)) {
-        self.smoothed_volume += (target_volume - self.smoothed_volume) * self.volume_smoothing;
-        if !self.smoothed_volume.is_finite() || (self.smoothed_volume < 1e-6 && target_volume == 0.0)
-        {
-            self.smoothed_volume = 0.0;
+    fn write_output_frame(
+        channels: usize,
+        smoothed_volume: &mut f32,
+        volume_smoothing: f32,
+        frame: &[f32; 8],
+        target_volume: f32,
+        write: &mut impl FnMut(f32),
+    ) {
+        *smoothed_volume += (target_volume - *smoothed_volume) * volume_smoothing;
+        if !smoothed_volume.is_finite() || (*smoothed_volume < 1e-6 && target_volume == 0.0) {
+            *smoothed_volume = 0.0;
         }
-        let out_volume = self.smoothed_volume;
-        for channel in 0..self.channels {
+        let out_volume = *smoothed_volume;
+        for channel in 0..channels {
             let sample = limit_peak(frame.get(channel).copied().unwrap_or_default()) * out_volume;
             write(if sample.is_finite() { sample } else { 0.0 });
         }
@@ -517,7 +523,14 @@ impl Renderer {
                     reflections,
                     &mut frame,
                 );
-                self.write_output_frame(&frame, volume, &mut write);
+                Self::write_output_frame(
+                    self.channels,
+                    &mut self.smoothed_volume,
+                    self.volume_smoothing,
+                    &frame,
+                    volume,
+                    &mut write,
+                );
                 continue;
             }
             self.smoothed_volume += (volume - self.smoothed_volume) * self.volume_smoothing;
@@ -673,8 +686,22 @@ mod tests {
         let warmup = [0.0_f32; 8];
         let mut sink = |_s: f32| {};
         for _ in 0..4096 {
-            high.write_output_frame(&warmup, 1.0, &mut sink);
-            low.write_output_frame(&warmup, 0.1, &mut sink);
+            Renderer::write_output_frame(
+                high.channels,
+                &mut high.smoothed_volume,
+                high.volume_smoothing,
+                &warmup,
+                1.0,
+                &mut sink,
+            );
+            Renderer::write_output_frame(
+                low.channels,
+                &mut low.smoothed_volume,
+                low.volume_smoothing,
+                &warmup,
+                0.1,
+                &mut sink,
+            );
         }
 
         let mut out_high = Vec::with_capacity(512);
@@ -694,8 +721,22 @@ mod tests {
             ];
             let mut push_high = |s: f32| out_high.push(s);
             let mut push_low = |s: f32| out_low.push(s);
-            high.write_output_frame(&frame, 1.0, &mut push_high);
-            low.write_output_frame(&frame, 0.1, &mut push_low);
+            Renderer::write_output_frame(
+                high.channels,
+                &mut high.smoothed_volume,
+                high.volume_smoothing,
+                &frame,
+                1.0,
+                &mut push_high,
+            );
+            Renderer::write_output_frame(
+                low.channels,
+                &mut low.smoothed_volume,
+                low.volume_smoothing,
+                &frame,
+                0.1,
+                &mut push_low,
+            );
         }
 
         assert_eq!(out_high.len(), out_low.len());
