@@ -216,11 +216,10 @@ impl Terrain {
     }
 
     pub fn new(mesh: CollisionMesh) -> Self {
-        // The HPC OBJ already has the simulation's handedness. Bring Z-up back to Y-up.
         let vertices: Vec<_> = mesh
             .vertices
             .into_iter()
-            .map(|[x, y, z]| vec3(x as f32, z as f32, -y as f32))
+            .map(|[x, y, z]| vec3(x as f32, y as f32, z as f32))
             .collect();
         Self::from_geometry(vertices, mesh.surfaces)
     }

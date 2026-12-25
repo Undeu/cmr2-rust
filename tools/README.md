@@ -21,12 +21,16 @@ Ce dossier regroupe les scripts Python, Blender et PowerShell utilisés pour gé
 | `build_206_engine_and_panels.py` | Construction du compartiment moteur XU9J4, vérins et découpe des ouvrants/panneaux détachables dans `peugeot-206-sdk.blend`. | `blender --factory-startup -b peugeot-206-sdk.blend --python tools/build_206_engine_and_panels.py` |
 | `_atlas_common.py` | Utilitaires partagés d'atlas procéduraux 512×512 (UV, bruit, écriture PNG RGBA, matériaux packés et primitives `bmesh`) importés par `build_206_interior.py` et `build_206_engine_and_panels.py`. | Module interne (non exécuté directement) |
 | `prepare_celestial_assets.py` | Téléchargement, vérification SHA-256 et cuisson des assets astronomiques dans `data/` (`stars_bsc5.bin`, `moon_albedo.jpg`, `milky_way_gal.jpg`). | `python tools/prepare_celestial_assets.py --verify-only` |
+| `Sync-Build.ps1` | Wrapper obligatoire autour de `cargo` (`check`, `test`, `clippy`, `build --release --locked`) avec commit `[BUILD OK]` / `[BUILD FAIL]` et push asynchrone sur `wip/live`. | `.\tools\Sync-Build.ps1 build --release --locked` |
+| `Check-Repo.ps1` | Validation qualité complète du dépôt : tests Rust, suite Python, vérifications d'hygiène et compilation release optionnelle (`-BuildRelease`). | `.\tools\Check-Repo.ps1 -BuildRelease` |
+| `Run-Review.ps1` | Lanceur de modes de revue automatisée (`CMR2_*_REVIEW`) et collecte des captures sous `target/references/`. | `.\tools\Run-Review.ps1` |
 | `Build-Demo.ps1` | Compilation release autonome Windows (`+crt-static`, `no-sdl-libc`, `acoustics`) et assemblage dans `release-demo/`. | `powershell -File tools/Build-Demo.ps1` |
+| `sync_notebook_doc.py` | Synchronisation des notes/documentation de référence. | `python tools/sync_notebook_doc.py` |
 
 ## Schémas JSON partagés
 
 - **Spéciales SDK** : `maps/schemas/stage.schema.json` (partagé entre `src/drive/map_sdk/schema.rs` et `tools/map_sdk.py`).
-- **Voitures SDK** : `cars/schemas/car.schema.json` et `cars/schemas/suspension.schema.json` (validés en Rust dans `src/drive/vehicle.rs` et `src/car.rs`, et en Python dans `tools/tests/test_tools_common.py`).
+- **Voitures SDK** : `cars/schemas/car.schema.json` et `cars/schemas/suspension.schema.json` (validés en Rust dans `src/drive/vehicle.rs` et `src/car/mod.rs`, et en Python dans `tools/tests/test_tools_common.py`).
 
 ## Tests unitaires Python (stdlib)
 

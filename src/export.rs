@@ -1,55 +1,11 @@
 use std::{
     collections::BTreeMap,
-    fmt, fs,
+    fs,
     io::{self, Write},
     path::Path,
 };
 
 use crate::{Result, archive, car, decode, field, u16_at};
-
-/// Typed error enum at C3D/HPC binary parsing boundaries.
-#[derive(Debug)]
-#[allow(dead_code)]
-pub(crate) enum C3dError {
-    Format(cmr2_formats::FormatError),
-    Io(io::Error),
-    InvalidHeader(&'static str),
-    MissingSection(&'static str),
-    InvalidData(String),
-}
-
-impl fmt::Display for C3dError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Format(err) => write!(f, "{err}"),
-            Self::Io(err) => write!(f, "{err}"),
-            Self::InvalidHeader(msg) | Self::MissingSection(msg) => f.write_str(msg),
-            Self::InvalidData(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl std::error::Error for C3dError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Format(err) => Some(err),
-            Self::Io(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-impl From<io::Error> for C3dError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<cmr2_formats::FormatError> for C3dError {
-    fn from(err: cmr2_formats::FormatError) -> Self {
-        Self::Format(err)
-    }
-}
 
 pub(crate) struct CollisionMesh {
     pub(crate) vertices: Vec<[f64; 3]>,
@@ -69,18 +25,18 @@ pub(crate) fn collision_mesh(data: &[u8]) -> Result<CollisionMesh> {
     let triangle_start = triangle_count_offset + 4;
     let vertex_data = data
         .get(vertex_start..triangle_count_offset)
-        .ok_or(C3dError::MissingSection("Sommets HPC tronqués"))?;
+        .ok_or("Sommets HPC tronqués")?;
     let triangle_data = data
         .get(triangle_start..triangle_start + triangles * 8)
-        .ok_or(C3dError::MissingSection("Triangles HPC tronqués"))?;
+        .ok_or("Triangles HPC tronqués")?;
 
     let mut positions = Vec::with_capacity(vertices);
     for vertex in vertex_data.chunks_exact(12) {
         let fixed = |offset| -> io::Result<f64> {
             Ok(f64::from(i32::from_le_bytes(field(vertex, offset)?)) / 65536.0)
         };
-        // Reflect the PC track's X axis, then express the result in Z-up OBJ axes.
-        positions.push([-fixed(0)?, -fixed(8)?, fixed(4)?]);
+        // Reflect the PC track's X axis and keep native Y-up engine axes (Y up, +Z forward, +X left).
+        positions.push([-fixed(0)?, fixed(4)?, fixed(8)?]);
     }
 
     let mut surfaces = BTreeMap::<u16, Vec<[usize; 3]>>::new();
@@ -110,7 +66,8 @@ impl CollisionMesh {
         let mut obj = Vec::new();
         writeln!(obj, "# Finlande 1 - collisions, axe vertical Z")?;
         for [x, y, z] in &self.vertices {
-            writeln!(obj, "v {x} {y} {z}")?;
+            // Convert native Y-up engine axes to Z-up OBJ axes on export only.
+            writeln!(obj, "v {x} {} {y}", -z)?;
         }
         for (surface, faces) in &self.surfaces {
             writeln!(obj, "g surface_{surface}")?;
@@ -240,34 +197,25 @@ pub(crate) fn run_legacy_export(export_car: bool, game: &Path, output: &Path) ->
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
     use super::*;
 
     #[test]
-    fn typed_io_error_enums_display_and_chain_sources() {
-        let c3d_fmt = C3dError::from(cmr2_formats::FormatError::TruncatedArchive);
-        assert_eq!(c3d_fmt.to_string(), "Archive tronquée");
-        assert!(c3d_fmt.source().is_some());
-
-        let c3d_sec = C3dError::MissingSection("Sommets HPC tronqués");
-        assert_eq!(c3d_sec.to_string(), "Sommets HPC tronqués");
-        assert!(c3d_sec.source().is_none());
-
-        let map_io = crate::drive::map_sdk::MapSdkError::from(io::Error::other("io"));
-        assert_eq!(map_io.to_string(), "io");
-        assert!(map_io.source().is_some());
-
-        let map_inv = crate::drive::map_sdk::MapSdkError::InvalidManifest("bad".into());
-        assert_eq!(map_inv.to_string(), "bad");
-        assert!(map_inv.source().is_none());
-
-        let car_io = crate::car::CarSdkError::from(io::Error::other("missing"));
-        assert_eq!(car_io.to_string(), "missing");
-        assert!(car_io.source().is_some());
-
-        let car_spec = crate::car::CarSdkError::InvalidSpec("bad spec".into());
-        assert_eq!(car_spec.to_string(), "bad spec");
-        assert!(car_spec.source().is_none());
+    fn collision_mesh_obj_converts_native_y_up_to_z_up() {
+        let mesh = CollisionMesh {
+            vertices: vec![[-1.5, 2.0, 3.5], [4.0, -0.5, -2.25], [0.0, 1.0, 0.0]],
+            surfaces: BTreeMap::from([(7, vec![[0, 1, 2]])]),
+        };
+        let obj = String::from_utf8(mesh.obj().expect("serialize obj")).expect("utf8 obj");
+        assert_eq!(
+            obj,
+            concat!(
+                "# Finlande 1 - collisions, axe vertical Z\n",
+                "v -1.5 -3.5 2\n",
+                "v 4 2.25 -0.5\n",
+                "v 0 -0 1\n",
+                "g surface_7\n",
+                "f 1 2 3\n",
+            )
+        );
     }
 }

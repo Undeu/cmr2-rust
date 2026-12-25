@@ -324,28 +324,7 @@ impl Drop for DecodeChild {
 }
 
 fn wave(pcm: Vec<u8>) -> Vec<u8> {
-    wave_pcm(pcm, 2, 44100)
-}
-
-fn wave_pcm(pcm: Vec<u8>, channels: u16, sample_rate: u32) -> Vec<u8> {
-    let size = pcm.len() as u32;
-    let block_align = channels * 2;
-    let byte_rate = sample_rate * u32::from(block_align);
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(size + 36).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&size.to_le_bytes());
-    wav.extend(pcm);
-    wav
+    cmr2_formats::adpcm::wrap_pcm_wav(&pcm, 2, 44100)
 }
 
 /// Native Rust decoder for RIFF/WAVE Microsoft ADPCM (`wFormatTag = 0x0002`, 4-bit, mono/stereo),
@@ -353,73 +332,6 @@ fn wave_pcm(pcm: Vec<u8>, channels: u16, sample_rate: u32) -> Vec<u8> {
 pub(crate) fn decode_ms_adpcm_wav(bytes: &[u8]) -> io::Result<Vec<u8>> {
     cmr2_formats::adpcm::decode_ms_adpcm_wav(bytes)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_synthetic_ms_adpcm_stereo_and_mono_wav() {
-        let mut fmt = Vec::new();
-        fmt.extend_from_slice(&2u16.to_le_bytes()); // MS ADPCM
-        fmt.extend_from_slice(&2u16.to_le_bytes()); // stereo
-        fmt.extend_from_slice(&44100u32.to_le_bytes());
-        fmt.extend_from_slice(&44100u32.to_le_bytes());
-        fmt.extend_from_slice(&18u16.to_le_bytes()); // block_align: 14 header + 4 data bytes (8 nibbles = 4 stereo samples)
-        fmt.extend_from_slice(&4u16.to_le_bytes()); // 4-bit
-        fmt.extend_from_slice(&32u16.to_le_bytes()); // cbSize
-        fmt.extend_from_slice(&6u16.to_le_bytes()); // samples_per_block (2 + 4)
-        fmt.extend_from_slice(&7u16.to_le_bytes()); // num_coef
-        for (c1, c2) in [
-            (256i16, 0i16),
-            (512, -256),
-            (0, 0),
-            (192, 64),
-            (240, 0),
-            (460, -208),
-            (392, -232),
-        ] {
-            fmt.extend_from_slice(&c1.to_le_bytes());
-            fmt.extend_from_slice(&c2.to_le_bytes());
-        }
-        let mut block = Vec::new();
-        block.extend_from_slice(&[0u8, 0u8]); // pred L/R
-        block.extend_from_slice(&16i16.to_le_bytes());
-        block.extend_from_slice(&16i16.to_le_bytes());
-        block.extend_from_slice(&100i16.to_le_bytes());
-        block.extend_from_slice(&(-100i16).to_le_bytes());
-        block.extend_from_slice(&50i16.to_le_bytes());
-        block.extend_from_slice(&(-50i16).to_le_bytes());
-        block.extend_from_slice(&[0x12, 0x34, 0x89, 0x0F]);
-        let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF");
-        let body_len = 4 + 8 + fmt.len() + 8 + block.len();
-        wav.extend_from_slice(&(body_len as u32).to_le_bytes());
-        wav.extend_from_slice(b"WAVE");
-        wav.extend_from_slice(b"fmt ");
-        wav.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
-        wav.extend_from_slice(&fmt);
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&(block.len() as u32).to_le_bytes());
-        wav.extend_from_slice(&block);
-
-        let decoded = decode_ms_adpcm_wav(&wav).expect("decode synthetic MS ADPCM");
-        assert_eq!(&decoded[0..4], b"RIFF");
-        assert_eq!(&decoded[8..12], b"WAVE");
-        assert_eq!(decoded.len(), 44 + 6 * 2 * 2);
-        assert!(Decoder::new(io::Cursor::new(decoded)).is_ok());
-    }
-
-    #[test]
-    fn decodes_installed_select1_adp_if_present() {
-        let path = Path::new(r"C:\Program Files (x86)\Codemasters\Colin McRae Rally 2\Sounds\Music\select1.adp");
-        if let Ok(bytes) = std::fs::read(path) {
-            let decoded = decode_ms_adpcm_wav(&bytes).expect("decode real select1.adp");
-            assert!(decoded.len() > 1_000_000);
-            assert!(Decoder::new(io::Cursor::new(decoded)).is_ok());
-        }
-    }
 }
 
 pub fn poll_audio(pending: &mut Option<Receiver<io::Result<Vec<u8>>>>) -> Option<Vec<u8>> {

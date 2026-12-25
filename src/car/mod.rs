@@ -2,53 +2,10 @@ mod quirks;
 
 use std::{
     collections::BTreeSet,
-    fmt,
     io::{self, Write},
 };
 
 use crate::{Result, field, u16_at, u32_at};
-
-/// Typed error enum at Car SDK (`car.json` / `suspension.json` / C3D) I/O boundaries.
-#[derive(Debug)]
-#[allow(dead_code)]
-pub(crate) enum CarSdkError {
-    Io(io::Error),
-    Json(serde_json::Error),
-    NotFound(String),
-    InvalidSpec(String),
-}
-
-impl fmt::Display for CarSdkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(err) => write!(f, "{err}"),
-            Self::Json(err) => write!(f, "{err}"),
-            Self::NotFound(msg) | Self::InvalidSpec(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl std::error::Error for CarSdkError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(err) => Some(err),
-            Self::Json(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-impl From<io::Error> for CarSdkError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<serde_json::Error> for CarSdkError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::Json(err)
-    }
-}
 
 pub(super) const HEADER_SIZE: usize = 0x30;
 pub(super) const NODE_SIZE: usize = 0x18c;

@@ -919,10 +919,10 @@ mod tests {
         use crate::drive::terrain::ASPHALT;
         let terrain = Terrain::new(crate::CollisionMesh {
             vertices: vec![
+                [-50.0, -50.0, 50.0],
+                [50.0, -50.0, 50.0],
                 [-50.0, -50.0, -50.0],
                 [50.0, -50.0, -50.0],
-                [-50.0, 50.0, -50.0],
-                [50.0, 50.0, -50.0],
             ],
             surfaces: [(ASPHALT, vec![[0, 1, 2], [1, 3, 2]])].into(),
         });

@@ -4,7 +4,8 @@ const MS_ADPCM_ADAPTATION: [i32; 16] = [
     230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
 ];
 
-fn wave_pcm(pcm: Vec<u8>, channels: u16, sample_rate: u32) -> Vec<u8> {
+/// Wraps raw 16-bit signed little-endian PCM bytes in a RIFF/WAVE header.
+pub fn wrap_pcm_wav(pcm: &[u8], channels: u16, sample_rate: u32) -> Vec<u8> {
     let block_align = channels * 2;
     let byte_rate = sample_rate * u32::from(block_align);
     let mut wav = Vec::with_capacity(44 + pcm.len());
@@ -20,7 +21,7 @@ fn wave_pcm(pcm: Vec<u8>, channels: u16, sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    wav.extend_from_slice(&pcm);
+    wav.extend_from_slice(pcm);
     wav
 }
 
@@ -135,5 +136,5 @@ pub fn decode_ms_adpcm_wav(bytes: &[u8]) -> Result<Vec<u8>> {
             }
         }
     }
-    Ok(wave_pcm(pcm, channels as u16, sample_rate))
+    Ok(wrap_pcm_wav(&pcm, channels as u16, sample_rate))
 }

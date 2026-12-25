@@ -11,7 +11,6 @@ const GAME_DIR_NAME: &str = "Colin McRae Rally 2 Remaster";
 /// - If `CMR2_USER_DATA_DIR` is set and non-empty, uses that path.
 /// - On Windows, uses `%USERPROFILE%\Documents\My Games\Colin McRae Rally 2 Remaster`
 ///   (falling back to `%OneDrive%\Documents\...` if `USERPROFILE\Documents` does not exist).
-/// - On non-Windows platforms, uses `$XDG_DATA_HOME/...` or `$HOME/.local/share/...`.
 pub(crate) fn user_data_dir() -> PathBuf {
     #[cfg(feature = "demo")]
     {
@@ -24,41 +23,26 @@ pub(crate) fn user_data_dir() -> PathBuf {
         {
             return PathBuf::from(override_dir);
         }
-        #[cfg(windows)]
-        {
-            let user_profile = env::var_os("USERPROFILE").map(PathBuf::from);
-            if let Some(profile) = &user_profile {
-                let docs = profile.join("Documents");
-                if docs.is_dir() {
-                    return docs.join("My Games").join(GAME_DIR_NAME);
-                }
+        let user_profile = env::var_os("USERPROFILE").map(PathBuf::from);
+        if let Some(profile) = &user_profile {
+            let docs = profile.join("Documents");
+            if docs.is_dir() {
+                return docs.join("My Games").join(GAME_DIR_NAME);
             }
-            if let Some(onedrive) = env::var_os("OneDrive").map(PathBuf::from) {
-                let docs = onedrive.join("Documents");
-                if docs.is_dir() {
-                    return docs.join("My Games").join(GAME_DIR_NAME);
-                }
-            }
-            if let Some(profile) = user_profile {
-                return profile
-                    .join("Documents")
-                    .join("My Games")
-                    .join(GAME_DIR_NAME);
-            }
-            env::temp_dir().join(GAME_DIR_NAME)
         }
-        #[cfg(not(windows))]
-        {
-            if let Some(xdg) = env::var_os("XDG_DATA_HOME")
-                && !xdg.is_empty()
-            {
-                return PathBuf::from(xdg).join(GAME_DIR_NAME);
+        if let Some(onedrive) = env::var_os("OneDrive").map(PathBuf::from) {
+            let docs = onedrive.join("Documents");
+            if docs.is_dir() {
+                return docs.join("My Games").join(GAME_DIR_NAME);
             }
-            if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
-                return home.join(".local").join("share").join(GAME_DIR_NAME);
-            }
-            env::temp_dir().join(GAME_DIR_NAME)
         }
+        if let Some(profile) = user_profile {
+            return profile
+                .join("Documents")
+                .join("My Games")
+                .join(GAME_DIR_NAME);
+        }
+        env::temp_dir().join(GAME_DIR_NAME)
     }
 }
 

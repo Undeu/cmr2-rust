@@ -1,51 +1,9 @@
-use std::{fmt, fs::File, io::{self, BufReader}, path::Path};
+use std::{fs::File, io::BufReader, path::Path};
 
 use crate::gfx::{Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-
-/// Typed error enum at Map SDK (`stage.json` / manifest) I/O boundaries.
-#[derive(Debug)]
-#[allow(dead_code)]
-pub(crate) enum MapSdkError {
-    Io(io::Error),
-    Json(serde_json::Error),
-    InvalidManifest(String),
-    ValidationFailed(String),
-}
-
-impl fmt::Display for MapSdkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(err) => write!(f, "{err}"),
-            Self::Json(err) => write!(f, "{err}"),
-            Self::InvalidManifest(msg) | Self::ValidationFailed(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl std::error::Error for MapSdkError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(err) => Some(err),
-            Self::Json(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-impl From<io::Error> for MapSdkError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<serde_json::Error> for MapSdkError {
-    fn from(err: serde_json::Error) -> Self {
-        Self::Json(err)
-    }
-}
 
 pub(super) const FILE: &str = "stage.json";
 pub(super) const VERSION: u32 = 1;

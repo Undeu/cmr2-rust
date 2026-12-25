@@ -18,7 +18,7 @@ Réimplémentation native en **Rust (édition 2024)** du moteur de *Colin McRae 
 - **Pipeline HDR linéaire `Rgba16Float`** (MSAA 4× scène 3D, 1× rétroviseurs temps réel) et tonemapping Khronos PBR Neutral.
 - **Sortie dual-mode SDR / HDR scRGB natif** (`Rgba16Float` + `ExtendedSrgbLinear`, détection matérielle automatique, réglages live dans `Page::Hdr` et variables `CMR2_HDR*`).
 - **Reflets Ray Tracing matériels optionnels** (`scene3d_rt.wgsl`), ombres en cascade CSM 2×2048² et rendu de route mouillée.
-- **Chaîne optique HDR & cinéma** : adaptation oculaire, bloom 6 mips, *lens flare*, profondeur de champ, flou de mouvement reprojeté, gouttes sur lentille et *heat haze* d'échappement — réglables en direct avec `Home` (`target/lens-tuning.json`).
+- **Chaîne optique HDR & cinéma** : adaptation oculaire, bloom 6 mips, *lens flare*, profondeur de champ, flou de mouvement reprojeté, gouttes sur lentille et *heat haze* d'échappement — réglables en direct avec `Home` (`Documents\My Games\Colin McRae Rally 2 Remaster\Config\lens-tuning.json`).
 - **Atmosphère physique 24 h & astronomie WRC 2000** : diffusion Rayleigh + Mie + Ozone (`sky_lut.wgsl`, `sky.wgsl`), calendrier WRC 2000 (`data/championship_2000.json`), catalogue BSC5, Soleil/Lune/planètes à taille angulaire exacte, Voie lactée et bascule Soleil → Lune pour les ombres nocturnes.
 - **Particules & fumées volumétriques** : gravier, terre, boue, projections d'eau (6 cm / 22 cm), neige, pluie, échappement et dégâts.
 
@@ -30,12 +30,12 @@ Réimplémentation native en **Rust (édition 2024)** du moteur de *Colin McRae 
 
 ### Audio spatialisé (`src/drive/engine_audio/`) & manettes
 - **Steam Audio intégré par défaut** (`audionimbus`) : occlusion et jusqu'à 12 rebonds sur le terrain HPC et le décor solide (moteur, échappement, 4 pneus, impacts) + réverbération diffuse.
-- **Sortie Windows WASAPI** (`WAVEFORMATEXTENSIBLE` 5.1 / 7.1 + repli stéréo).
+- **Sortie Windows WASAPI pure** (sans `cpal`, `WAVEFORMATEXTENSIBLE` 5.1 / 7.1 + repli stéréo).
 - **Manettes et volants** via `sdl3` compilé statiquement.
 
 ### Formats PC, interface & SDK
 - **Crate `crates/cmr2-formats`** : lecture autonome `CMPR`, `BFL` et décodage `MS-ADPCM`.
-- **Frontend complet** (`src/frontend/`) : menus, aire de service (**Info. → Réglage → Réparation → Exécuter → Fin**), fin de spéciale avec intermédiaires et replay ; spéciales PC jouables en dev (Finlande 1, France 1 asphalte, Suède 1 neige).
+- **Frontend complet** (`src/frontend/`) : menus, aire de service (**Info. → Réglage → Réparation → Exécuter → Fin**), fin de spéciale avec intermédiaires et replay ; spéciales PC data-driven (`data/stages_meta.json`, `data/stage_surfaces.json`), jouables via `--drive` (Finlande 1, France 1 asphalte, Suède 1 neige) et dans les menus du jeu.
 - **SDK Map & Voitures** : création, validation et roulage via Blender ou spécification déclarative JSON/GPX, génération auto des notes copilote et boucle de test-drive `F9`.
 
 ---
@@ -44,12 +44,12 @@ Réimplémentation native en **Rust (édition 2024)** du moteur de *Colin McRae 
 
 | Chemin | Rôle |
 |---|---|
-| `src/` | Sources du moteur : `drive/` (physique, audio, dégâts, ciel, effets), `gfx/` (`wgpu`, HDR, RT, shaders WGSL), `frontend/` (menus, service, course) |
-| `crates/cmr2-formats/` | Crate autonome de parsing des formats PC (`CMPR`, `BFL`, `MS-ADPCM`) |
+| `src/` | Sources du moteur : `drive/` (physique, `race_loop.rs`, `engine_audio/`, `scene/vehicle_lights/`, dégâts, ciel, effets), `gfx/` (`wgpu`, HDR, RT, shaders WGSL), `frontend/` (menus, service, course), `storage.rs` (chemins `My Games`) |
+| `crates/cmr2-formats/` | Crate autonome de parsing des formats PC (`CMPR`, `BFL`, `MS-ADPCM` et `wrap_pcm_wav`) |
 | `cars/` | Profils véhicules (`206`, `impreza`, `stratos`, `mini`), schémas JSON et dossiers `EPURE.md` |
 | `maps/schemas/` | Schéma JSON du format de spéciale SDK (`stage.schema.json`) |
-| `data/` | Calendrier WRC 2000, métadonnées de spéciales et catalogue d'étoiles `stars_bsc5.bin` |
-| `tools/` | Validation (`Check-Repo.ps1`), build démo (`Build-Demo.ps1`), synchro build (`Sync-Build.ps1`), SDK Python (`map_sdk.py`, `car_sdk.py`), assets célestes et tests Python |
+| `data/` | Calendrier WRC 2000, métadonnées et surfaces des spéciales (`stages_meta.json`, `stage_surfaces.json`), catalogue d'étoiles `stars_bsc5.bin` |
+| `tools/` | Validation (`Check-Repo.ps1`), synchro build (`Sync-Build.ps1`), revue (`Run-Review.ps1`), build démo (`Build-Demo.ps1`), SDK Python (`map_sdk.py`, `car_sdk.py`), assets célestes et tests Python |
 
 ---
 
@@ -68,14 +68,14 @@ python tools/prepare_celestial_assets.py
 $env:LIBCLANG_PATH = "$PWD\target\acoustics-tools\clang\native"
 
 # 3. Compiler en release (Steam Audio est intégré par défaut)
-cargo build --release --locked
+.\tools\Sync-Build.ps1 build --release --locked
 
 # 4. Lancer les menus + courses, ou le roulage libre
-cargo run --release --locked -- --play
-cargo run --release --locked -- --drive --manual
+target\release\cmr2-import.exe --play
+target\release\cmr2-import.exe --drive --manual
 ```
 
-> Hors `cargo run`, placer `phonon.dll` à côté de `target/release/cmr2-import.exe`.
+> **Distribution Windows autonome** : l'exécutable résout `cars/` et `ffmpeg.exe` (optionnel, pour les cinématiques `.bik`) relativement à son propre dossier (`exe_dir()`), avec repli dev en local. Placer `phonon.dll` et `cars/` à côté de `cmr2-import.exe` pour un lancement hors dépôt. Les préférences, réglages optiques (`lens-tuning.json`) et fantômes Time Trial sont stockés dans `Documents\My Games\Colin McRae Rally 2 Remaster` (surchargeable via `CMR2_USER_DATA_DIR`).
 
 ### Contrôle qualité
 
@@ -101,9 +101,9 @@ cargo run --release --locked -- --drive --manual
 | `--export-206-sdk-profile <dir>` | Exporte le profil de référence 206 WRC pour le SDK |
 | `--check-ui` / `--export-ui` | Vérifie ou exporte les ressources d'interface |
 
-**Raccourcis :** `Home` (panneau optique HDR) · `Retour arrière` / `Backspace` (remise en piste, +5 s) · `F7` (caméra bord de piste) · `F8` (épures & télémétrie) · `F9` (marqueur CSV + snap `t` / `t − 1 s`) · `F10` en pause (rechargement à chaud de `suspension.json`) · `Espace`/`R` en fin de spéciale (masquer résultats / rembobiner replay).
+**Raccourcis :** `Home` (panneau optique HDR) · `Retour arrière` / `Backspace` (remise en piste avec pénalité) · `F7` (caméra bord de piste) · `F8` (épures & télémétrie) · `F9` (marqueur CSV + snap `t` / `t − 1 s`) · `F10` en pause (rechargement à chaud de `suspension.json`) · `Espace`/`R` en fin de spéciale (masquer résultats / rembobiner replay).
 
-**Variables d'environnement :** `CMR2_HDR=auto|1|0`, `CMR2_HDR_PEAK`, `CMR2_HDR_PAPER_WHITE`, `CMR2_HDR_UI_NITS`, `CMR2_LENS_EFFECTS=0|1`, `CMR2_PRESENT_MODE=fifo|mailbox|immediate`, `CMR2_TIME_OF_DAY`, `CMR2_DATETIME`, `CMR2_TIME_SCALE`, `CMR2_WEATHER`, `CMR2_EFFECTS_PREVIEW=water|terrain|mud|rain|snow|damage|fireworks`, `CMR2_CARS`, et les modes de revue automatisée (`CMR2_SERVICE_REVIEW`, `CMR2_FINISH_REVIEW`, `CMR2_COCKPIT_REVIEW`, `CMR2_SKY_REVIEW`, `CMR2_SMOKE_REVIEW`, `CMR2_LENS_REVIEW`, `CMR2_MAP_REVIEW`).
+**Variables d'environnement :** `CMR2_USER_DATA_DIR`, `CMR2_CARS`, `CMR2_FFMPEG`, `CMR2_HDR=auto|1|0`, `CMR2_HDR_PEAK`, `CMR2_HDR_PAPER_WHITE`, `CMR2_HDR_UI_NITS`, `CMR2_LENS_EFFECTS=0|1`, `CMR2_PRESENT_MODE=fifo|mailbox|immediate`, `CMR2_TIME_OF_DAY`, `CMR2_DATETIME`, `CMR2_TIME_SCALE`, `CMR2_WEATHER`, `CMR2_EFFECTS_PREVIEW=water|terrain|mud|rain|snow|damage|fireworks`, et les modes de revue automatisée (`CMR2_SERVICE_REVIEW`, `CMR2_FINISH_REVIEW`, `CMR2_GRAPHICS_REVIEW`, `CMR2_COCKPIT_REVIEW`, `CMR2_SKY_REVIEW`, `CMR2_SMOKE_REVIEW`, `CMR2_MARKS_REVIEW`, `CMR2_LENS_REVIEW`, `CMR2_CLOTH_REVIEW`, `CMR2_LIGHTS_REVIEW`, `CMR2_MAP_REVIEW`, `CMR2_RETRO_REVIEW`).
 
 ---
 
