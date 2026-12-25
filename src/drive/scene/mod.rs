@@ -132,8 +132,18 @@ pub(in crate::drive) struct Scene {
     stage_elapsed_s: f64,
     override_stage: Option<Stage>,
     override_datetime: Option<CivilDateTime>,
+    cached_preset_dt: Option<((Option<Stage>, TimeOfDay, bool), (RallyAtmosphereProfile, CivilDateTime))>,
     atmosphere_cache: Option<(AtmosphereKey, ComputedAtmosphere)>,
     last_uploaded_medium_key: Option<MediumLutKey>,
+    frame_lighting: LightingParams,
+    frame_sun_dir: Vec3,
+    frame_sun_angular_radius_rad: f32,
+    frame_sun_vis: f32,
+    frame_sun_disc_radiance: Vec3,
+    frame_cloud_coverage: f32,
+    frame_shadow_strength_scale: f32,
+    frame_clear_color: Color,
+    frame_prepared: bool,
     scenery_front: Vec<SceneryBatch>,
     scenery_double: Vec<SceneryBatch>,
     cloth_banners: Vec<ClothBannerDraw>,
@@ -471,8 +481,18 @@ impl Scene {
             stage_elapsed_s: 0.0,
             override_stage: None,
             override_datetime: None,
+            cached_preset_dt: None,
             atmosphere_cache: None,
             last_uploaded_medium_key: None,
+            frame_lighting: LightingParams::default(),
+            frame_sun_dir: Vec3::Y,
+            frame_sun_angular_radius_rad: 0.00465,
+            frame_sun_vis: 1.0,
+            frame_sun_disc_radiance: Vec3::ZERO,
+            frame_cloud_coverage: 0.0,
+            frame_shadow_strength_scale: 1.0,
+            frame_clear_color: BLACK,
+            frame_prepared: false,
             scenery_front,
             scenery_double,
             cloth_banners,
@@ -551,7 +571,9 @@ impl Scene {
         self.override_stage = stage;
         self.override_datetime = datetime;
         self.stage_elapsed_s = 0.0;
+        self.cached_preset_dt = None;
         self.atmosphere_cache = None;
+        self.frame_prepared = false;
     }
 
     fn active_horizon_profile(&self) -> Option<&HorizonProfile> {
@@ -559,6 +581,44 @@ impl Scene {
             Some(&self.sky.horizon_profile)
         } else {
             None
+        }
+    }
+
+    fn resolve_datetime(&mut self) -> (RallyAtmosphereProfile, CivilDateTime) {
+        let effective_stage = self.override_stage.or(self.stage);
+        let has_horizon = self.active_horizon_profile().is_some();
+        if self.override_datetime.is_none() && self.time_of_day != TimeOfDay::Auto {
+            let key = (effective_stage, self.time_of_day, has_horizon);
+            let (profile, base_dt) = match self.cached_preset_dt {
+                Some((cached_key, cached)) if cached_key == key => cached,
+                _ => {
+                    let horizon = self.active_horizon_profile().cloned();
+                    let resolved = resolve_stage_datetime(
+                        effective_stage,
+                        self.time_of_day,
+                        0.0,
+                        None,
+                        horizon.as_ref(),
+                    );
+                    self.cached_preset_dt = Some((key, resolved));
+                    resolved
+                }
+            };
+            let dt = if self.stage_elapsed_s.abs() > 1e-4 {
+                base_dt.add_seconds(self.stage_elapsed_s)
+            } else {
+                base_dt
+            };
+            (profile, dt)
+        } else {
+            let horizon = self.active_horizon_profile().cloned();
+            resolve_stage_datetime(
+                effective_stage,
+                self.time_of_day,
+                self.stage_elapsed_s,
+                self.override_datetime,
+                horizon.as_ref(),
+            )
         }
     }
 
@@ -571,14 +631,7 @@ impl Scene {
 
     #[cfg(not(feature = "demo"))]
     pub fn current_celestial_state(&mut self, effects: &Effects) -> CelestialState {
-        let effective_stage = self.override_stage.or(self.stage);
-        let (profile, dt) = resolve_stage_datetime(
-            effective_stage,
-            self.time_of_day,
-            self.stage_elapsed_s,
-            self.override_datetime,
-            self.active_horizon_profile(),
-        );
+        let (profile, dt) = self.resolve_datetime();
         let _ = self.ensure_atmosphere(effects);
         compute_celestial_state(dt, profile.location)
     }
@@ -592,14 +645,8 @@ impl Scene {
 
     fn ensure_atmosphere(&mut self, effects: &Effects) -> &ComputedAtmosphere {
         let effective_stage = self.override_stage.or(self.stage);
+        let (_, dt) = self.resolve_datetime();
         let horizon = self.active_horizon_profile().cloned();
-        let (_, dt) = resolve_stage_datetime(
-            effective_stage,
-            self.time_of_day,
-            self.stage_elapsed_s,
-            self.override_datetime,
-            horizon.as_ref(),
-        );
         let key = AtmosphereKey::from(
             effective_stage,
             self.time_of_day,
@@ -637,72 +684,84 @@ impl Scene {
         &self.atmosphere_cache.as_ref().unwrap().1
     }
 
+    pub fn begin_frame(&mut self, car: &Car, terrain: &Terrain, effects: &Effects) {
+        self.prepare_frame(effects);
+        let (profile, dt) = self.resolve_datetime();
+        let live_celestial = compute_celestial_state(dt, profile.location);
+        let sun_elevation_deg = live_celestial.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+        let (phys_w, phys_h) = screen_phys_size();
+        let cloud_time = self.cloud_time;
+        let atmo = self.ensure_atmosphere(effects);
+        let celestial_uniforms =
+            atmo.build_celestial_uniforms(&live_celestial, cloud_time, phys_w, phys_h);
+        let shadow_strength_scale = atmo.shadow_strength_scale;
+        let clear_color = atmo.clear_color;
+        let sun_vis = atmo.sun_vis;
+        let sun_disc_radiance = atmo.sun_disc_radiance;
+        let cloud_coverage = atmo.cloud_coverage;
+        let atmo_sun_dir = atmo.sun_dir;
+        set_celestial_uniforms(celestial_uniforms);
+
+        let lighting = self.build_frame_lighting(effects, car, Some(terrain), sun_elevation_deg);
+        self.frame_lighting = lighting;
+        self.frame_sun_dir = live_celestial.sun_dir;
+        self.frame_sun_angular_radius_rad = live_celestial.sun_angular_radius_rad;
+        self.frame_sun_vis = sun_vis;
+        self.frame_sun_disc_radiance = sun_disc_radiance;
+        self.frame_cloud_coverage = cloud_coverage;
+        self.frame_shadow_strength_scale = shadow_strength_scale;
+        self.frame_clear_color = clear_color;
+        // Keep CSM light direction aligned with atmosphere's active light (Sun or Moon).
+        let _ = atmo_sun_dir;
+        self.frame_prepared = true;
+    }
+
     pub fn horizon_clear_color(&mut self, effects: &Effects) -> Color {
-        self.ensure_atmosphere(effects).clear_color
+        if self.frame_prepared {
+            self.frame_clear_color
+        } else {
+            self.ensure_atmosphere(effects).clear_color
+        }
     }
 
-    fn stage_lighting(&mut self, effects: &Effects) -> LightingParams {
-        self.stage_lighting_with_sun_elevation(effects).0
-    }
-
-    fn stage_lighting_with_sun_elevation(&mut self, effects: &Effects) -> (LightingParams, f32) {
+    fn build_base_lighting(&mut self, effects: &Effects) -> LightingParams {
         let base_altitude_y = self.base_altitude_y;
         let cloud_time = self.cloud_time;
         let csm_vp = self.csm_vp;
         let csm_texel = self.csm_texel;
         let wetness = effects.wetness();
-        let effective_stage = self.override_stage.or(self.stage);
-        let (profile, dt) = resolve_stage_datetime(
-            effective_stage,
-            self.time_of_day,
-            self.stage_elapsed_s,
-            self.override_datetime,
-            self.active_horizon_profile(),
-        );
-        let live_celestial = compute_celestial_state(dt, profile.location);
-        let sun_elevation_deg = live_celestial.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
-        let (phys_w, phys_h) = screen_phys_size();
         let atmo = self.ensure_atmosphere(effects);
-        set_celestial_uniforms(atmo.build_celestial_uniforms(
-            &live_celestial,
-            cloud_time,
-            phys_w,
-            phys_h,
-        ));
         let shadow_strength = atmo.shadow_strength_scale;
-        (
-            LightingParams {
-                sun_dir: atmo.sun_dir,
-                sun_intensity: atmo.sun_intensity,
-                sun_color: atmo.sun_color,
-                shadow_strength,
-                sky_ambient: atmo.sky_ambient,
-                ground_ambient: atmo.ground_ambient,
-                fog_color: atmo.sky_horizon,
-                sky_zenith: atmo.sky_zenith,
-                sky_horizon: atmo.sky_horizon,
-                sun_disc_alpha: atmo.sun_vis,
-                light_vp: csm_vp,
-                csm_texel_size: csm_texel,
-                terrain_wetness: wetness,
-                atmosphere_enabled: true,
-                overcast: atmo.overcast,
-                aerial_rayleigh: atmo.aerial_rayleigh,
-                base_altitude_y,
-                aerial_mie: atmo.aerial_mie,
-                aerosol_falloff: atmo.aerosol_falloff,
-                mie_g: atmo.mie_g,
-                mie_sun_boost: atmo.mie_sun_boost,
-                sun_disc_radiance: atmo.sun_disc_radiance,
-                cloud_coverage: atmo.cloud_coverage,
-                cloud_time,
-                volumetric_strength: atmo.volumetric_strength,
-                aerial_mie_high: atmo.aerial_mie_high,
-                aerosol_falloff_high: atmo.aerosol_falloff_high,
-                ..Default::default()
-            },
-            sun_elevation_deg,
-        )
+        LightingParams {
+            sun_dir: atmo.sun_dir,
+            sun_intensity: atmo.sun_intensity,
+            sun_color: atmo.sun_color,
+            shadow_strength,
+            sky_ambient: atmo.sky_ambient,
+            ground_ambient: atmo.ground_ambient,
+            fog_color: atmo.sky_horizon,
+            sky_zenith: atmo.sky_zenith,
+            sky_horizon: atmo.sky_horizon,
+            sun_disc_alpha: atmo.sun_vis,
+            light_vp: csm_vp,
+            csm_texel_size: csm_texel,
+            terrain_wetness: wetness,
+            atmosphere_enabled: true,
+            overcast: atmo.overcast,
+            aerial_rayleigh: atmo.aerial_rayleigh,
+            base_altitude_y,
+            aerial_mie: atmo.aerial_mie,
+            aerosol_falloff: atmo.aerosol_falloff,
+            mie_g: atmo.mie_g,
+            mie_sun_boost: atmo.mie_sun_boost,
+            sun_disc_radiance: atmo.sun_disc_radiance,
+            cloud_coverage: atmo.cloud_coverage,
+            cloud_time,
+            volumetric_strength: atmo.volumetric_strength,
+            aerial_mie_high: atmo.aerial_mie_high,
+            aerosol_falloff_high: atmo.aerosol_falloff_high,
+            ..Default::default()
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -717,29 +776,36 @@ impl Scene {
         camera_cut: bool,
     ) -> LensFrameParams {
         let rain_intensity = effects.lens_rain_intensity();
-        let effective_stage = self.override_stage.or(self.stage);
-        let (stage_profile, dt) = resolve_stage_datetime(
-            effective_stage,
-            self.time_of_day,
-            self.stage_elapsed_s,
-            self.override_datetime,
-            self.active_horizon_profile(),
-        );
-        let live_celestial = compute_celestial_state(dt, stage_profile.location);
-        let atmo = self.ensure_atmosphere(effects);
-        let sun_vis = if live_celestial.sun_dir.y > -0.02 {
-            atmo.sun_vis
-        } else {
-            0.0
-        };
+        let (sun_dir, sun_angular_radius, sun_radiance, sun_vis_raw, cloud_coverage) =
+            if self.frame_prepared {
+                (
+                    self.frame_sun_dir,
+                    self.frame_sun_angular_radius_rad,
+                    self.frame_sun_disc_radiance,
+                    self.frame_sun_vis,
+                    self.frame_cloud_coverage,
+                )
+            } else {
+                let (stage_profile, dt) = self.resolve_datetime();
+                let live_celestial = compute_celestial_state(dt, stage_profile.location);
+                let atmo = self.ensure_atmosphere(effects);
+                (
+                    live_celestial.sun_dir,
+                    live_celestial.sun_angular_radius_rad,
+                    atmo.sun_disc_radiance,
+                    atmo.sun_vis,
+                    atmo.cloud_coverage,
+                )
+            };
+        let sun_vis = if sun_dir.y > -0.02 { sun_vis_raw } else { 0.0 };
         LensFrameParams {
             profile,
-            sun_dir: live_celestial.sun_dir,
-            sun_radiance: atmo.sun_disc_radiance,
+            sun_dir,
+            sun_radiance,
             sun_visibility: sun_vis,
-            cloud_coverage: atmo.cloud_coverage,
+            cloud_coverage,
             dirt_intensity: (effects.wetness() * 0.7 + 0.25).clamp(0.0, 1.0),
-            sun_angular_radius: live_celestial.sun_angular_radius_rad,
+            sun_angular_radius,
             rain_intensity,
             focus_distance_m,
             exhaust_world_pos,
@@ -759,128 +825,140 @@ impl Scene {
         fraction: f32,
         effects: &Effects,
     ) {
-        self.prepare_frame(effects);
-        let atmo = self.ensure_atmosphere(effects);
-        if atmo.shadow_strength_scale < 0.01 {
-            self.csm_vp = [Mat4::IDENTITY; 2];
-            self.csm_texel = [0.0; 2];
-            return;
+        if !self.frame_prepared {
+            self.prepare_frame(effects);
         }
-        let sun = atmo.sun_dir;
-        let c0_center = if car.position.distance(camera_target) > 25.0 {
-            camera_target
-        } else {
-            car.position
+        let (shadow_strength_scale, sun) = {
+            let atmo = self.ensure_atmosphere(effects);
+            (atmo.shadow_strength_scale, atmo.sun_dir)
         };
-        let fwd_xz = vec3(view_forward.x, 0.0, view_forward.z)
-            .try_normalize()
-            .unwrap_or_else(|| {
-                let f = car.forward();
-                vec3(f.x, 0.0, f.y).normalize_or_zero()
-            });
-        let c1_center = c0_center + fwd_xz * 35.0;
-        let cascades = [(c0_center, 18.0_f32), (c1_center, 120.0_f32)];
-        let sun_horiz = vec3(sun.x, 0.0, sun.z)
-            .try_normalize()
-            .unwrap_or(Vec3::Z);
-        let shadow_billboard = BillboardBasis::new(-sun_horiz);
+        let run_csm = shadow_strength_scale >= 0.01;
+        let lights_on =
+            self.vehicle_lights.last_state.headlight_level > 0.01 || self.auto_lights.is_on();
+        let pose = car.pose();
 
-        // Update dynamic scenery props once for shadow passes (stationary batches stay GPU-static).
-        self.prop_transforms.clear();
-        self.prop_transforms
-            .extend(props.iter().map(|prop| prop.transform(shadow_billboard, fraction)));
-        for batch in self.scenery_front.iter_mut().chain(&mut self.scenery_double) {
-            if !batch.prop_vertices.is_empty() {
-                batch.update_props_for_shadows(&self.prop_transforms);
+        if run_csm || lights_on {
+            let sun_horiz = vec3(sun.x, 0.0, sun.z)
+                .try_normalize()
+                .unwrap_or(Vec3::Z);
+            let shadow_billboard = BillboardBasis::new(-sun_horiz);
+            // Update dynamic scenery props once for shadow passes (stationary batches stay GPU-static).
+            self.prop_transforms.clear();
+            self.prop_transforms
+                .extend(props.iter().map(|prop| prop.transform(shadow_billboard, fraction)));
+            for batch in self.scenery_front.iter_mut().chain(&mut self.scenery_double) {
+                if !batch.prop_vertices.is_empty() {
+                    batch.update_props_for_shadows(&self.prop_transforms);
+                }
             }
         }
 
-        let pose = car.pose();
-        let models = self.compute_car_part_models(car, pose, false);
+        if run_csm {
+            let c0_center = if car.position.distance(camera_target) > 25.0 {
+                camera_target
+            } else {
+                car.position
+            };
+            let fwd_xz = vec3(view_forward.x, 0.0, view_forward.z)
+                .try_normalize()
+                .unwrap_or_else(|| {
+                    let f = car.forward();
+                    vec3(f.x, 0.0, f.y).normalize_or_zero()
+                });
+            let c1_center = c0_center + fwd_xz * 35.0;
+            let cascades = [(c0_center, 18.0_f32), (c1_center, 120.0_f32)];
+            let sun_horiz = vec3(sun.x, 0.0, sun.z)
+                .try_normalize()
+                .unwrap_or(Vec3::Z);
+            let shadow_billboard = BillboardBasis::new(-sun_horiz);
 
-        for (cascade_idx, &(c_center, half_extent)) in cascades.iter().enumerate() {
-            let (light_vp, texel_size) =
-                csm_cascade_vp(c_center, half_extent, sun, SHADOW_MAP_SIZE);
-            self.csm_vp[cascade_idx] = light_vp;
-            self.csm_texel[cascade_idx] = texel_size;
+            let models = self.compute_car_part_models(car, pose, false);
 
-            begin_shadow_pass(
-                cascade_idx,
-                light_vp,
-                shadow_billboard.right(),
-                shadow_billboard.forward(),
-            );
-            gl_use_material(&self.solid);
-            self.solid
-                .set_alpha_mode(Alpha::Opaque as i32 as f32);
-            for mesh in &self.terrain {
-                draw_static_mesh(mesh);
-            }
+            for (cascade_idx, &(c_center, half_extent)) in cascades.iter().enumerate() {
+                let (light_vp, texel_size) =
+                    csm_cascade_vp(c_center, half_extent, sun, SHADOW_MAP_SIZE);
+                self.csm_vp[cascade_idx] = light_vp;
+                self.csm_texel[cascade_idx] = texel_size;
 
-            self.solid
-                .set_alpha_mode(Alpha::Mask as i32 as f32);
-            for mesh in &self.terrain_cutout {
-                draw_static_mesh(mesh);
-            }
-            for batch in self.scenery_front.iter().chain(&self.scenery_double) {
-                let moved = batch.has_moved_prop(&self.prop_transforms);
-                let (bmin, bmax) = if moved {
-                    (batch.dynamic_min, batch.dynamic_max)
-                } else {
-                    (batch.min, batch.max)
-                };
-                if aabb_casts_into_cascade(bmin, bmax, c_center, half_extent, sun) {
-                    match &batch.mesh {
-                        SceneryMesh::Static(mesh) => draw_static_mesh(mesh),
-                        SceneryMesh::Dynamic { rest, mesh, .. } => {
-                            if moved {
-                                draw_mesh(mesh);
-                            } else {
-                                draw_static_mesh(rest);
+                begin_shadow_pass(
+                    cascade_idx,
+                    light_vp,
+                    shadow_billboard.right(),
+                    shadow_billboard.forward(),
+                );
+                gl_use_material(&self.solid);
+                self.solid
+                    .set_alpha_mode(Alpha::Opaque as i32 as f32);
+                for mesh in &self.terrain {
+                    draw_static_mesh(mesh);
+                }
+
+                self.solid
+                    .set_alpha_mode(Alpha::Mask as i32 as f32);
+                for mesh in &self.terrain_cutout {
+                    draw_static_mesh(mesh);
+                }
+                for batch in self.scenery_front.iter().chain(&self.scenery_double) {
+                    let moved = batch.has_moved_prop(&self.prop_transforms);
+                    let (bmin, bmax) = if moved {
+                        (batch.dynamic_min, batch.dynamic_max)
+                    } else {
+                        (batch.min, batch.max)
+                    };
+                    if aabb_casts_into_cascade(bmin, bmax, c_center, half_extent, sun) {
+                        match &batch.mesh {
+                            SceneryMesh::Static(mesh) => draw_static_mesh(mesh),
+                            SceneryMesh::Dynamic { rest, mesh, .. } => {
+                                if moved {
+                                    draw_mesh(mesh);
+                                } else {
+                                    draw_static_mesh(rest);
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Car shadow casters: Opaque, Mask, BrokenGlass frame, and Glass (opaque pillars/sunstrip).
-            for alpha in [Alpha::Opaque, Alpha::Mask] {
-                self.solid.set_alpha_mode(alpha as i32 as f32);
+                // Car shadow casters: Opaque, Mask, BrokenGlass frame, and Glass (opaque pillars/sunstrip).
+                for alpha in [Alpha::Opaque, Alpha::Mask] {
+                    self.solid.set_alpha_mode(alpha as i32 as f32);
+                    for (part, model) in self.car.iter().zip(&models) {
+                        if part.alpha == alpha
+                            && let Some(model) = *model
+                        {
+                            draw_part_with_model(part, None, model);
+                        }
+                    }
+                }
+                self.solid
+                    .set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
                 for (part, model) in self.car.iter().zip(&models) {
-                    if part.alpha == alpha
+                    if !part.opaque_frame_indices.is_empty()
+                        && let Some(model) = *model
+                    {
+                        draw_part_with_model(part, Some(&part.opaque_frame_indices), model);
+                    }
+                }
+                self.solid
+                    .set_alpha_mode(Alpha::Glass as i32 as f32);
+                for (part, model) in self.car.iter().zip(&models) {
+                    if part.alpha == Alpha::Glass
+                        && !part.mesh.indices.is_empty()
                         && let Some(model) = *model
                     {
                         draw_part_with_model(part, None, model);
                     }
                 }
+                gl_use_default_material();
+                end_shadow_pass();
             }
-            self.solid
-                .set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
-            for (part, model) in self.car.iter().zip(&models) {
-                if !part.opaque_frame_indices.is_empty()
-                    && let Some(model) = *model
-                {
-                    draw_part_with_model(part, Some(&part.opaque_frame_indices), model);
-                }
-            }
-            self.solid
-                .set_alpha_mode(Alpha::Glass as i32 as f32);
-            for (part, model) in self.car.iter().zip(&models) {
-                if part.alpha == Alpha::Glass
-                    && !part.mesh.indices.is_empty()
-                    && let Some(model) = *model
-                {
-                    draw_part_with_model(part, None, model);
-                }
-            }
-            gl_use_default_material();
-            end_shadow_pass();
+        } else {
+            self.csm_vp = [Mat4::IDENTITY; 2];
+            self.csm_texel = [0.0; 2];
         }
 
         // Layer 2: projective headlight shadow map used by volumetric beams (both RT and non-RT)
         // and by surface shadows when RT ray queries are inactive.
-        let lights_on =
-            self.vehicle_lights.last_state.headlight_level > 0.01 || self.auto_lights.is_on();
         if lights_on {
             let left_pos = pose.position + pose.rotation * self.vehicle_lights.rig.left_beam_pos;
             let right_pos = pose.position + pose.rotation * self.vehicle_lights.rig.right_beam_pos;
@@ -934,15 +1012,23 @@ impl Scene {
         } else {
             self.headlight_shadow_active = false;
         }
+
+        if self.frame_prepared {
+            self.frame_lighting.light_vp = self.csm_vp;
+            self.frame_lighting.csm_texel_size = self.csm_texel;
+            self.frame_lighting.headlight_shadow_vp = self.headlight_shadow_vp;
+            self.frame_lighting.headlight_shadow_active = self.headlight_shadow_active;
+        }
     }
 
-    fn stage_lighting_for_car(
+    fn build_frame_lighting(
         &mut self,
         effects: &Effects,
         car: &Car,
         terrain: Option<&Terrain>,
+        sun_elevation_deg: f32,
     ) -> LightingParams {
-        let (mut lighting, sun_elevation_deg) = self.stage_lighting_with_sun_elevation(effects);
+        let mut lighting = self.build_base_lighting(effects);
         let dt = self.auto_lights.take_dt();
         let (headlight_level, high_beam_level) = self.auto_lights.update(
             sun_elevation_deg,
@@ -1109,7 +1195,7 @@ impl Scene {
         view_distance: ViewDistance,
         include_center: bool,
     ) {
-        set_lighting(self.stage_lighting_for_car(effects, car, None));
+        set_lighting(self.frame_lighting);
         let plans = self.mirrors.prepare_plans(
             viewer_eye,
             car.pose(),
@@ -1270,7 +1356,6 @@ impl Scene {
         marks_distance: f32,
         mirror_lod: bool,
     ) {
-        let _lighting = self.stage_lighting(effects);
         let sun_elev = self
             .atmosphere_cache
             .as_ref()
@@ -1406,8 +1491,10 @@ impl Scene {
         cockpit_view: bool,
         view_distance: ViewDistance,
     ) -> usize {
-        let lighting = self.stage_lighting_for_car(effects, car, Some(terrain));
-        set_lighting(lighting);
+        if !self.frame_prepared {
+            self.begin_frame(car, terrain, effects);
+        }
+        set_lighting(self.frame_lighting);
         let frustum = Frustum::from_view_proj(view_proj);
         self.draw_world_pass(
             eye,
@@ -1525,10 +1612,17 @@ impl Scene {
                     draw_static_mesh_with_model(&ws.mesh, car_model);
                 }
                 if let Some(sw) = &cockpit.side_windows {
-                    gl_use_material(&self.transparent);
-                    self.transparent
-                        .set_alpha_mode(Alpha::Glass as i32 as f32);
-                    self.transparent.set_spec_strength(0.0_f32);
+                    if self.broken_windows[0] || self.broken_windows[1] {
+                        gl_use_material(&self.solid);
+                        self.solid
+                            .set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
+                        self.solid.set_spec_strength(0.0_f32);
+                    } else {
+                        gl_use_material(&self.transparent);
+                        self.transparent
+                            .set_alpha_mode(Alpha::Glass as i32 as f32);
+                        self.transparent.set_spec_strength(0.0_f32);
+                    }
                     draw_static_mesh_with_model(&sw.mesh, car_model);
                 }
             }

@@ -237,7 +237,8 @@ async fn drive(
     let head_motion = camera::CockpitHeadMotion::default();
     let free_camera = camera::FreeCamera::default();
     let last_camera_mode = camera::CameraMode::from_index(race.camera);
-    let (acoustic_enabled, trackside, audio_cut, previous_view) = (true, false, 0_u32, None);
+    let (acoustic_enabled, trackside, audio_cut, previous_view, last_camera_flags) =
+        (true, false, 0_u32, None, (false, false, false));
     let trackside_eye = {
         let direction = spawn.forward();
         let ahead = vec3(direction.x, 0.0, direction.y);
@@ -372,6 +373,7 @@ async fn drive(
         trackside,
         audio_cut,
         previous_view,
+        last_camera_flags,
         trackside_eye,
         initial_car,
         stage_label,
@@ -643,7 +645,7 @@ async fn drive(
             let view_forward = (target - eye).normalize_or_zero();
             scene.set_time_of_day(race.time_of_day());
             scene.advance_atmosphere_clock(get_frame_time());
-            scene.prepare_frame(particles);
+            scene.begin_frame(&recorded, terrain, particles);
             scene.render_shadows(&recorded, target, view_forward, props, 1.0, particles);
             clear_background(scene.horizon_clear_color(particles));
             let replay_cam = Camera3D {
@@ -1152,6 +1154,7 @@ async fn drive(
                 trackside,
                 audio_cut,
                 previous_view,
+                last_camera_flags,
                 trackside_eye,
                 setup,
                 installed_stage,
@@ -1168,7 +1171,8 @@ async fn drive(
         let mut camera_eye = *eye;
         let mut target = camera_target(&render_car);
         let camera_mode = camera::CameraMode::from_index(race.camera);
-        if camera_mode != *last_camera_mode {
+        let camera_changed = camera_mode != *last_camera_mode;
+        if camera_changed {
             if camera_mode == camera::CameraMode::Cockpit {
                 head_motion.reset();
             }
@@ -1450,7 +1454,7 @@ async fn drive(
         if !paused && !harnesses.cloth_review_active() {
             scene.step_cloth(frame_time, render_car.position);
         }
-        scene.prepare_frame(&particles);
+        scene.begin_frame(&render_car, terrain, &particles);
         scene.render_shadows(&render_car, target, view_forward, &props, fraction, &particles);
         if mirrors_enabled {
             if !paused {
@@ -1501,7 +1505,10 @@ async fn drive(
         if let Some(h) = review_overrides.lens_heat {
             exhaust_heat = h;
         }
-        let camera_cut = reset || camera_mode != *last_camera_mode;
+        let camera_flags = (rear_view, free_camera.is_active(), trackside_active);
+        let camera_flags_changed = camera_flags != *last_camera_flags;
+        *last_camera_flags = camera_flags;
+        let camera_cut = reset || camera_changed || camera_flags_changed;
         set_lens_params(scene.lens_frame_params(
             lens_profile,
             particles,

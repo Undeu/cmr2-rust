@@ -160,6 +160,7 @@ pub(super) struct DriveSession {
     pub(super) trackside: bool,
     pub(super) audio_cut: u32,
     pub(super) previous_view: Option<(usize, bool, bool, bool, bool)>,
+    pub(super) last_camera_flags: (bool, bool, bool),
     pub(super) trackside_eye: Vec3,
     pub(super) initial_car: Option<PersistentCarState>,
     pub(super) stage_label: String,
@@ -188,6 +189,7 @@ impl DriveSession {
             audio.reset_transients();
         }
         self.scene.reset_exhaust();
+        self.scene.reset_cloth();
         if let Some(state) = &self.initial_car {
             if state.shell_offsets.len() == self.initial_shell_offsets.len() {
                 self.scene.shell_mut().restore_offsets(&state.shell_offsets);

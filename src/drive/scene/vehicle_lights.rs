@@ -399,6 +399,10 @@ pub(super) struct AutoHeadlightController {
 impl AutoHeadlightController {
     pub(super) fn reset(&mut self) {
         self.initialized = false;
+        self.headlights_on = false;
+        self.high_beam_on = false;
+        self.headlight_level = 0.0;
+        self.high_beam_level = 0.0;
         self.headlight_dwell_s = 0.0;
         self.high_beam_dwell_s = 0.0;
         self.pending_dt = 0.0;
@@ -2426,5 +2430,21 @@ mod tests {
         let bot_half = field.intensity[28 * w + 32];
         assert!(top_half > 0.25, "expected round taillight top half unclipped, got {top_half}");
         assert!(bot_half > 0.25, "expected round taillight bottom half lit, got {bot_half}");
+    }
+
+    #[test]
+    fn auto_headlight_controller_reset_turns_lights_off() {
+        let mut ctrl = AutoHeadlightController::default();
+        let (hl, _hb) = ctrl.update(
+            -10.0,
+            Vec3::splat(0.01),
+            Weather::Clear,
+            0.0,
+            TimeOfDay::Night,
+            1.0,
+        );
+        assert!(hl > 0.5 && ctrl.is_on(), "expected headlights on at night");
+        ctrl.reset();
+        assert!(!ctrl.is_on(), "expected headlights off after reset");
     }
 }

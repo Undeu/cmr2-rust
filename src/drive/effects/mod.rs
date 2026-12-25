@@ -437,7 +437,7 @@ impl Effects {
             _ => vec3(0.0, 1.08, -0.78),
         };
         let position = pose.position + pose.rotation * local;
-        let velocity = vec3(car.velocity.x, 0.0, car.velocity.y) * 0.25;
+        let velocity = vec3(car.velocity.x, 0.0, car.velocity.z) * 0.25;
         for _ in 0..18 {
             self.spawn(
                 position,
@@ -1769,7 +1769,7 @@ impl Effects {
     }
 
     fn impact(&mut self, car: &Car, terrain: &Terrain, hit: Impact, severity: f32, shards: bool) {
-        let velocity = vec3(car.velocity.x, 0.0, car.velocity.y) * 0.25;
+        let velocity = vec3(car.velocity.x, 0.0, car.velocity.z) * 0.25;
         for _ in 0..(3.0 + severity * 1.6).clamp(3.0, 26.0) as usize {
             self.spawn(
                 hit.position,

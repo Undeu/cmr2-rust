@@ -100,6 +100,7 @@ impl EffectsRenderer {
 
     pub fn draw_marks(&mut self, effects: &Effects, eye: Vec3, max_distance: f32) {
         let max_sq = max_distance * max_distance;
+        let total_marks = effects.marks.len();
         for (i, mark) in effects.marks.iter().enumerate() {
             if mark.end.left.distance_squared(eye) > max_sq
                 && mark.start.left.distance_squared(eye) > max_sq
@@ -109,7 +110,7 @@ impl EffectsRenderer {
             if self.marks_mesh.vertices.len() == QUADS_PER_BATCH * 4 {
                 self.submit_marks();
             }
-            let decay = ((i + 1) as f32 / 250.0).min(1.0);
+            let decay = mark_fade_decay(i, total_marks, MAX_MARKS);
             let start_c = Color {
                 a: mark.start.opacity * decay,
                 ..mark.start.color
@@ -526,6 +527,38 @@ impl EffectsRenderer {
             self.marks_mesh.vertices.clear();
             self.marks_mesh.indices.clear();
         }
+    }
+}
+
+const MARK_FADE_WINDOW: usize = 250;
+
+pub(super) fn mark_fade_decay(index: usize, total_marks: usize, max_marks: usize) -> f32 {
+    let fade_len = total_marks.saturating_sub(max_marks.saturating_sub(MARK_FADE_WINDOW));
+    if fade_len == 0 || index >= fade_len {
+        1.0
+    } else {
+        ((index + 1) as f32 / fade_len as f32).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_fade_decay_keeps_early_stage_marks_solid_and_fades_near_cap() {
+        for i in 0..10 {
+            assert_eq!(
+                mark_fade_decay(i, 10, MAX_MARKS),
+                1.0,
+                "early mark {i} should be fully opaque"
+            );
+        }
+        assert_eq!(mark_fade_decay(0, MAX_MARKS - MARK_FADE_WINDOW, MAX_MARKS), 1.0);
+        assert!(mark_fade_decay(0, MAX_MARKS, MAX_MARKS) < 0.01);
+        assert!((mark_fade_decay(MARK_FADE_WINDOW - 1, MAX_MARKS, MAX_MARKS) - 1.0).abs() < 1e-6);
+        assert_eq!(mark_fade_decay(MARK_FADE_WINDOW, MAX_MARKS, MAX_MARKS), 1.0);
+        assert_eq!(mark_fade_decay(MAX_MARKS - 1, MAX_MARKS, MAX_MARKS), 1.0);
     }
 }
 

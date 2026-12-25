@@ -891,7 +891,11 @@ fn bv_to_linear_rgb(bv: f32) -> Vec3 {
         (0.5432067891 * (t - 10.0).ln() - 1.1962540891).clamp(0.0, 1.0)
     };
     // Subtle saturation attenuation so stars look astronomical rather than neon
-    let raw = vec3(r, g, b);
+    let raw = vec3(
+        crate::gfx::color_space::srgb_to_linear_f32(r),
+        crate::gfx::color_space::srgb_to_linear_f32(g),
+        crate::gfx::color_space::srgb_to_linear_f32(b),
+    );
     let luma = raw.dot(vec3(0.2126, 0.7152, 0.0722));
     raw.lerp(Vec3::splat(luma), 0.28).clamp(Vec3::splat(0.15), Vec3::ONE)
 }
