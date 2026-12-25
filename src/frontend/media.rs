@@ -32,9 +32,25 @@ impl Media {
                 output: OutputStream::try_default().ok(),
             };
         }
-        let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let exe = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        let exe_dir = crate::storage::exe_dir();
+        let beside_exe = exe_dir.as_deref().and_then(|dir| {
+            [dir.join(exe), dir.join("tools").join(exe)]
+                .into_iter()
+                .find(|path| path.is_file())
+        });
+        let path = env::var_os("PATH").and_then(|paths| {
+            env::split_paths(&paths)
+                .map(|dir| dir.join(exe))
+                .find(|path| path.is_file())
+        });
+        let dev_tool_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/frontend-tools/imageio_ffmpeg/binaries");
-        let local = std::fs::read_dir(tool).ok().and_then(|files| {
+        let local = std::fs::read_dir(dev_tool_dir).ok().and_then(|files| {
             files
                 .filter_map(|file| file.ok().map(|f| f.path()))
                 .find(|path| {
@@ -43,21 +59,12 @@ impl Media {
                         && path.is_file()
                 })
         });
-        let exe = if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        };
-        let path = env::var_os("PATH").and_then(|paths| {
-            env::split_paths(&paths)
-                .map(|dir| dir.join(exe))
-                .find(|path| path.is_file())
-        });
         Self {
             ffmpeg: env::var_os("CMR2_FFMPEG")
                 .map(PathBuf::from)
-                .or(local)
-                .or(path),
+                .or(beside_exe)
+                .or(path)
+                .or(local),
             output: OutputStream::try_default().ok(),
         }
     }
@@ -122,10 +129,22 @@ impl Media {
             });
             return Ok(recv);
         }
-        self.audio_track(path, 0)
+        let (recv, child) = self.audio_track(path, 0)?;
+        let (send, out_recv) = sync_channel(1);
+        thread::spawn(move || {
+            let _child = child;
+            if let Ok(result) = recv.recv() {
+                let _ = send.send(result);
+            }
+        });
+        Ok(out_recv)
     }
 
-    fn audio_track(&self, path: &Path, track: usize) -> Result<Receiver<io::Result<Vec<u8>>>> {
+    fn audio_track(
+        &self,
+        path: &Path,
+        track: usize,
+    ) -> Result<(Receiver<io::Result<Vec<u8>>>, DecodeChild)> {
         let mut cmd = self.command(path)?;
         cmd.args(["-map", &format!("0:a:{track}")]);
         cmd.args([
@@ -140,17 +159,20 @@ impl Media {
             "s16le",
             "pipe:1",
         ]);
+        let mut child = DecodeChild(cmd.stdout(Stdio::piped()).spawn()?);
+        let mut stdout = child.0.stdout.take().ok_or("Flux audio indisponible")?;
         let (send, recv) = sync_channel(1);
         thread::spawn(move || {
-            let pcm = cmd.output().and_then(|out| {
-                if !out.status.success() || out.stdout.is_empty() {
+            let mut pcm = Vec::new();
+            let result = stdout.read_to_end(&mut pcm).and_then(|_| {
+                if pcm.is_empty() {
                     return Err(io::Error::other("Flux audio indisponible"));
                 }
-                Ok(wave(out.stdout))
+                Ok(wave(pcm))
             });
-            let _ = send.send(pcm);
+            let _ = send.send(result);
         });
-        Ok(recv)
+        Ok((recv, child))
     }
 
     pub async fn video(
@@ -203,11 +225,12 @@ impl Media {
                 }
             }
         });
-        let audio = if volume > 0.0 {
+        let audio_task = if volume > 0.0 {
             self.audio_track(path, audio_track).ok()
         } else {
             None
         };
+        let audio = audio_task.as_ref().map(|(recv, _)| recv);
         let mut audio_bytes = None;
         let mut first = None;
         // Start the clock when the decoder and the audio are ready.
@@ -226,7 +249,7 @@ impl Media {
                     Err(TryRecvError::Empty) => {}
                 }
             }
-            if !audio_ready && let Some(audio) = &audio {
+            if !audio_ready && let Some(audio) = audio {
                 match audio.try_recv() {
                     Ok(Ok(bytes)) => {
                         audio_bytes = Some(bytes);
@@ -245,6 +268,7 @@ impl Media {
             clear_background(BLACK);
             next_frame().await;
         }
+        drop(audio_task);
         let first_frame = first.ok_or("Flux vidéo vide")?;
         let texture = Texture2D::from_rgba8(width, height, &first_frame);
         texture.set_filter(FilterMode::Linear);

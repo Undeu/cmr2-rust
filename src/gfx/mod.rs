@@ -115,8 +115,8 @@ pub(crate) fn with_state_mut<R>(f: impl FnOnce(&mut GfxState) -> R) -> R {
     })
 }
 
-pub fn run_window(conf: Conf, task: Pin<Box<dyn Future<Output = ()>>>) {
-    app::App::run(conf, task);
+pub fn run_window(conf: Conf, task: Pin<Box<dyn Future<Output = ()>>>) -> crate::Result<()> {
+    app::App::run(conf, task)
 }
 
 pub struct NextFrameFuture {

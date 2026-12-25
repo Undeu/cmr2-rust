@@ -32,13 +32,15 @@ pub(crate) struct App {
     task: Option<Pin<Box<dyn Future<Output = ()>>>>,
     window: Option<Arc<Window>>,
     window_revealed: bool,
+    init_error: Option<Box<dyn std::error::Error>>,
     start_time: Instant,
     last_frame: Instant,
 }
 
 impl App {
-    pub fn run(conf: Conf, task: Pin<Box<dyn Future<Output = ()>>>) {
-        let event_loop = EventLoop::new().expect("Création de la boucle winit impossible");
+    pub fn run(conf: Conf, task: Pin<Box<dyn Future<Output = ()>>>) -> crate::Result<()> {
+        let event_loop = EventLoop::new()
+            .map_err(|err| format!("Création de la boucle winit impossible : {err}"))?;
         event_loop.set_control_flow(ControlFlow::Poll);
         let now = Instant::now();
         let mut app = Self {
@@ -46,11 +48,16 @@ impl App {
             task: Some(task),
             window: None,
             window_revealed: false,
+            init_error: None,
             start_time: now,
             last_frame: now,
         };
         let _ = event_loop.run_app(&mut app);
         super::clear_state();
+        if let Some(error) = app.init_error {
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn reveal_window(&mut self) {
@@ -126,14 +133,25 @@ impl ApplicationHandler for App {
         if self.conf.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .expect("Création de fenêtre winit impossible"),
-        );
+        let window = match event_loop.create_window(attrs) {
+            Ok(window) => Arc::new(window),
+            Err(err) => {
+                self.init_error =
+                    Some(format!("Création de fenêtre winit impossible : {err}").into());
+                event_loop.exit();
+                return;
+            }
+        };
         let scale = window.scale_factor() as f32;
         let phys = window.inner_size();
-        let gpu = GpuState::new(window.clone(), self.conf.sample_count, self.conf.hdr);
+        let gpu = match GpuState::new(window.clone(), self.conf.sample_count, self.conf.hdr) {
+            Ok(gpu) => gpu,
+            Err(err) => {
+                self.init_error = Some(err);
+                event_loop.exit();
+                return;
+            }
+        };
         super::init_state(GfxState::new(window.clone(), gpu, phys.width, phys.height, scale));
         self.window = Some(window);
         self.start_time = Instant::now();

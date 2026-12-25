@@ -143,12 +143,16 @@ fn run_window(game: &Path, skip_intro: bool, launch: Launch) -> Result<()> {
             launch,
             exit_error.clone(),
         ),
-    );
+    )?;
     if let Some(error) = exit_error.borrow_mut().take() {
         #[cfg(feature = "demo")]
         crate::demo::report_error(&error);
         #[cfg(not(feature = "demo"))]
-        eprintln!("Interface Colin McRae Rally 2.0 : {error}");
+        if automated_review {
+            eprintln!("Interface Colin McRae Rally 2.0 : {error}");
+        } else {
+            crate::win_dialog::report_error(&error);
+        }
         return Err(error.into());
     }
     Ok(())

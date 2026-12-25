@@ -12,6 +12,7 @@ mod frontend;
 mod gamepad;
 mod gfx;
 mod storage;
+mod win_dialog;
 
 pub(crate) use export::{CarMaterials, CollisionMesh, collision_mesh};
 #[cfg(test)]
@@ -416,14 +417,36 @@ fn resolve_game(game: Option<PathBuf>, error: &str) -> Result<PathBuf> {
         .ok_or_else(|| error.into())
 }
 
+fn is_interactive_window_command(command: &CliCommand) -> bool {
+    matches!(
+        command,
+        CliCommand::Play { .. } | CliCommand::Sdk { .. } | CliCommand::Drive { .. }
+    ) || {
+        #[cfg(not(feature = "demo"))]
+        {
+            matches!(command, CliCommand::DriveMap { .. })
+        }
+        #[cfg(feature = "demo")]
+        {
+            false
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let raw_args: Vec<OsString> = env::args_os().skip(1).collect();
     #[cfg(feature = "demo")]
     if raw_args.is_empty() {
-        std::panic::set_hook(Box::new(|panic| demo::report_error(&panic.to_string())));
+        win_dialog::install_panic_hook();
         return demo::run().inspect_err(|error| demo::report_error(&error.to_string()));
     }
-    match parse_cli(raw_args)? {
+    let command = parse_cli(raw_args)?;
+    let interactive_window =
+        is_interactive_window_command(&command) && !storage::is_automated_review_env();
+    if interactive_window {
+        win_dialog::install_panic_hook();
+    }
+    let result = match command {
         CliCommand::Help => {
             print_help();
             Ok(())
@@ -435,10 +458,7 @@ fn main() -> Result<()> {
         CliCommand::ExportUi { game } => {
             let game = resolve_game(game, "Indiquer le dossier du jeu après --export-ui")?;
             frontend::validate(&game)?;
-            frontend::export(
-                &game,
-                &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/exports/frontend-original"),
-            )
+            frontend::export(&game, Path::new("target/exports/frontend-original"))
         }
         CliCommand::CheckUi { game } => {
             let game = resolve_game(game, "Indiquer le dossier du jeu après --check-ui")?;
@@ -497,7 +517,11 @@ fn main() -> Result<()> {
             game,
             output,
         } => export::run_legacy_export(export_car, &game, &output),
+    };
+    if interactive_window && let Err(error) = &result {
+        win_dialog::report_error(&error.to_string());
     }
+    result
 }
 
 #[cfg(test)]

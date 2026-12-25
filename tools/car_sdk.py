@@ -116,6 +116,33 @@ def copy_packed_textures(meshes, staging):
         destination.write_bytes(data)
 
 
+CUSTOM_CAR_STRIP_FIELDS = (
+    "body_visual_offset_m",
+    "rear_fender_visual_lift_m",
+    "underbody_points_z_m",
+    "wheel_variants",
+    "tarmac_suspension",
+    "tarmac_front_differential",
+    "tarmac_rear_differential",
+    "tarmac_transmission",
+    "cockpit_filter",
+    "center_mirror_offset_m",
+    "damage",
+    "panels",
+    "cockpit_stem",
+    "installed_exhaust",
+)
+
+
+def strip_profile_for_custom_car(profile):
+    profile["underbody_clearance_m"] += profile.pop("body_offset_m", 0.0)
+    for field in CUSTOM_CAR_STRIP_FIELDS:
+        profile.pop(field, None)
+    profile["chassis"].pop("steering_compliance_scale", None)
+    profile["installed_sound"] = None
+    return profile
+
+
 def export_package(id_, name, base_dir, cars_root, keep_profile=False):
     if not re.fullmatch(r"[a-z0-9_-]+", id_):
         raise ValueError("Identifiant attendu : a-z, 0-9, tiret ou soulignement")
@@ -141,17 +168,7 @@ def export_package(id_, name, base_dir, cars_root, keep_profile=False):
         raise ValueError("Utiliser une échelle de 1 mètre par unité Blender")
     profile = json.loads((base_dir / "car.json").read_text(encoding="utf-8"))
     if not keep_profile:
-        profile["underbody_clearance_m"] += profile.pop("body_offset_m", 0.0)
-        profile.pop("body_visual_offset_m", None)
-        profile.pop("rear_fender_visual_lift_m", None)
-        profile.pop("underbody_points_z_m", None)
-        profile.pop("wheel_variants", None)
-        profile.pop("tarmac_suspension", None)
-        profile.pop("tarmac_front_differential", None)
-        profile.pop("tarmac_rear_differential", None)
-        profile["chassis"].pop("steering_compliance_scale", None)
-        profile.pop("installed_exhaust", None)
-        profile["installed_sound"] = None
+        strip_profile_for_custom_car(profile)
     profile.update(
         name=name, model={"type": "obj"},
         wheel_centers_m=[game_point(by_name[wheel].matrix_world.translation) for wheel in WHEELS],

@@ -55,22 +55,7 @@ pub fn run() -> Result<()> {
 }
 
 pub fn report_error(message: &str) {
-    eprintln!("Démo Colin McRae Rally 2.0 : {message}");
-    #[cfg(windows)]
-    {
-        use windows::{
-            Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
-            core::{HSTRING, w},
-        };
-        unsafe {
-            MessageBoxW(
-                None,
-                &HSTRING::from(message),
-                w!("Colin McRae Rally 2.0 — Démo"),
-                MB_ICONERROR,
-            );
-        }
-    }
+    crate::win_dialog::report_error(message);
 }
 
 #[cfg(test)]

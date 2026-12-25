@@ -268,17 +268,55 @@ pub(super) fn directory(game: &Path, id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn resolve_default_package(exe_dir: Option<&Path>, cwd: Option<&Path>) -> PathBuf {
+    let rel = Path::new("target/exports/car-sdk").join(DEFAULT_CAR);
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join(&rel);
+        if candidate.join("car.json").is_file() {
+            return candidate;
+        }
+    }
+    if let Some(dir) = cwd {
+        let candidate = dir.join(&rel);
+        if candidate.join("car.json").is_file() {
+            return candidate;
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
+
 fn default_package() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/exports/car-sdk")
-        .join(DEFAULT_CAR)
+    let exe_dir = crate::storage::exe_dir();
+    let cwd = std::env::current_dir().ok();
+    resolve_default_package(exe_dir.as_deref(), cwd.as_deref())
+}
+
+fn resolve_root(override_dir: Option<&Path>, exe_dir: Option<&Path>, cwd: Option<&Path>) -> PathBuf {
+    if let Some(dir) = override_dir
+        && !dir.as_os_str().is_empty()
+    {
+        return dir.to_path_buf();
+    }
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join("cars");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    if let Some(dir) = cwd {
+        let candidate = dir.join("cars");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("cars")
 }
 
 fn root() -> PathBuf {
-    std::env::var_os("CMR2_CARS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("cars"),
-        PathBuf::from,
-    )
+    let override_dir = std::env::var_os("CMR2_CARS").map(PathBuf::from);
+    let exe_dir = crate::storage::exe_dir();
+    let cwd = std::env::current_dir().ok();
+    resolve_root(override_dir.as_deref(), exe_dir.as_deref(), cwd.as_deref())
 }
 
 pub(super) fn catalog() -> Result<Vec<(String, String)>> {
@@ -1164,5 +1202,35 @@ mod tests {
         let tarmac = impreza.powertrain(CarSetup::france()).spec();
         assert!((tarmac.final_drive - 6.55).abs() < 1e-6);
         assert!((tarmac.gears[0] - 2.923).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_root_follows_portable_priority_order() {
+        let base = std::env::temp_dir().join(format!("cmr2-vehicle-root-test-{}", std::process::id()));
+        let exe_dir = base.join("exe");
+        let cwd_dir = base.join("cwd");
+        let override_dir = base.join("override");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(exe_dir.join("cars")).unwrap();
+        fs::create_dir_all(cwd_dir.join("cars")).unwrap();
+
+        assert_eq!(
+            resolve_root(Some(&override_dir), Some(&exe_dir), Some(&cwd_dir)),
+            override_dir
+        );
+        assert_eq!(
+            resolve_root(None, Some(&exe_dir), Some(&cwd_dir)),
+            exe_dir.join("cars")
+        );
+        assert_eq!(
+            resolve_root(None, Some(&base.join("empty-exe")), Some(&cwd_dir)),
+            cwd_dir.join("cars")
+        );
+        assert_eq!(
+            resolve_root(None, Some(&base.join("empty-exe")), Some(&base.join("empty-cwd"))),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("cars")
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -62,6 +62,12 @@ pub(crate) fn user_data_dir() -> PathBuf {
     }
 }
 
+pub(crate) fn exe_dir() -> Option<PathBuf> {
+    env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
 pub(crate) fn config_dir() -> PathBuf {
     user_data_dir().join("Config")
 }

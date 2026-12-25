@@ -72,8 +72,23 @@ foreach ($code in 'aus', 'fin', 'fra', 'gre', 'ita', 'ken', 'swe', 'uk') {
     }
 }
 
+$sdk206 = Join-Path $project 'target/exports/car-sdk/206'
+if (!(Test-Path -LiteralPath (Join-Path $sdk206 'car.json') -PathType Leaf)) {
+    Write-Host "Profil SDK 206 absent : export automatique vers $sdk206"
+    $exporter = Join-Path $project 'target/release/cmr2-import.exe'
+    if (Test-Path -LiteralPath $exporter -PathType Leaf) {
+        & $exporter --export-206-sdk-profile $sdk206
+    } else {
+        $syncBuild = Join-Path $PSScriptRoot 'Sync-Build.ps1'
+        & $syncBuild run --release --locked -- --export-206-sdk-profile $sdk206
+    }
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $sdk206 'car.json') -PathType Leaf)) {
+        throw "Export automatique du profil SDK 206 impossible vers $sdk206."
+    }
+}
+
 $sdkCars = [ordered]@{
-    '206'     = Join-Path $project 'target/exports/car-sdk/206'
+    '206'     = $sdk206
     'impreza' = Join-Path $project 'cars/impreza'
     'mini'    = Join-Path $project 'cars/mini'
     'stratos' = Join-Path $project 'cars/stratos'

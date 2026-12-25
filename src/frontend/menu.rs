@@ -958,8 +958,15 @@ impl Settings {
         let mut migrated_from_legacy = false;
         let mut bytes = fs::read(&path).ok();
         #[cfg(not(feature = "demo"))]
-        if bytes.is_none() && std::env::var_os("CMR2_USER_DATA_DIR").is_none() {
-            let legacy = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/frontend-settings.json");
+        if bytes.is_none()
+            && std::env::var_os("CMR2_USER_DATA_DIR").is_none()
+            && let Some(exe_dir) = crate::storage::exe_dir()
+            && exe_dir
+                .file_name()
+                .is_some_and(|name| name == "release" || name == "debug")
+            && let Some(target_dir) = exe_dir.parent()
+        {
+            let legacy = target_dir.join("frontend-settings.json");
             if let Ok(legacy_bytes) = fs::read(&legacy) {
                 bytes = Some(legacy_bytes);
                 migrated_from_legacy = true;

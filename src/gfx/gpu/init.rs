@@ -20,7 +20,11 @@ use super::{
 };
 
 impl GpuState {
-    pub fn new(window: Arc<Window>, requested_samples: i32, hdr_config: HdrConfig) -> Self {
+    pub fn new(
+        window: Arc<Window>,
+        requested_samples: i32,
+        hdr_config: HdrConfig,
+    ) -> crate::Result<Self> {
         let env_backend = std::env::var("CMR2_BACKEND")
             .ok()
             .map(|s| s.trim().to_ascii_lowercase());
@@ -59,7 +63,7 @@ impl GpuState {
         let instance = wgpu::Instance::new(desc);
         let surface = instance
             .create_surface(window.clone())
-            .expect("Création de surface wgpu impossible");
+            .map_err(|err| format!("Création de surface wgpu impossible : {err}"))?;
 
         let rt_required_features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
             | wgpu::Features::TEXTURE_BINDING_ARRAY
@@ -129,7 +133,7 @@ impl GpuState {
                     force_fallback_adapter: false,
                     ..Default::default()
                 }))
-                .expect("Aucun adaptateur GPU compatible wgpu");
+                .map_err(|err| format!("Aucun adaptateur GPU compatible wgpu : {err}"))?;
                 (chosen, None)
             }
         };
@@ -182,19 +186,24 @@ impl GpuState {
             experimental_features,
             ..Default::default()
         }))
-        .expect("Création du device wgpu impossible");
+        .map_err(|err| format!("Création du device wgpu impossible : {err}"))?;
 
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
 
         let caps = surface.get_capabilities(&adapter);
+        let first_format = caps
+            .formats
+            .first()
+            .copied()
+            .ok_or("La surface graphique ne propose aucun format compatible")?;
         let sdr_swapchain_format = caps
             .formats
             .iter()
             .copied()
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .unwrap_or_else(|| caps.formats[0].remove_srgb_suffix());
+            .unwrap_or_else(|| first_format.remove_srgb_suffix());
 
         let probe = precomputed_probe.unwrap_or_else(|| probe_display_hdr(&surface, &adapter));
         let env_hdr = read_env_hdr_overrides();
@@ -224,7 +233,11 @@ impl GpuState {
             width,
             height,
             present_mode,
-            alpha_mode: caps.alpha_modes[0],
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .ok_or("La surface graphique ne propose aucun mode alpha compatible")?,
             view_formats: vec![],
             desired_maximum_frame_latency: 1,
             color_space: if output_hdr_active {
@@ -582,10 +595,19 @@ impl GpuState {
                         rt_supported,
                     );
                     let upload_embedded_srgb_tex = |label: &str, bytes: &[u8]| -> (wgpu::Texture, wgpu::TextureView) {
-                        let img = image::load_from_memory(bytes)
-                            .expect("embedded celestial texture must decode")
-                            .to_rgba8();
-                        let (tw, th) = img.dimensions();
+                        let (tw, th, rgba) = match image::load_from_memory(bytes) {
+                            Ok(img) => {
+                                let rgba = img.to_rgba8();
+                                let (w, h) = rgba.dimensions();
+                                (w, h, rgba.into_raw())
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "Texture céleste « {label} » illisible ({err}) ; repli neutre 1×1."
+                                );
+                                (1, 1, vec![0, 0, 0, 255])
+                            }
+                        };
                         let tex = bg_device.create_texture(&wgpu::TextureDescriptor {
                             label: Some(label),
                             size: wgpu::Extent3d {
@@ -608,7 +630,7 @@ impl GpuState {
                                 origin: wgpu::Origin3d::ZERO,
                                 aspect: wgpu::TextureAspect::All,
                             },
-                            img.as_raw(),
+                            &rgba,
                             wgpu::TexelCopyBufferLayout {
                                 offset: 0,
                                 bytes_per_row: Some(tw * 4),
@@ -699,7 +721,7 @@ impl GpuState {
                         lens_dirt_view,
                     });
                 })
-                .expect("Création du thread d’init GPU 3D impossible");
+                .map_err(|err| format!("Création du thread d’init GPU 3D impossible : {err}"))?;
         }
         let initial_tonemap_u = TonemapUniforms {
             params: [
@@ -845,7 +867,7 @@ impl GpuState {
 
         let profiler = profile_enabled.then(|| GpuProfiler::new(&device, &queue, ts_supported));
 
-        Self {
+        Ok(Self {
             adapter,
             device,
             queue,
@@ -992,7 +1014,7 @@ impl GpuState {
             },
             profiler,
             cloth: None,
-        }
+        })
     }
 
     pub(super) fn poll_3d_ready(&mut self) {
