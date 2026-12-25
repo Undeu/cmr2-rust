@@ -7,7 +7,7 @@
 
 use std::{
     collections::BTreeMap,
-    f32::consts::{PI, TAU},
+    f32::consts::TAU,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicU32},
@@ -28,7 +28,7 @@ use super::{
 use crate::drive::{
     exhaust::SHIFT_POP,
     obstacles::Obstacles,
-    physics::{Hit, Impacts},
+    physics::{Impact, Impacts},
     replay::SavedReplay,
     terrain::{SurfaceKind, Terrain},
 };
@@ -349,10 +349,7 @@ fn flat_stage_geometry() -> acoustics::Geometry {
         vec3(-half_w, 0.0, half_l),
     ];
     let gravel = SurfaceKind::Gravel as u16;
-    let ground_faces = [
-        ([0, 1, 2], gravel),
-        ([0, 2, 3], gravel),
-    ];
+    let ground_faces = [(gravel, vec![[0usize, 1, 2], [0, 2, 3]])];
     let terrain = Terrain::from_geometry(ground_verts, ground_faces.into_iter());
     acoustics::Geometry::new(&terrain, &Obstacles::default())
 }
@@ -613,7 +610,16 @@ fn run_profile_audit(
             }
         }
 
-        let (rpm, boost, speed_kmh, load, under_load, launching, slip_ms, car_pos) = match phase {
+        let (rpm, boost, speed_kmh, load, under_load, launching, slip_ms, car_pos): (
+            f32,
+            f32,
+            f32,
+            f32,
+            bool,
+            bool,
+            f32,
+            Vec3,
+        ) = match phase {
             PhaseId::Idle => (860.0, -0.45, 0.0, 0.0, false, false, 0.0, Vec3::ZERO),
             PhaseId::LaunchWot => {
                 let lt = t - IDLE_END_S;
@@ -687,17 +693,19 @@ fn run_profile_audit(
                 if !last_impact_sent {
                     last_impact_sent = true;
                     target.impacts.send(Impacts {
-                        scenery: Hit {
+                        scenery: Impact {
                             strength: 6.5,
                             energy_j: 25_000.0,
                             pan: -0.4,
                             position: vec3(1.2, 0.6, 126.0),
+                            normal: vec3(-1.0, 0.0, 0.0),
                         },
-                        ground: Hit {
+                        ground: Impact {
                             strength: 4.2,
                             energy_j: 12_000.0,
                             pan: 0.0,
                             position: vec3(0.0, 0.0, 125.0),
+                            normal: Vec3::Y,
                         },
                         ..Default::default()
                     });
@@ -865,7 +873,7 @@ fn run_optional_replay_audit(replay_path: &Path, out_dir: &Path) {
         }
     };
     let sample_count = replay.samples.len();
-    let duration_s = (replay.duration as f32).min(16.0);
+    let duration_s = replay.total_time_s.min(16.0);
     let total_frames = (duration_s * SAMPLE_RATE) as usize;
     let geometry = flat_stage_geometry();
     let mut report_map = BTreeMap::new();
