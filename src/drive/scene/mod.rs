@@ -2,13 +2,15 @@ use std::{collections::HashMap, io::Cursor, path::Path};
 
 use image_dds::{ddsfile::Dds, image_from_dds};
 use crate::gfx::{
-    Alpha, Camera3D, Color, DrawFlags, Image, LensCameraProfile, LensFrameParams, Mat4, Material,
-    Mesh, Quat, RtSceneBuilder, StaticMesh, Texture2D, Vec2, Vec3, Vec4, Vertex, WHITE,
-    begin_camera_pass, begin_mirror_pass, begin_shadow_pass, draw_mesh, draw_mesh_with_model,
-    draw_static_mesh, draw_static_mesh_with_model, end_mirror_pass, end_shadow_pass,
-    gl_use_material, mirror_textures, set_atmosphere_params, set_csm_params, set_sky_celestial,
-    set_sky_lut, vec2, vec3,
+    AlphaMode as Alpha, BLACK, Camera3D, Color, DrawFlags, Image, LensCameraProfile,
+    LensFrameParams, LightingParams, Mat4, Material, Mesh, Quat, RtSceneBuilder, RtSceneHandle,
+    SHADOW_MAP_SIZE, StaticMesh, Texture2D, Vec2, Vec3, Vec4, Vertex, WHITE, begin_shadow_pass,
+    clear_background, draw_mesh, draw_mesh_with_model, draw_plane, draw_static_mesh,
+    draw_static_mesh_with_model, end_shadow_pass, gl_use_default_material, gl_use_material,
+    screen_phys_size, set_camera, set_celestial_uniforms, set_default_camera, set_lighting,
+    update_sky_lut_gpu, upload_atmosphere_luts, vec2, vec3,
 };
+use glam::Vec3Swizzles;
 
 use crate::frontend::ViewDistance;
 use crate::{CarMaterials, Result, archive, decode, u16_at, u32_at};

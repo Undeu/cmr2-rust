@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::frontend::{RaceOverlay, RaceResult};
 use crate::gfx::{KeyCode, Vec3, is_key_down, is_key_pressed, rand, vec3};
+use glam::Vec3Swizzles;
 
 use super::{
     PersistentCarState, Stage, camera, damage, development, effects, engine_audio, exhaust,

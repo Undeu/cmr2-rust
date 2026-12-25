@@ -7,6 +7,7 @@ use crate::gfx::{
     draw_text, get_frame_time, is_key_pressed, screen_height, set_camera, set_default_camera,
     set_lens_params,
 };
+use glam::Vec3Swizzles;
 
 use super::camera;
 use super::effects;

@@ -428,7 +428,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-    use crate::drive::{BillboardBasis, Car, CarSetup, Controls, STEP, Tires, car_geometry};
+    use crate::drive::physics::Controls;
+    use crate::drive::{BillboardBasis, Car, CarSetup, STEP, Tires, car_geometry};
 
     #[test]
     fn exports_checks_and_loads_sdk_example() -> Result<()> {

@@ -9,6 +9,7 @@ use crate::gfx::{
     screen_height, screen_width, set_camera, set_default_camera, set_gpu_timestamp_readback,
     set_lens_params, vec2, vec3,
 };
+use glam::{FloatExt, Vec3Swizzles};
 
 use super::camera;
 use super::development;
@@ -33,7 +34,7 @@ use super::vehicle;
 pub(super) struct PhysicsStepOutput {
     pub(super) input: Controls,
     pub(super) particle_time: Duration,
-    pub(super) physics_steps: usize,
+    pub(super) physics_steps: u32,
     pub(super) impacts: physics::Impacts,
     pub(super) f9_pressed: bool,
     pub(super) driving: bool,

@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::gfx::{Vec3, vec2, vec3};
+use glam::Vec3Swizzles;
 
 use crate::frontend::{RaceOverlay, RaceResult};
 use crate::gamepad::Gamepads;

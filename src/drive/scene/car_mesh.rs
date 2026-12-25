@@ -1,19 +1,26 @@
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::Path;
 
+use glam::Vec3Swizzles;
 use image_dds::{ddsfile::Dds, image_from_dds};
 
 use crate::drive::damage::{ShellDeformation, ShellLayer, VehicleArchitecture};
 use crate::drive::obstacles::{CarCollider, PartMount};
 use crate::drive::panels::{PanelId, StrutRole};
 use crate::drive::suspension::Axles;
-use crate::gfx::{Alpha, Image, Mat4, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, vec2, vec3};
-use crate::{CarMaterials, Result};
-
-use super::{
-    Part, WHEEL_NAMES,
-    cockpit::{CockpitScene, load_installed_cockpit},
+use crate::drive::texture_mask::{TextureMask, TexturedVertex};
+use crate::drive::vehicle::Package;
+use crate::gfx::{
+    AlphaMode as Alpha, Color, Image, Mat4, Material, Mesh, StaticMesh, Texture2D, Vec2, Vec3,
+    Vertex, WHITE, draw_mesh, draw_mesh_indexed_with_model, draw_mesh_with_model,
+    draw_static_mesh_with_model, gl_use_default_material, gl_use_material, vec2, vec3,
 };
+#[cfg(test)]
+use crate::car_materials;
+use crate::{CarMaterials, Result, car, decode};
+
+use super::cockpit::{CockpitControl, CockpitControlKind, CockpitScene, load_installed_cockpit};
 pub(super) fn part_spec_strength(part: &Part) -> f32 {
     if part.mount.wheel.is_some()
         || part.strut_role.is_some()

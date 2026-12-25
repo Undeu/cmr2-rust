@@ -6,6 +6,7 @@ use crate::gfx::{
     Mat4, Mesh, RtSceneBuilder, StaticMesh, Texture2D, Vec2, Vec3, Vec4, Vertex, WHITE,
     draw_mesh, draw_static_mesh, vec2, vec3,
 };
+use glam::Vec3Swizzles;
 
 use super::car_mesh::car_image;
 

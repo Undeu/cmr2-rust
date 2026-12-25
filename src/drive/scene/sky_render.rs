@@ -8,9 +8,11 @@ use crate::drive::astronomy::{HORIZON_BINS, HorizonProfile, PlanetState, load_st
 use crate::drive::championship_calendar::ChampionshipCalendar;
 use crate::drive::stage_model::{GroundMaterial, HorizonMaterial, StageSky};
 use crate::gfx::{
-    Alpha, DrawFlags, Image, Mat4, Material, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vec4,
-    Vertex, WHITE, draw_mesh_with_model, draw_static_mesh_with_model, gl_use_material, vec2, vec3,
+    AlphaMode as Alpha, DrawFlags, Image, Mat4, Material, Mesh, StaticMesh, Texture2D, Vec2,
+    Vec3, Vec4, Vertex, WHITE, draw_mesh_with_model, draw_static_mesh_with_model, gl_use_material,
+    vec2, vec3,
 };
+use glam::Vec3Swizzles;
 
 use super::scenery::stage_texture;
 

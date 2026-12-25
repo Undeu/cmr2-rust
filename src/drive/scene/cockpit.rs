@@ -3,12 +3,17 @@ use std::path::Path;
 
 use crate::drive::damage::ShellLayer;
 use crate::drive::obstacles::PartMount;
-use crate::drive::panels::StrutRole;
+use crate::drive::panels::{PanelId, StrutRole};
+use crate::drive::physics::Car;
 use crate::drive::suspension::STEERING_LOCK;
-use crate::gfx::{Alpha, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, vec2, vec3};
+use crate::gfx::{
+    AlphaMode as Alpha, Image, Mesh, Quat, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, vec2,
+    vec3,
+};
 use crate::{Result, decode};
 
-use super::car_mesh::car_texture;
+use super::car_mesh::{Part, car_image, car_texture};
+use super::compute_gopro_mounts_from_triangles;
 pub(super) struct CockpitPart {
     pub(super) mesh: StaticMesh,
     pub(super) alpha: Alpha,

@@ -1,5 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
+use crate::gfx::rand;
 
 const PIPE_OUTLET_OFFSET_M: f32 = 0.025;
 

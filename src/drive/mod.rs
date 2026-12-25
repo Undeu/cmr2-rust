@@ -47,6 +47,9 @@ use crate::gamepad::Gamepads;
 use crate::gfx::{
     Vec3, get_frame_time, last_gpu_profile_stats, next_frame, prevent_quit, vec3,
 };
+use glam::Vec3Swizzles;
+#[cfg(test)]
+use crate::gfx::{Quat, Vec2, vec2};
 #[cfg(test)]
 use crate::car_materials;
 use crate::{Result, archive, collision_mesh, decode};
@@ -54,8 +57,12 @@ use engine_audio::{AudioSource, EngineAudio};
 use exhaust::Exhaust;
 use frame_log::{FrameLog, FrameTiming, SuspensionLog};
 use obstacles::{BillboardBasis, Obstacles};
+#[cfg(test)]
+use physics::Controls;
 use physics::{Car, STEP};
 use props::Prop;
+#[cfg(test)]
+use props::step_props;
 use replay::{Replay, SavedReplay, ghost_replay_path};
 use route::Route;
 #[cfg(test)]
