@@ -12,7 +12,7 @@ use super::{
     super::{EngineTransients, limit_peak, wav::synthetic_wav},
 };
 
-pub(super) fn synthetic_bank(config: BankConfig) -> EngineMixer {
+pub(in crate::drive::engine_audio) fn synthetic_bank(config: BankConfig) -> EngineMixer {
     let wave: Vec<i16> = (0..1_600)
         .map(|i| {
             let t = i as f32 / 1_600.0 * std::f32::consts::TAU * 8.0;
