@@ -127,7 +127,7 @@ pub(super) fn build_virtual_modules(
             weight: 0.85,
         });
         let is_driven = match arch {
-            VehicleArchitecture::FrontEngineAwd => true,
+            VehicleArchitecture::FrontEngineAwd | VehicleArchitecture::MidRearAwd => true,
             VehicleArchitecture::FrontEngineFwd => i < 2,
             VehicleArchitecture::MidRearRwd | VehicleArchitecture::FrontEngineRwd => i >= 2,
         };
@@ -355,6 +355,109 @@ pub(super) fn build_virtual_modules(
                 },
                 falloff_m: 0.36,
                 weight: 0.90,
+            });
+        }
+        VehicleArchitecture::MidRearAwd => {
+            // Mid-rear turbo engine & induction bay (e.g. Group B AWD silhouettes).
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("mid_rear_engine"),
+                part: PartId::Turbo,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-half.x * 0.44, floor_y + 0.08, rear_z + 0.02),
+                    max: vec3(half.x * 0.44, bay_top_y + 0.06, rear_z + 0.62),
+                },
+                falloff_m: 0.36,
+                weight: 1.45,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("rear_transaxle_gearbox"),
+                part: PartId::Gear,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-half.x * 0.34, floor_y + 0.04, (min.z + 0.16).min(rear_z - 0.24)),
+                    max: vec3(half.x * 0.34, hub_y + 0.24, rear_z + 0.16),
+                },
+                falloff_m: 0.34,
+                weight: 1.15,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("propshaft_tunnel"),
+                part: PartId::Drive,
+                corner: None,
+                shape: VolumeShape::Capsule {
+                    a: vec3(0.0, floor_y + 0.08, front_z - 0.20),
+                    b: vec3(0.0, floor_y + 0.08, rear_z + 0.10),
+                    radius: 0.11,
+                },
+                falloff_m: 0.32,
+                weight: 1.00,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("front_diff"),
+                part: PartId::Differ,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-0.20, floor_y + 0.04, front_z - 0.16),
+                    max: vec3(0.20, hub_y + 0.14, front_z + 0.16),
+                },
+                falloff_m: 0.30,
+                weight: 0.65,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("center_diff"),
+                part: PartId::Differ,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-0.18, floor_y + 0.04, center.z - 0.20),
+                    max: vec3(0.18, floor_y + 0.24, center.z + 0.20),
+                },
+                falloff_m: 0.30,
+                weight: 0.70,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("rear_diff"),
+                part: PartId::Differ,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-0.24, floor_y + 0.04, rear_z - 0.18),
+                    max: vec3(0.24, hub_y + 0.16, rear_z + 0.18),
+                },
+                falloff_m: 0.34,
+                weight: 1.15,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("rear_twin_exhaust"),
+                part: PartId::Exhaust,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-half.x * 0.56, floor_y, min.z + 0.05),
+                    max: vec3(half.x * 0.56, hub_y + 0.16, rear_z - 0.04),
+                },
+                falloff_m: 0.34,
+                weight: 1.35,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("front_radiator_elec"),
+                part: PartId::Elec,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-half.x * 0.62, floor_y + 0.08, max.z - 0.42),
+                    max: vec3(half.x * 0.62, bay_top_y, max.z - 0.05),
+                },
+                falloff_m: 0.36,
+                weight: 1.10,
+            });
+            modules.push(VirtualModule {
+                name: Cow::Borrowed("rear_ignition_alternator"),
+                part: PartId::Elec,
+                corner: None,
+                shape: VolumeShape::Box {
+                    min: vec3(-half.x * 0.40, hub_y + 0.18, rear_z - 0.06),
+                    max: vec3(half.x * 0.40, bay_top_y + 0.08, rear_z + 0.45),
+                },
+                falloff_m: 0.34,
+                weight: 0.85,
             });
         }
         VehicleArchitecture::MidRearRwd => {

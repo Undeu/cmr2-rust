@@ -639,7 +639,7 @@ impl Powertrain {
                         preload,
                         power,
                         coast,
-                    );
+                    ) * self.damage.diff_lock_scale;
                     self.limit_differential(weights, limit, &mut axle_impulse[axle]);
                 }
             }

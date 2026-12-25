@@ -360,7 +360,7 @@ impl Prop {
                     *resting = arm.dot(normal) > -0.45
                         && velocity.length_squared() < 0.05
                         && spin.length_squared() < 0.16;
-                } else if pose.position.y < -8.0 {
+                } else if pose.position.y < self.origin.y - 25.0 {
                     *resting = true;
                 }
             }
@@ -912,5 +912,47 @@ mod tests {
             None,
         );
         assert_eq!(parked.velocity.y, 0.0, "parked car must not be launched");
+    }
+
+    #[test]
+    fn ejected_panel_below_negative_eight_meters_keeps_falling() {
+        let terrain = Terrain::new(CollisionMesh {
+            vertices: vec![
+                [-50.0, -50.0, -50.0],
+                [50.0, -50.0, -50.0],
+                [-50.0, 50.0, -50.0],
+                [50.0, 50.0, -50.0],
+            ],
+            surfaces: [(ASPHALT, vec![[0, 1, 2], [1, 3, 2]])].into(),
+        });
+        let mut prop = Prop {
+            origin: vec3(0.0, -20.0, 0.0),
+            support: vec![vec3(0.0, 0.0, 0.0)],
+            shape: Shape::Sign {
+                width: 1.0,
+                height: 1.0,
+                thickness: 0.05,
+                break_energy: 500.0,
+            },
+            motion: Motion::Free(FreeBody {
+                previous: CarPose {
+                    position: vec3(0.0, -20.0, 0.0),
+                    rotation: Quat::IDENTITY,
+                },
+                pose: CarPose {
+                    position: vec3(0.0, -20.0, 0.0),
+                    rotation: Quat::IDENTITY,
+                },
+                velocity: vec3(0.0, -2.0, 0.0),
+                spin: Vec3::ZERO,
+                resting: false,
+            }),
+        };
+        prop.step(&terrain);
+        let Motion::Free(body) = prop.motion else {
+            panic!("sign should remain free");
+        };
+        assert!(!body.resting, "panel at y = -20 should not freeze mid-air");
+        assert!(body.pose.position.y < -20.0, "panel should continue falling under gravity");
     }
 }

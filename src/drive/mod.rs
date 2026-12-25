@@ -119,10 +119,11 @@ async fn drive(
     }
     let mut car = spawn;
     let previous_car = spawn;
-    let damage = initial_car
+    let mut damage = initial_car
         .as_ref()
         .map(|s| s.damage.clone())
         .unwrap_or_else(|| damage::DamageState::new(damage::Difficulty::Intermediate));
+    damage.set_damage_spec(scene.damage_spec());
     let initial_shell_offsets = scene.shell().offsets();
     if let Some(state) = &initial_car {
         if state.shell_offsets.len() == initial_shell_offsets.len() {
@@ -995,8 +996,8 @@ async fn drive(
                             ev.audio_strength,
                             ev.energy_j,
                             ev.local_point.x,
-                            ev.local_point,
-                            ev.local_normal,
+                            ev.world_point,
+                            ev.world_normal,
                         );
                     }
                     impacts.accumulate(p_imp);

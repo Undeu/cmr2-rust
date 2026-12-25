@@ -456,6 +456,29 @@ impl PanelSystem {
                 }
             }
         }
+        // Recompute mount and latch volumes after overrides so anchors and hitboxes stay aligned.
+        let mount_half = vec3(0.14, 0.14, 0.14);
+        for slot in &mut sys.slots {
+            if !slot.geom.present {
+                continue;
+            }
+            let g = &mut slot.geom;
+            g.mount_left_vol = VolumeShape::Box {
+                min: g.mount_left - mount_half,
+                max: g.mount_left + mount_half,
+            };
+            g.mount_right_vol = VolumeShape::Box {
+                min: g.mount_right - mount_half,
+                max: g.mount_right + mount_half,
+            };
+            g.latch_vol = (g.latch_radius > 0.0).then(|| {
+                let r = g.latch_radius * 0.65;
+                VolumeShape::Box {
+                    min: g.latch_local - Vec3::splat(r),
+                    max: g.latch_local + Vec3::splat(r),
+                }
+            });
+        }
         if has_core {
             sys.body_min = core_min + vec3(0.02, 0.0, 0.02);
             sys.body_max = core_max - vec3(0.02, 0.0, 0.02);

@@ -163,6 +163,7 @@ pub(in crate::drive) struct Scene {
     broken_windows: [bool; 4],
     shell: ShellDeformation,
     shell_version: u32,
+    damage_spec: Option<crate::drive::damage::DamageSpec>,
     panels: PanelSystem,
     cockpit: Option<CockpitScene>,
     mirrors: crate::drive::mirrors::MirrorRig,
@@ -257,6 +258,7 @@ impl Scene {
             .collect::<Result<_>>()?;
         let wheel_centers = std::array::from_fn(|i| car.axles.wheels[i].hub);
         let wheel_radii = std::array::from_fn(|i| car.axles.wheels[i].free_radius);
+        let damage_spec = car.damage.clone();
         let (shell, node_map) = ShellDeformation::from_body_positions_with_config(
             parts
                 .iter()
@@ -512,6 +514,7 @@ impl Scene {
             broken_windows: [false; 4],
             shell,
             shell_version: 0,
+            damage_spec,
             panels,
             cockpit,
             mirrors,
@@ -526,6 +529,10 @@ impl Scene {
             light_jolt_g: 0.0,
             _rt_scene: rt_scene,
         })
+    }
+
+    pub fn damage_spec(&self) -> Option<&crate::drive::damage::DamageSpec> {
+        self.damage_spec.as_ref()
     }
 
     pub fn update_mirrors(&mut self, dt: f32, car: &Car, impact_energy_j: f32) {

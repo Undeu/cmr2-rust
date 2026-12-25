@@ -869,3 +869,80 @@ use glam::*;
             "seam relaxation pulled exterior ({ext_x:.4}) into rollcage ({cage_x:.4})"
         );
     }
+
+    #[test]
+    fn mid_rear_awd_is_selected_when_cg_is_behind_mid_axle() {
+        assert_eq!(
+            VehicleArchitecture::from_layout_and_cg(
+                crate::drive::powertrain::DriveLayout::Awd,
+                -0.1,
+                0.0,
+            ),
+            VehicleArchitecture::MidRearAwd
+        );
+        assert_eq!(
+            VehicleArchitecture::from_layout_and_cg(
+                crate::drive::powertrain::DriveLayout::Awd,
+                0.2,
+                0.0,
+            ),
+            VehicleArchitecture::FrontEngineAwd
+        );
+        let wheel_centers = [
+            vec3(0.76, -0.32, 1.20),
+            vec3(-0.76, -0.32, 1.20),
+            vec3(0.76, -0.32, -1.20),
+            vec3(-0.76, -0.32, -1.20),
+        ];
+        let pts = vec![
+            (vec3(0.0, 0.45, 1.85), ShellLayer::Exterior),
+            (vec3(0.0, 0.45, -1.85), ShellLayer::Exterior),
+        ];
+        let (mid_awd, nodes) = ShellDeformation::from_body_positions_with_architecture(
+            pts,
+            wheel_centers,
+            [0.31; 4],
+            VehicleArchitecture::MidRearAwd,
+        );
+        let front = mid_awd.node_part_weights(nodes[0]);
+        let rear = mid_awd.node_part_weights(nodes[1]);
+        assert!(
+            rear[PartId::Turbo.index()] > front[PartId::Turbo.index()] * 5.0,
+            "MidRearAwd rear Turbo ({:.3}) should dwarf front ({:.3})",
+            rear[PartId::Turbo.index()],
+            front[PartId::Turbo.index()]
+        );
+    }
+
+    #[test]
+    fn tyres_part_tracks_and_repairs_rim_bend_damage_without_axles() {
+        let (mut shell, _) = sample_shell();
+        let mut state = DamageState::new(Difficulty::Expert);
+        let energy = ke(45.0 / 3.6);
+        let def = shell.apply_impact(vec3(0.85, -0.25, 1.20), Vec3::NEG_X, energy, REF_MASS_KG);
+        state.apply_impact(
+            vec3(0.85, -0.25, 1.20),
+            shell.center,
+            shell.half,
+            energy,
+            REF_MASS_KG,
+            false,
+            false,
+            &def,
+            shell.body_damage_ratio(),
+        );
+        assert!(
+            state.rim_bend_damage.iter().any(|&v| v > 0.05),
+            "corner impact should bend at least one rim"
+        );
+        assert!(
+            state.repair_minutes(PartId::Tyres) > 0,
+            "Tyres repair_minutes should be > 0 when a rim is bent"
+        );
+        let axles_before = state.level(PartId::Axles);
+        state.repair(PartId::Tyres);
+        assert_eq!(state.level(PartId::Tyres), 0.0);
+        assert_eq!(state.rim_bend_damage, [0.0; 4]);
+        assert_eq!(state.repair_minutes(PartId::Tyres), 0);
+        assert_eq!(state.level(PartId::Axles), axles_before);
+    }

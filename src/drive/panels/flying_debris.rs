@@ -65,9 +65,6 @@ impl PanelSystem {
             let Some(fly_a) = self.slots[a].flying else {
                 continue;
             };
-            if fly_a.resting {
-                continue;
-            }
             let half_a = (self.slots[a].geom.max - self.slots[a].geom.min) * 0.45;
             let min_a = fly_a.position - half_a;
             let max_a = fly_a.position + half_a;
@@ -78,6 +75,9 @@ impl PanelSystem {
                 let Some(fly_b) = self.slots[b].flying else {
                     continue;
                 };
+                if fly_a.resting && fly_b.resting {
+                    continue;
+                }
                 let half_b = (self.slots[b].geom.max - self.slots[b].geom.min) * 0.45;
                 let min_b = fly_b.position - half_b;
                 let max_b = fly_b.position + half_b;
@@ -102,6 +102,7 @@ impl PanelSystem {
                 let rel_v = fly_a.velocity - fly_b.velocity;
                 let vn = rel_v.dot(normal);
                 if let Some(fa) = self.slots[a].flying.as_mut() {
+                    fa.resting = false;
                     fa.position += normal * (depth * 0.5 + 0.005);
                     if vn < 0.0 {
                         fa.velocity -= normal * (vn * 0.70);

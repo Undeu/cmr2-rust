@@ -936,7 +936,13 @@ impl Patch {
                 }
             }
             let mut far = max_x_force.max(initial.abs()) * initial.signum();
-            while (at(far, y).force.x - far) * initial > 0.0 {
+            for _ in 0..24 {
+                if !(far.is_finite()
+                    && far.abs() > 0.0
+                    && (at(far, y).force.x - far) * initial > 0.0)
+                {
+                    break;
+                }
                 far *= 2.0;
             }
             let mut near = 0.0;
@@ -979,7 +985,13 @@ impl Patch {
                 let mut far = y;
                 // On the falling side of the slip curve, reducing slip can
                 // increase the contact force past the zero-reaction estimate.
-                while (at(x, far).force.y - far) * y > 0.0 {
+                for _ in 0..24 {
+                    if !(far.is_finite()
+                        && far.abs() > 0.0
+                        && (at(x, far).force.y - far) * y > 0.0)
+                    {
+                        break;
+                    }
                     far *= 2.0;
                 }
                 for _ in 0..14 {

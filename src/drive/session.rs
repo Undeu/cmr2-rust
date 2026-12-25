@@ -212,6 +212,7 @@ impl DriveSession {
             self.damage = damage::DamageState::new(self.damage.difficulty);
             self.particles.reset();
         }
+        self.damage.set_damage_spec(self.scene.damage_spec());
         self.scene.sync_panel_collider();
         self.scene.reset_mirrors();
         self.head_motion.reset();

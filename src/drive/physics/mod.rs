@@ -112,9 +112,13 @@ impl Impacts {
             (&mut self.ground, next.ground),
             (&mut self.sign, next.sign),
         ] {
-            if hit.strength > loudest.strength {
+            let max_strength = loudest.strength.max(hit.strength);
+            if hit.energy_j > loudest.energy_j
+                || (hit.energy_j == loudest.energy_j && hit.strength > loudest.strength)
+            {
                 *loudest = hit;
             }
+            loudest.strength = max_strength;
         }
     }
 }

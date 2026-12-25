@@ -178,7 +178,9 @@ impl SetupCar {
             // Vitesses: gearbox / bellhousing center (top view).
             1 => {
                 let gz = match self.architecture {
-                    VehicleArchitecture::MidRearRwd => rear_z - 0.05,
+                    VehicleArchitecture::MidRearRwd | VehicleArchitecture::MidRearAwd => {
+                        rear_z - 0.05
+                    }
                     _ => front_z - 0.50,
                 };
                 vec![(vec3(0.0, bmax.y * 0.72, gz), true)]
@@ -215,7 +217,9 @@ impl SetupCar {
             PartId::Gear => self.setup_anchor_points(1),
             PartId::Turbo => {
                 let tz = match self.architecture {
-                    VehicleArchitecture::MidRearRwd => rear_z + 0.28,
+                    VehicleArchitecture::MidRearRwd | VehicleArchitecture::MidRearAwd => {
+                        rear_z + 0.28
+                    }
                     _ => front_z + 0.12,
                 };
                 vec![(vec3(0.0, hub_y + 0.25, tz), true)]

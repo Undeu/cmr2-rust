@@ -138,6 +138,7 @@ pub(crate) enum ShellLayer {
 pub(crate) enum VehicleArchitecture {
     #[default]
     FrontEngineAwd,
+    MidRearAwd,
     MidRearRwd,
     FrontEngineRwd,
     FrontEngineFwd,
@@ -150,7 +151,13 @@ impl VehicleArchitecture {
         mid_axle_z: f32,
     ) -> Self {
         match layout {
-            super::powertrain::DriveLayout::Awd => Self::FrontEngineAwd,
+            super::powertrain::DriveLayout::Awd => {
+                if cg_z <= mid_axle_z {
+                    Self::MidRearAwd
+                } else {
+                    Self::FrontEngineAwd
+                }
+            }
             super::powertrain::DriveLayout::Fwd => Self::FrontEngineFwd,
             super::powertrain::DriveLayout::Rwd => {
                 if cg_z <= mid_axle_z {

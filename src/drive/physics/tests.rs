@@ -3186,3 +3186,35 @@ fn gravel_rolling_bumps_limit_bounce_without_packing_down() {
         "excessive wheel lift (packing-down) on gravel bumps: {air_ticks} ticks"
     );
 }
+
+#[test]
+fn steering_road_torque_is_computed_without_steering_assist() {
+    let (terrain, mut car, axles) = setup(0.0);
+    car.velocity = vec3(0.0, 0.0, 18.0);
+    let controls = Controls {
+        accelerate: 0.25,
+        steer: 0.6,
+        steering_assist: false,
+        ..Controls::default()
+    };
+    run(&mut car, controls, &terrain, axles, 30);
+    assert!(
+        car.steering_road_torque.abs() > 0.1,
+        "expected non-zero steering_road_torque with steering_assist=false, got {}",
+        car.steering_road_torque
+    );
+}
+
+#[test]
+fn impacts_accumulate_keeps_max_energy_and_max_strength() {
+    let mut a = Impacts::default();
+    a.scenery.record_with_energy(2.0, 50_000.0, 0.5, vec3(1.0, 0.0, 0.0), Vec3::X);
+
+    let mut b = Impacts::default();
+    b.scenery.record_with_energy(5.0, 1_000.0, -0.5, vec3(-1.0, 0.0, 0.0), Vec3::NEG_X);
+
+    a.accumulate(b);
+    assert_eq!(a.scenery.energy_j, 50_000.0);
+    assert_eq!(a.scenery.strength, 5.0);
+    assert_eq!(a.scenery.position, vec3(1.0, 0.0, 0.0));
+}

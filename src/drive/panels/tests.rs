@@ -753,3 +753,65 @@ use super::*;
             vec3(0.70, 0.30, 1.85)
         );
     }
+
+    #[test]
+    fn latch_local_override_moves_latch_volume() {
+        let json = r#"{
+            "overrides": [
+                {
+                    "panel": "hood",
+                    "latch_local": [0.12, 0.65, 1.92]
+                }
+            ]
+        }"#;
+        let spec: PanelsSpec = serde_json::from_str(json).expect("valid PanelsSpec JSON");
+        let mut bounds = [(false, Vec3::ZERO, Vec3::ZERO); PANEL_COUNT];
+        bounds[PanelId::Hood.index()] = (true, vec3(-0.7, 0.6, 0.5), vec3(0.7, 0.75, 1.8));
+        let sys = PanelSystem::from_bounds_with_spec(bounds, Some(&spec));
+        let geom = &sys.slots[PanelId::Hood.index()].geom;
+        assert_eq!(geom.latch_local, vec3(0.12, 0.65, 1.92));
+        let Some(VolumeShape::Box { min, max }) = geom.latch_vol else {
+            panic!("hood should have a latch volume");
+        };
+        let vol_center = (min + max) * 0.5;
+        assert!(
+            vol_center.distance(vec3(0.12, 0.65, 1.92)) < 1e-4,
+            "latch_vol center {vol_center:?} did not follow latch_local override"
+        );
+    }
+
+    #[test]
+    fn flying_debris_collides_with_lower_indexed_resting_debris() {
+        let (_, car) = flat_terrain_and_car();
+        let mut sys = sample_panels();
+        let a = PanelId::Hood.index();
+        let b = PanelId::Tailgate.index();
+        assert!(b > a);
+        sys.slots[a].status = PanelStatus::Detached;
+        sys.slots[a].flying = Some(FlyingPanel {
+            position: vec3(0.0, 0.5, 0.0),
+            rotation: Quat::IDENTITY,
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            resting: true,
+        });
+        sys.slots[b].status = PanelStatus::Detached;
+        sys.slots[b].flying = Some(FlyingPanel {
+            position: vec3(0.0, 0.5, 0.1),
+            rotation: Quat::IDENTITY,
+            velocity: vec3(0.0, 0.0, -5.0),
+            spin: Vec3::ZERO,
+            resting: false,
+        });
+        let mut events = Vec::new();
+        sys.resolve_panel_to_panel_collisions(car.pose(), Vec3::ZERO, &mut events);
+        let fly_a = sys.slots[a].flying.unwrap();
+        assert!(
+            !fly_a.resting,
+            "lower-indexed resting panel should wake when hit by higher-indexed flying panel"
+        );
+        assert!(
+            fly_a.velocity.length() > 0.1,
+            "lower-indexed resting panel should receive collision impulse"
+        );
+    }

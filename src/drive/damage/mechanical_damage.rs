@@ -211,6 +211,10 @@ impl DamageState {
         }
     }
 
+    fn sync_tyres_level(&mut self) {
+        self.levels[PartId::Tyres.index()] = self.rim_bend_damage.into_iter().fold(0.0_f32, f32::max);
+    }
+
     fn add(&mut self, part: PartId, delta: f32) {
         if delta > 0.0 {
             let slot = &mut self.levels[part.index()];
@@ -359,6 +363,7 @@ impl DamageState {
             self.damper_mount_damage[c] = (self.damper_mount_damage[c] + ce * 1.75).clamp(0.0, 1.0);
             self.halfshaft_damage[c] = (self.halfshaft_damage[c] + ce * 1.55).clamp(0.0, 1.0);
         }
+        self.sync_tyres_level();
     }
 
     pub fn step_mechanical_wear(&mut self, hard_limit_forces: [f32; 4], dt: f32) {
@@ -388,6 +393,7 @@ impl DamageState {
                     (self.halfshaft_damage[i] + excess * 0.50).clamp(0.0, 1.0);
             }
         }
+        self.sync_tyres_level();
     }
 
     pub fn effects(&self) -> DamageEffects {

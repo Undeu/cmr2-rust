@@ -813,7 +813,7 @@ impl Car {
                 );
                 tire_force = normal * load + forward * tire.force.x + left * tire.force.y;
                 torque += normal * tire.aligning_moment;
-                if controls.steering_assist && i < 2 {
+                if i < 2 {
                     let (pivot, axis) = strut.steering_axis(wheel.travel, self.steering);
                     let lever = arm - body_rotation * (pivot - axles.center_of_mass);
                     self.steering_road_torque += (body_rotation * axis)
@@ -900,9 +900,14 @@ impl Car {
                     if previous.underbody_loads[index] == 0.0 && normal_speed < -1.6 {
                         let shock =
                             load * STEP * chassis.inverse_mass(body_rotation, ground.normal).length();
-                        self.impacts
-                            .ground
-                            .record(shock, local.x, point.with_y(ground.height));
+                        let energy_j = 0.5 * chassis.mass_kg * shock * shock;
+                        self.impacts.ground.record_with_energy(
+                            shock,
+                            energy_j,
+                            local.x,
+                            point.with_y(ground.height),
+                            ground.normal,
+                        );
                     }
                     let reaction = ground.normal * load;
                     force += reaction;
