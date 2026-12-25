@@ -1,3 +1,4 @@
+import argparse
 import io
 import json
 import os
@@ -6,9 +7,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload
+try:
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaIoBaseUpload
+except ImportError:  # Permet --dry-run et les tests unitaires sans les libs Google
+    service_account = None
+    build = None
+    MediaIoBaseUpload = None
 
 MAX_GDOC_CHARS = 980_000  # Marge de sécurité sous le plafond Google Docs (~1,02 M)
 
@@ -22,7 +28,8 @@ DOC_NAMES = [
     "CMR2_07_Drive_Audio_Session_Tests",
 ]
 
-IGNORED_FILES = {"Cargo.lock"}
+IGNORED_FILES = {"Cargo.lock", "Pack-Project.bat"}
+IGNORED_PREFIXES = ("Prompt/",)
 BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".ico",
     ".wav", ".mp3", ".ogg", ".flac",
@@ -93,9 +100,11 @@ def bucket_for(rel_path: str) -> str:
 
 
 def git_info() -> tuple[str, str, list[str]]:
-    branch = subprocess.check_output(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True
-    ).strip()
+    branch = os.environ.get("GITHUB_REF_NAME", "").strip()
+    if not branch:
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], text=True
+        ).strip()
     commit = subprocess.check_output(
         ["git", "rev-parse", "--short", "HEAD"], text=True
     ).strip()
@@ -106,10 +115,22 @@ def git_info() -> tuple[str, str, list[str]]:
 
 def build_bundles() -> dict[str, str]:
     branch, commit, files = git_info()
+    tracked_set = set(files)
+    stale_routes = sorted(
+        (DRIVE_PHYSIQUE | DRIVE_WORLD_SDK | DRIVE_SCENE_CIEL) - tracked_set
+    )
+    if stale_routes:
+        print(
+            f"[WARN] Chemins de routage introuvables dans git ls-files : {stale_routes}",
+            file=sys.stderr,
+        )
+
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     grouped: dict[str, list[tuple[str, str]]] = {name: [] for name in DOC_NAMES}
 
     for rel in files:
+        if rel.startswith(IGNORED_PREFIXES):
+            continue
         p = Path(rel)
         if not p.is_file() or p.name in IGNORED_FILES or p.suffix.lower() in BINARY_EXTS:
             continue
@@ -144,6 +165,7 @@ def build_bundles() -> dict[str, str]:
 
 def find_target_docs(drive) -> dict[str, str]:
     found: dict[str, str] = {}
+    duplicates: dict[str, list[str]] = {}
     page_token = None
     query = "mimeType = 'application/vnd.google-apps.document' and trashed = false"
     while True:
@@ -154,15 +176,53 @@ def find_target_docs(drive) -> dict[str, str]:
             pageToken=page_token,
         ).execute()
         for item in resp.get("files", []):
-            if item["name"] in DOC_NAMES:
-                found[item["name"]] = item["id"]
+            name = item["name"]
+            if name in DOC_NAMES:
+                if name in found:
+                    duplicates.setdefault(name, [found[name]]).append(item["id"])
+                else:
+                    found[name] = item["id"]
         page_token = resp.get("nextPageToken")
         if not page_token:
             break
+    if duplicates:
+        sys.exit(
+            f"ERREUR : Google Docs en doublon détectés (noms identiques) : {duplicates}"
+        )
     return found
 
 
-def main() -> None:
+def print_dry_run_summary(bundles: dict[str, str]) -> None:
+    for doc_name in DOC_NAMES:
+        text = bundles[doc_name]
+        file_count = text.count("\nFILE: ")
+        chars = len(text)
+        pct = chars * 100.0 / MAX_GDOC_CHARS
+        warn = " [WARN > 85%]" if pct > 85.0 else ""
+        print(
+            f"[DRY-RUN] {doc_name}: {file_count} files, {chars:,} chars ({pct:.1f}% of {MAX_GDOC_CHARS:,}){warn}"
+        )
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Sync codebase bundles to Google Docs.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Build bundles locally and print size summary without calling Google Drive.",
+    )
+    args = parser.parse_args(argv)
+
+    bundles = build_bundles()
+    if args.dry_run:
+        print_dry_run_summary(bundles)
+        return
+
+    if service_account is None or build is None or MediaIoBaseUpload is None:
+        sys.exit(
+            "Dépendances Google Drive manquantes. Installer google-api-python-client et google-auth."
+        )
+
     sa_raw = os.environ["GDRIVE_SA_JSON"].strip()
     sa_info = (
         json.loads(sa_raw)
@@ -175,7 +235,6 @@ def main() -> None:
     )
     drive = build("drive", "v3", credentials=creds, cache_discovery=False)
 
-    bundles = build_bundles()
     doc_ids = find_target_docs(drive)
 
     missing = [name for name in DOC_NAMES if name not in doc_ids]

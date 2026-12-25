@@ -24,3 +24,6 @@ cars/*/sound/
 *.bmp
 *.tga
 *.dds
+
+# Prompts de travail locaux
+/Prompt/

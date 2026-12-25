@@ -4,6 +4,7 @@
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $lockFile = Join-Path $repoRoot ".git\sync-build-push.lock"
 $againFile = Join-Path $repoRoot ".git\sync-build-push.again"
+$errFile = Join-Path $repoRoot ".git\sync-build-push.err"
 $logFile = Join-Path $repoRoot ".sync-build.log"
 $maxFileBytes = 10MB
 
@@ -31,13 +32,21 @@ if ($args.Count -ge 2 -and $args[0] -eq "--internal-push") {
             $pushOut = & git -C $repoRoot push -u origin $targetBranch 2>&1
             if ($LASTEXITCODE -ne 0) {
                 $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-                Add-Content -Path $logFile -Value "[$ts] push failed (exit $LASTEXITCODE): $($pushOut -join ' | ')" -Encoding UTF8
+                $msg = "[$ts] push failed (exit $LASTEXITCODE): $($pushOut -join ' | ')"
+                Add-Content -Path $logFile -Value $msg -Encoding UTF8
+                Set-Content -Path $errFile -Value $msg -Encoding UTF8 -ErrorAction SilentlyContinue
                 break
+            } else {
+                if (Test-Path $errFile) {
+                    Remove-Item $errFile -Force -ErrorAction SilentlyContinue
+                }
             }
         } while (Test-Path $againFile)
     } catch {
         $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-        Add-Content -Path $logFile -Value "[$ts] worker exception: $($_.Exception.Message)" -Encoding UTF8
+        $msg = "[$ts] worker exception: $($_.Exception.Message)"
+        Add-Content -Path $logFile -Value $msg -Encoding UTF8
+        Set-Content -Path $errFile -Value $msg -Encoding UTF8 -ErrorAction SilentlyContinue
     } finally {
         Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
     }
@@ -55,12 +64,33 @@ $cargoExit = $LASTEXITCODE
 
 # --- Git sync (never alters $cargoExit) ---
 try {
+    if (Test-Path $errFile) {
+        $lastErr = (Get-Content $errFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if (-not [string]::IsNullOrWhiteSpace($lastErr)) {
+            Write-Host "[Sync-Build] WARNING: previous background push failed -> $lastErr" -ForegroundColor Red
+        }
+    }
+
     $branch = (& git -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
     if ($null -ne $branch) { $branch = $branch.Trim() }
 
     if ([string]::IsNullOrWhiteSpace($branch) -or $branch -eq "HEAD" -or $branch -eq "master" -or $branch -eq "main") {
         Write-Host "[Sync-Build] Auto-sync skipped on branch '$branch' (switch to 'wip/live')." -ForegroundColor DarkYellow
         exit $cargoExit
+    }
+
+    $gitOpMarkers = @(
+        ".git\MERGE_HEAD",
+        ".git\REBASE_HEAD",
+        ".git\CHERRY_PICK_HEAD",
+        ".git\rebase-merge",
+        ".git\rebase-apply"
+    )
+    foreach ($marker in $gitOpMarkers) {
+        if (Test-Path (Join-Path $repoRoot $marker)) {
+            Write-Host "[Sync-Build] Auto-sync skipped: git operation in progress ($marker)." -ForegroundColor DarkYellow
+            exit $cargoExit
+        }
     }
 
     $indexLock = Join-Path $repoRoot ".git\index.lock"
