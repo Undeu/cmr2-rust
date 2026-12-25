@@ -148,5 +148,3 @@ impl Effects {
         }
     }
 }
-
-}
