@@ -24,7 +24,7 @@ pub use gpu::GpuProfileStats;
 pub(crate) use gpu::GpuVertex;
 pub use input::{KeyCode, MouseButton};
 pub use lens_types::*;
-pub use material::Material;
+pub use material::{AlphaMode, DrawFlags, Material};
 pub use rt::{RtSceneBuilder, RtSceneHandle};
 pub use types::*;
 

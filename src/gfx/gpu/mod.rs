@@ -141,25 +141,7 @@ impl GpuVertex {
 }
 
 /// Alpha mode bitflags packed into `DrawUniforms.flags.x` (shared with WGSL shaders).
-pub(super) const ALPHA_FLAG_OPAQUE: u32 = 0;
-pub(super) const ALPHA_FLAG_CUTOUT: u32 = 1 << 0;
-pub(super) const ALPHA_FLAG_GLASS_BLEND: u32 = 1 << 1;
-pub(super) const ALPHA_FLAG_ADDITIVE: u32 = 1 << 2;
-pub(super) const ALPHA_FLAG_BROKEN_GLASS: u32 = 1 << 3;
-
-pub(super) fn alpha_mode_to_flags(alpha_mode: f32) -> u32 {
-    if alpha_mode > 3.5 {
-        ALPHA_FLAG_BROKEN_GLASS
-    } else if alpha_mode > 2.5 {
-        ALPHA_FLAG_ADDITIVE
-    } else if alpha_mode > 1.5 {
-        ALPHA_FLAG_GLASS_BLEND
-    } else if alpha_mode > 0.5 {
-        ALPHA_FLAG_CUTOUT
-    } else {
-        ALPHA_FLAG_OPAQUE
-    }
-}
+pub(super) const ALPHA_FLAG_CUTOUT: u32 = super::material::AlphaMode::FLAG_CUTOUT;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

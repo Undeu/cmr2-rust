@@ -3,7 +3,7 @@ use std::sync::Arc;
 use bytemuck::Pod;
 
 use super::super::lens_types::LensFrameParams;
-use super::super::material::{Material, PipelineKind};
+use super::super::material::{AlphaMode, DrawFlags, Material, PipelineKind};
 use super::super::types::{
     Camera3D, Color, DrawTextureParams, LightingParams, Mesh, SkyCelestialUniforms, StaticMesh,
     Texture2D, Vec2, Vec3, Vertex, vec2,
@@ -12,7 +12,6 @@ use super::color::compute_normal_matrix;
 use super::{
     DrawCmd, DrawUniforms, GpuState, GpuTexture, GpuVertex, PassKind, PassUniforms, RecordedPass,
     SHADOW_CASCADES, SHADOW_MAP_SIZE, ShadowPassUniforms, TargetKind, UiUniforms,
-    alpha_mode_to_flags,
 };
 
 impl GpuState {
@@ -376,11 +375,11 @@ impl GpuState {
         } else {
             (
                 PipelineKind::SceneSolid,
-                0.0,
+                AlphaMode::Opaque,
                 0.0,
                 0.0,
                 1.0,
-                0.0,
+                DrawFlags::NONE,
                 [0.0, 0.0],
                 Vec3::ZERO,
                 Vec3::ZERO,
@@ -569,8 +568,13 @@ impl GpuState {
             normal_mat_0: nm[0],
             normal_mat_1: nm[1],
             normal_mat_2: nm[2],
-            params: [emissive_boost, terrain_wetness, spec_strength, draw_flags],
-            flags: [alpha_mode_to_flags(alpha_mode), 0, 0, 0],
+            params: [
+                emissive_boost,
+                terrain_wetness,
+                spec_strength,
+                draw_flags.to_uniform_f32(),
+            ],
+            flags: [alpha_mode.to_shader_flags(), 0, 0, 0],
         };
         (kind, pass_u, draw_u, mask)
     }
@@ -592,7 +596,7 @@ impl GpuState {
             let alpha_mode = self
                 .active_material
                 .as_ref()
-                .map_or(0.0, |m| m.state.borrow().alpha_mode);
+                .map_or(AlphaMode::Opaque, |m| m.state.borrow().alpha_mode);
             let nm = compute_normal_matrix(model);
             let draw_u = DrawUniforms {
                 model: model.to_cols_array_2d(),
@@ -600,7 +604,7 @@ impl GpuState {
                 normal_mat_1: nm[1],
                 normal_mat_2: nm[2],
                 params: [0.0, 0.0, 0.0, 0.0],
-                flags: [alpha_mode_to_flags(alpha_mode), 0, 0, 0],
+                flags: [alpha_mode.to_shader_flags(), 0, 0, 0],
             };
             let draw_offset = self.push_draw_uniform(draw_u);
             let base_vertex = self.cpu_vertices.len() as u32;
@@ -617,7 +621,7 @@ impl GpuState {
                 .unwrap_or_else(|| self.white_texture.clone());
             if let Some(pass) = self.passes.last_mut() {
                 pass.draws.push(DrawCmd::ShadowDynamic {
-                    alpha_test: alpha_mode >= 0.5,
+                    alpha_test: alpha_mode.is_alpha_tested(),
                     pass_offset,
                     draw_offset,
                     tex,
@@ -673,7 +677,7 @@ impl GpuState {
             let alpha_mode = self
                 .active_material
                 .as_ref()
-                .map_or(0.0, |m| m.state.borrow().alpha_mode);
+                .map_or(AlphaMode::Opaque, |m| m.state.borrow().alpha_mode);
             let nm = compute_normal_matrix(model);
             let draw_u = DrawUniforms {
                 model: model.to_cols_array_2d(),
@@ -681,12 +685,12 @@ impl GpuState {
                 normal_mat_1: nm[1],
                 normal_mat_2: nm[2],
                 params: [0.0, 0.0, 0.0, 0.0],
-                flags: [alpha_mode_to_flags(alpha_mode), 0, 0, 0],
+                flags: [alpha_mode.to_shader_flags(), 0, 0, 0],
             };
             let draw_offset = self.push_draw_uniform(draw_u);
             if let Some(pass) = self.passes.last_mut() {
                 pass.draws.push(DrawCmd::ShadowStatic {
-                    alpha_test: alpha_mode >= 0.5,
+                    alpha_test: alpha_mode.is_alpha_tested(),
                     pass_offset,
                     draw_offset,
                     mesh: mesh.inner.clone(),

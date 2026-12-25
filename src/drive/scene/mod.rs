@@ -902,13 +902,13 @@ impl Scene {
                 );
                 gl_use_material(&self.solid);
                 self.solid
-                    .set_alpha_mode(Alpha::Opaque as i32 as f32);
+                    .set_alpha_mode(Alpha::Opaque);
                 for mesh in &self.terrain {
                     draw_static_mesh(mesh);
                 }
 
                 self.solid
-                    .set_alpha_mode(Alpha::Mask as i32 as f32);
+                    .set_alpha_mode(Alpha::Mask);
                 for mesh in &self.terrain_cutout {
                     draw_static_mesh(mesh);
                 }
@@ -935,7 +935,7 @@ impl Scene {
 
                 // Car shadow casters: Opaque, Mask, BrokenGlass frame, and Glass (opaque pillars/sunstrip).
                 for alpha in [Alpha::Opaque, Alpha::Mask] {
-                    self.solid.set_alpha_mode(alpha as i32 as f32);
+                    self.solid.set_alpha_mode(alpha);
                     for (part, model) in self.car.iter().zip(&models) {
                         if part.alpha == alpha
                             && let Some(model) = *model
@@ -945,7 +945,7 @@ impl Scene {
                     }
                 }
                 self.solid
-                    .set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
+                    .set_alpha_mode(Alpha::BrokenGlass);
                 for (part, model) in self.car.iter().zip(&models) {
                     if !part.opaque_frame_indices.is_empty()
                         && let Some(model) = *model
@@ -954,7 +954,7 @@ impl Scene {
                     }
                 }
                 self.solid
-                    .set_alpha_mode(Alpha::Glass as i32 as f32);
+                    .set_alpha_mode(Alpha::Glass);
                 for (part, model) in self.car.iter().zip(&models) {
                     if part.alpha == Alpha::Glass
                         && !part.mesh.indices.is_empty()
@@ -991,11 +991,11 @@ impl Scene {
                 hl_billboard.forward(),
             );
             gl_use_material(&self.solid);
-            self.solid.set_alpha_mode(Alpha::Opaque as i32 as f32);
+            self.solid.set_alpha_mode(Alpha::Opaque);
             for mesh in &self.terrain {
                 draw_static_mesh(mesh);
             }
-            self.solid.set_alpha_mode(Alpha::Mask as i32 as f32);
+            self.solid.set_alpha_mode(Alpha::Mask);
             for mesh in &self.terrain_cutout {
                 draw_static_mesh(mesh);
             }
@@ -1382,7 +1382,7 @@ impl Scene {
         self.transparent.set_spec_strength(0.0_f32);
         self.shadow_material.set_spec_strength(0.0_f32);
         self.solid
-            .set_alpha_mode(Alpha::Opaque as i32 as f32);
+            .set_alpha_mode(Alpha::Opaque);
         self.solid.set_terrain_wetness(effects.wetness().clamp(0.0, 1.0));
         gl_use_material(&self.solid);
         let horizon_active = !self.sky.horizon_meshes.is_empty();
@@ -1400,12 +1400,12 @@ impl Scene {
         self.solid.set_terrain_wetness(0.0_f32);
         if !self.terrain_cutout.is_empty() {
             self.solid
-                .set_alpha_mode(Alpha::Mask as i32 as f32);
+                .set_alpha_mode(Alpha::Mask);
             for mesh in &self.terrain_cutout {
                 draw_static_mesh(mesh);
             }
             self.solid
-                .set_alpha_mode(Alpha::Opaque as i32 as f32);
+                .set_alpha_mode(Alpha::Opaque);
         }
         if !mirror_lod {
             self.effects.draw_marks(effects, eye, marks_distance);
@@ -1421,7 +1421,7 @@ impl Scene {
         self.scenery_front_faces
             .set_billboard_forward(billboard.forward());
         self.scenery_front_faces
-            .set_alpha_mode(Alpha::Mask as i32 as f32);
+            .set_alpha_mode(Alpha::Mask);
         for batch in &mut self.scenery_front {
             batch.draw_if_visible(
                 &self.prop_transforms,
@@ -1437,7 +1437,7 @@ impl Scene {
         self.solid
             .set_billboard_forward(billboard.forward());
         self.solid
-            .set_alpha_mode(Alpha::Mask as i32 as f32);
+            .set_alpha_mode(Alpha::Mask);
         for batch in &mut self.scenery_double {
             batch.draw_if_visible(
                 &self.prop_transforms,
@@ -1552,7 +1552,7 @@ impl Scene {
         }
         gl_use_material(&self.shadow_material);
         self.shadow_material
-            .set_alpha_mode(Alpha::Glass as i32 as f32);
+            .set_alpha_mode(Alpha::Glass);
         self.shadow_material.set_spec_strength(0.0_f32);
         draw_mesh(&self.shadow);
 
@@ -1565,7 +1565,7 @@ impl Scene {
             // 1. Draw opaque/mask front car parts (hood, mirror housings, engine bay, front fenders).
             for alpha in [Alpha::Opaque, Alpha::Mask] {
                 gl_use_material(&self.solid);
-                self.solid.set_alpha_mode(alpha as i32 as f32);
+                self.solid.set_alpha_mode(alpha);
                 for (part, model) in self.car.iter().zip(&models) {
                     if part.alpha == alpha
                         && !part.cockpit_indices.is_empty()
@@ -1595,7 +1595,7 @@ impl Scene {
                     * Mat4::from_translation(-pivot);
                 for alpha in [Alpha::Opaque, Alpha::Mask] {
                     gl_use_material(&self.solid);
-                    self.solid.set_alpha_mode(alpha as i32 as f32);
+                    self.solid.set_alpha_mode(alpha);
                     self.solid.set_spec_strength(0.0_f32);
                     for part in cockpit.parts.iter().filter(|part| part.alpha == alpha) {
                         let model = if part.rotates_with_wheel {
@@ -1615,12 +1615,12 @@ impl Scene {
                     if self.broken_windows[2] {
                         gl_use_material(&self.solid);
                         self.solid
-                            .set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
+                            .set_alpha_mode(Alpha::BrokenGlass);
                         self.solid.set_spec_strength(0.0_f32);
                     } else {
                         gl_use_material(&self.transparent);
                         self.transparent
-                            .set_alpha_mode(Alpha::Glass as i32 as f32);
+                            .set_alpha_mode(Alpha::Glass);
                         self.transparent.set_spec_strength(0.0_f32);
                     }
                     draw_static_mesh_with_model(&ws.mesh, car_model);
@@ -1629,12 +1629,12 @@ impl Scene {
                     if self.broken_windows[0] || self.broken_windows[1] {
                         gl_use_material(&self.solid);
                         self.solid
-                            .set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
+                            .set_alpha_mode(Alpha::BrokenGlass);
                         self.solid.set_spec_strength(0.0_f32);
                     } else {
                         gl_use_material(&self.transparent);
                         self.transparent
-                            .set_alpha_mode(Alpha::Glass as i32 as f32);
+                            .set_alpha_mode(Alpha::Glass);
                         self.transparent.set_spec_strength(0.0_f32);
                     }
                     draw_static_mesh_with_model(&sw.mesh, car_model);
@@ -1664,7 +1664,7 @@ impl Scene {
     pub fn draw_ghost(&self, pose: CarPose) {
         gl_use_material(&self.transparent);
         self.transparent
-            .set_alpha_mode(Alpha::Glass as i32 as f32);
+            .set_alpha_mode(Alpha::Glass);
         self.transparent.set_spec_strength(0.15_f32);
         for part in &self.car {
             if part.strut_role.is_some() {

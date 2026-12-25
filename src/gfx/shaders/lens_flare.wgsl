@@ -52,7 +52,40 @@ struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) sun_occ: f32,
+    @location(2) @interpolate(flat) head_l_vis: f32,
+    @location(3) @interpolate(flat) head_r_vis: f32,
 };
+
+fn compute_headlight_occlusion(head_screen: vec4<f32>, depth_dims: vec2<i32>) -> f32 {
+    if (head_screen.z <= 0.005) {
+        return 0.0;
+    }
+    let h_uv = head_screen.xy;
+    let off_edge = max(max(-h_uv.x, h_uv.x - 1.0), max(-h_uv.y, h_uv.y - 1.0));
+    if (off_edge >= 0.25) {
+        return 0.0;
+    }
+    let h_z = head_screen.w;
+    if (h_z <= 0.0 || h_z >= 1.0) {
+        return 0.0;
+    }
+    // 5-tap depth occlusion test around projected lamp origin (evaluated in vertex shader)
+    var vis = 0.0;
+    let offs = array<vec2<f32>, 5>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(0.004, 0.0),
+        vec2<f32>(-0.004, 0.0),
+        vec2<f32>(0.0, 0.006),
+        vec2<f32>(0.0, -0.006),
+    );
+    for (var i = 0; i < 5; i = i + 1) {
+        let suv = clamp(h_uv + offs[i], vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
+        let px = clamp(vec2<i32>(suv * vec2<f32>(depth_dims)), vec2<i32>(0, 0), depth_dims - vec2<i32>(1, 1));
+        let d_scene = textureLoad(t_depth, px, 0).r;
+        vis += select(0.0, 1.0, d_scene + 0.004 >= h_z);
+    }
+    return vis * 0.2;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
@@ -66,6 +99,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
     out.clip_position = vec4<f32>(pos, 0.0, 1.0);
     out.uv = vec2<f32>(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
 
+    let depth_dims = vec2<i32>(max(i32(u.params2.x), 1), max(i32(u.params2.y), 1));
     let sun_uv = u.sun_screen.xy;
     let sun_in_front = u.sun_screen.z;
     let sun_radius_uv = u.sun_screen.w;
@@ -79,7 +113,6 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
         let aspect = max(u.params0.x, 0.5);
         let is_cockpit = u.params1.y;
         let expected_luma = u.params1.z;
-        let depth_dims = vec2<i32>(max(i32(u.params2.x), 1), max(i32(u.params2.y), 1));
         occ = compute_sun_occlusion(
             sun_uv,
             sun_radius_uv,
@@ -90,6 +123,8 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
         );
     }
     out.sun_occ = occ;
+    out.head_l_vis = compute_headlight_occlusion(u.head_l_screen, depth_dims);
+    out.head_r_vis = compute_headlight_occlusion(u.head_r_screen, depth_dims);
     return out;
 }
 
@@ -315,42 +350,19 @@ fn eval_volumetric_lamp(
 fn eval_headlight_flare(
     uv: vec2<f32>,
     head_screen: vec4<f32>,
+    vis: f32,
     aspect: f32,
     veiling_strength: f32,
     starburst_strength: f32,
     high_beam: f32,
-    depth_dims: vec2<i32>,
 ) -> vec3<f32> {
     let strength = head_screen.z;
-    if (strength <= 0.005) {
+    if (strength <= 0.005 || vis <= 0.01) {
         return vec3<f32>(0.0);
     }
     let h_uv = head_screen.xy;
     let off_edge = max(max(-h_uv.x, h_uv.x - 1.0), max(-h_uv.y, h_uv.y - 1.0));
     if (off_edge >= 0.25) {
-        return vec3<f32>(0.0);
-    }
-    let h_z = head_screen.w;
-    if (h_z <= 0.0 || h_z >= 1.0) {
-        return vec3<f32>(0.0);
-    }
-    // 5-tap depth occlusion test around projected lamp origin
-    var vis = 0.0;
-    let offs = array<vec2<f32>, 5>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(0.004, 0.0),
-        vec2<f32>(-0.004, 0.0),
-        vec2<f32>(0.0, 0.006),
-        vec2<f32>(0.0, -0.006),
-    );
-    for (var i = 0; i < 5; i = i + 1) {
-        let suv = clamp(h_uv + offs[i], vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
-        let px = clamp(vec2<i32>(suv * vec2<f32>(depth_dims)), vec2<i32>(0, 0), depth_dims - vec2<i32>(1, 1));
-        let d_scene = textureLoad(t_depth, px, 0).r;
-        vis += select(0.0, 1.0, d_scene + 0.004 >= h_z);
-    }
-    vis *= 0.2;
-    if (vis <= 0.01) {
         return vec3<f32>(0.0);
     }
     let edge_fade = 1.0 - smoothstep(0.0, 0.25, off_edge);
@@ -601,20 +613,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let hl_flare_l = eval_headlight_flare(
         uv,
         u.head_l_screen,
+        in.head_l_vis,
         aspect,
         veiling_strength,
         starburst_strength,
         u.head_r_dir.w,
-        depth_dims,
     );
     let hl_flare_r = eval_headlight_flare(
         uv,
         u.head_r_screen,
+        in.head_r_vis,
         aspect,
         veiling_strength,
         starburst_strength,
         u.head_r_dir.w,
-        depth_dims,
     );
     let hl_flare = hl_flare_l + hl_flare_r;
     flare += hl_flare;

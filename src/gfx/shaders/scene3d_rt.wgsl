@@ -52,6 +52,8 @@ var rt_sampler_clamp: sampler;
 @group(3) @binding(6)
 var rt_textures: binding_array<texture_2d<f32>, 256>;
 
+// #include "common_sky.wgsl"
+// #include "common_shadows.wgsl"
 // #include "common_vehicle_lights.wgsl"
 
 fn trace_headlight_shadow(
@@ -279,148 +281,12 @@ struct VertexOut {
     @location(6) retroreflectivity: f32,
 };
 
-fn srgb_to_linear_channel(c: f32) -> f32 {
-    let x = clamp(c, 0.0, 1.0);
-    if (x <= 0.04045) {
-        return x / 12.92;
-    }
-    return pow((x + 0.055) / 1.055, 2.4);
-}
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(
-        srgb_to_linear_channel(c.r),
-        srgb_to_linear_channel(c.g),
-        srgb_to_linear_channel(c.b),
-    );
-}
-
-fn sample_cascade(
-    world_pos: vec3<f32>,
-    world_normal: vec3<f32>,
-    ndotl: f32,
-    light_vp: mat4x4<f32>,
-    texel_size: f32,
-    layer: i32,
-    is_mirror: bool,
-    screen_xy: vec2<f32>,
-) -> vec2<f32> {
-    let normal_bias = world_normal * (texel_size * (0.85 + 1.65 * (1.0 - ndotl)));
-    let clip = light_vp * vec4<f32>(world_pos + normal_bias, 1.0);
-    let ndc = clip.xyz / max(clip.w, 1e-5);
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let depth = ndc.z;
-    if (uv.x <= 0.002 || uv.x >= 0.998 || uv.y <= 0.002 || uv.y >= 0.998 || depth <= 0.0 || depth >= 1.0) {
-        return vec2<f32>(1.0, 0.0);
-    }
-    let edge_dist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-    let fade = smoothstep(0.002, 0.08, edge_dist);
-    let cmp_z = clamp(depth - 0.00035, 0.0, 1.0);
-    if (is_mirror) {
-        let s = textureSampleCompareLevel(t_shadow, s_shadow, uv, layer, cmp_z);
-        return vec2<f32>(s, fade);
-    }
-    let inv_res = u_pass.shadow_params.y;
-    let ign = fract(52.9829189 * fract(dot(screen_xy, vec2<f32>(0.06711056, 0.00583715))));
-    let angle = ign * 6.2831853;
-    let ca = cos(angle);
-    let sa = sin(angle);
-    let r = 1.35 * inv_res;
-    let p0 = vec2<f32>(-0.613, 0.627);
-    let p1 = vec2<f32>(0.751, 0.431);
-    let p2 = vec2<f32>(-0.491, -0.713);
-    let p3 = vec2<f32>(0.531, -0.587);
-    let o0 = vec2<f32>(p0.x * ca - p0.y * sa, p0.x * sa + p0.y * ca) * r;
-    let o1 = vec2<f32>(p1.x * ca - p1.y * sa, p1.x * sa + p1.y * ca) * r;
-    let o2 = vec2<f32>(p2.x * ca - p2.y * sa, p2.x * sa + p2.y * ca) * r;
-    let o3 = vec2<f32>(p3.x * ca - p3.y * sa, p3.x * sa + p3.y * ca) * r;
-    var sum = 0.0;
-    sum += textureSampleCompareLevel(t_shadow, s_shadow, uv + o0, layer, cmp_z);
-    sum += textureSampleCompareLevel(t_shadow, s_shadow, uv + o1, layer, cmp_z);
-    sum += textureSampleCompareLevel(t_shadow, s_shadow, uv + o2, layer, cmp_z);
-    sum += textureSampleCompareLevel(t_shadow, s_shadow, uv + o3, layer, cmp_z);
-    return vec2<f32>(sum * 0.25, fade);
-}
-
 fn sample_rt_tex(tex_idx: u32, uv: vec2<f32>, repeat: bool, lod: f32) -> vec4<f32> {
     let idx = min(tex_idx, 255u);
     if (repeat) {
         return textureSampleLevel(rt_textures[idx], rt_sampler_repeat, uv, lod);
     }
     return textureSampleLevel(rt_textures[idx], rt_sampler_clamp, uv, lod);
-}
-
-fn sample_sky_lut(dir: vec3<f32>) -> vec3<f32> {
-    let az = atan2(dir.x, dir.z);
-    let u = fract(az / 6.28318530718);
-    let elev = asin(clamp(dir.y, -1.0, 1.0));
-    let s_elev = select(-1.0, 1.0, elev >= 0.0);
-    let v_raw = 0.5 - 0.5 * s_elev * sqrt(abs(elev) / 1.57079632679);
-    let v = clamp(v_raw, 0.5 / 96.0, 1.0 - 0.5 / 96.0);
-    return textureSampleLevel(t_sky_lut, s_sky_lut, vec2<f32>(u, v), 0.0).rgb;
-}
-
-fn hg_phase(cos_theta: f32, g: f32) -> f32 {
-    let ct = clamp(cos_theta, -1.0, 1.0);
-    let g2 = g * g;
-    let d = max(1.0 + g2 - 2.0 * g * ct, 1e-4);
-    return (1.0 - g2) / (12.5663706 * d * sqrt(d));
-}
-
-fn height_fog_path(dist: f32, y0: f32, dy: f32, falloff: f32) -> f32 {
-    let x = falloff * dy;
-    let factor = select(
-        (1.0 - exp(-x)) / x,
-        1.0 - 0.5 * x + (x * x) * 0.16666667,
-        abs(x) < 1e-3,
-    );
-    return dist * exp(-clamp(falloff * y0, 0.0, 12.0)) * max(factor, 0.0);
-}
-
-fn apply_aerial_perspective_rt(
-    lit: vec3<f32>,
-    world_pos: vec3<f32>,
-    cam_pos: vec3<f32>,
-    dist: f32,
-    fog_start: f32,
-    fog_end: f32,
-) -> vec3<f32> {
-    if (u_pass.fog_color.w < 0.5) {
-        var fog = 0.0;
-        if (fog_end > fog_start) {
-            fog = smoothstep(fog_start, fog_end, dist);
-        }
-        return mix(lit, u_pass.fog_color.rgb, fog);
-    }
-
-    let delta = world_pos - cam_pos;
-    let true_dist = max(length(delta), 1e-3);
-    let V = delta / true_dist;
-    let sky_dir = normalize(vec3<f32>(V.x, max(V.y, 0.012), V.z));
-    let inscatter_sky = sample_sky_lut(sky_dir);
-
-    let tau_r = u_pass.atmo_rayleigh.rgb * true_dist;
-    let y0 = max(cam_pos.y - u_pass.atmo_rayleigh.w, 0.0);
-    let dy = world_pos.y - cam_pos.y;
-    let h_path_low = height_fog_path(true_dist, y0, dy, u_pass.atmo_mie.y);
-    let h_path_high = height_fog_path(true_dist, y0, dy, u_pass.atmo_extra.w);
-    let tau_m = u_pass.atmo_mie.x * h_path_low + u_pass.atmo_extra.z * h_path_high;
-
-    var extra_tau = 0.0;
-    if (fog_end > fog_start) {
-        let fade_start = max(fog_end * 0.68, fog_start);
-        let f = smoothstep(fade_start, fog_end, true_dist);
-        extra_tau = 4.5 * f * f;
-    }
-
-    let T = exp(-(tau_r + vec3<f32>(tau_m + extra_tau)));
-    let cos_sun = clamp(dot(V, u_pass.sun_dir.xyz), -1.0, 1.0);
-    let mie_p = min(hg_phase(cos_sun, u_pass.atmo_mie.z), 12.0);
-    let t_avg = (T.r + T.g + T.b) * 0.33333334;
-    let mie_weight = (1.0 - exp(-tau_m)) * t_avg * u_pass.atmo_mie.w * u_pass.sky_zenith.w;
-    let inscatter = inscatter_sky * (vec3<f32>(1.0) - T)
-        + u_pass.sun_color.rgb * (u_pass.sun_dir.w * mie_p * mie_weight);
-    return lit * T + inscatter;
 }
 
 fn eval_rt_sky(R: vec3<f32>, L: vec3<f32>) -> vec3<f32> {
@@ -528,7 +394,7 @@ fn trace_reflection(
 
     var hit_lit = hit_albedo;
     if (dot(raw_n, raw_n) > 1e-6) {
-        var hn = normalize(raw_n);
+        var hn = safe_normalize(raw_n);
         if (dot(hn, -R) < 0.0) {
             hn = -hn;
         }
@@ -536,33 +402,7 @@ fn trace_reflection(
         var h_shadow = 1.0;
         if (u_pass.sun_color.w > 0.001 && hit.t < 75.0) {
             let hit_pos = ray_origin + R * hit.t;
-            let c0 = sample_cascade(
-                hit_pos,
-                hn,
-                h_ndotl,
-                u_pass.light_vp_0,
-                u_pass.fog_params.z,
-                0,
-                true,
-                screen_xy,
-            );
-            if (c0.y >= 0.999) {
-                h_shadow = c0.x;
-            } else {
-                let c1 = sample_cascade(
-                    hit_pos,
-                    hn,
-                    h_ndotl,
-                    u_pass.light_vp_1,
-                    u_pass.fog_params.w,
-                    1,
-                    true,
-                    screen_xy,
-                );
-                let s1 = mix(1.0, c1.x, c1.y);
-                h_shadow = mix(s1, c0.x, c0.y);
-            }
-            h_shadow = mix(1.0, h_shadow, u_pass.sun_color.w);
+            h_shadow = sample_shadow_csm(hit_pos, hn, h_ndotl, true, screen_xy);
         }
         let h_ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * hn.y);
         hit_lit = hit_albedo * (h_ambient + u_pass.sun_color.rgb * (u_pass.sun_dir.w * h_ndotl * h_shadow));
@@ -573,7 +413,7 @@ fn trace_reflection(
     let fog_start = u_pass.fog_params.x;
     let fog_end = u_pass.fog_params.y;
     let hit_pos = ray_origin + R * hit.t;
-    return apply_aerial_perspective_rt(hit_lit, hit_pos, ray_origin, hit.t, fog_start, fog_end);
+    return apply_aerial_perspective_base(hit_lit, hit_pos, ray_origin, hit.t, fog_start, fog_end);
 }
 
 @vertex
@@ -633,7 +473,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     var glass_fresnel = 0.0;
 
     if (dot(in.world_normal, in.world_normal) > 1e-6) {
-        var N = normalize(in.world_normal);
+        var N = safe_normalize(in.world_normal);
         if (in.is_billboard < 0.5 && !is_front) {
             N = -N;
         }
@@ -646,43 +486,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         var shadow = 1.0;
         if (u_pass.sun_color.w > 0.001 && in.distance_to_camera < 185.0) {
             let is_mirror = u_pass.camera_pos.w > 0.5;
-            let c0 = sample_cascade(
-                in.world_pos,
-                N,
-                ndotl,
-                u_pass.light_vp_0,
-                u_pass.fog_params.z,
-                0,
-                is_mirror,
-                in.clip_position.xy,
-            );
-            if (c0.y >= 0.999) {
-                shadow = c0.x;
-            } else {
-                let c1 = sample_cascade(
-                    in.world_pos,
-                    N,
-                    ndotl,
-                    u_pass.light_vp_1,
-                    u_pass.fog_params.w,
-                    1,
-                    is_mirror,
-                    in.clip_position.xy,
-                );
-                let s1 = mix(1.0, c1.x, c1.y);
-                shadow = mix(s1, c0.x, c0.y);
-            }
-            shadow = mix(1.0, shadow, u_pass.sun_color.w);
+            shadow = sample_shadow_csm(in.world_pos, N, ndotl, is_mirror, in.clip_position.xy);
         }
         let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
         let sun_rad = u_pass.sun_color.rgb * (u_pass.sun_dir.w * shadow);
         lit = albedo * (ambient + sun_rad * ndotl);
 
-        let V = normalize(u_pass.camera_pos.xyz - in.world_pos);
+        let V = safe_normalize(u_pass.camera_pos.xyz - in.world_pos);
         let ndotv = clamp(dot(N, V), 0.0, 1.0);
         let eff_spec = max(spec_strength, terrain_wetness * 0.45);
         if (eff_spec > 0.001 && ndotl > 0.0) {
-            let H = normalize(L + V);
+            let H = safe_normalize(L + V);
             let shininess = select(48.0, 96.0, eff_spec > 0.35 || terrain_wetness > 0.35);
             lit += sun_rad * (pow(max(dot(N, H), 0.0), shininess) * eff_spec * 0.65);
         }
@@ -737,13 +551,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         }
     }
 
-    let color = apply_aerial_perspective_rt(
+    let color = apply_aerial_perspective_scene(
         lit,
         in.world_pos,
         u_pass.camera_pos.xyz,
         in.distance_to_camera,
         fog_start,
         fog_end,
+        u_pass.camera_pos.w > 0.5,
+        in.clip_position.xy,
     );
     var out_alpha = 1.0;
     if (is_glass) {

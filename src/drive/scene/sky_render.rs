@@ -549,14 +549,14 @@ impl SkyRender {
             }
             self.sky_material.set_fog_range(Vec2::ZERO);
             self.sky_material.set_spec_strength(0.0_f32);
-            self.sky_material.set_draw_flags(1.0_f32);
+            self.sky_material.set_draw_flags(crate::gfx::DrawFlags::HORIZON);
             self.sky_material
-                .set_alpha_mode(Alpha::Glass as i32 as f32);
+                .set_alpha_mode(Alpha::Glass);
             gl_use_material(&self.sky_material);
             for mesh in &self.horizon_meshes {
                 draw_mesh_with_model(mesh, Mat4::IDENTITY);
             }
-            self.sky_material.set_draw_flags(0.0_f32);
+            self.sky_material.set_draw_flags(crate::gfx::DrawFlags::NONE);
         }
     }
 }

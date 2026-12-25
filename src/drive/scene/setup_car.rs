@@ -309,7 +309,7 @@ pub(super) fn draw_setup_car_parts(
 ) {
     gl_use_material(solid);
     for alpha in [Alpha::Opaque, Alpha::Mask] {
-        solid.set_alpha_mode(alpha as i32 as f32);
+        solid.set_alpha_mode(alpha);
         for part in body.iter().filter(|part| {
             part.alpha == alpha && !part.panel_id.is_some_and(|pid| detached[pid.index()])
         }) {
@@ -322,7 +322,7 @@ pub(super) fn draw_setup_car_parts(
         }
     }
     // Render flat floor (underbody) and broken-window pillars/gaskets in the solid pass.
-    solid.set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
+    solid.set_alpha_mode(Alpha::BrokenGlass);
     solid.set_spec_strength(0.08_f32);
     for part in body {
         if part.panel_id.is_some_and(|pid| detached[pid.index()])
@@ -334,7 +334,7 @@ pub(super) fn draw_setup_car_parts(
     }
     solid.set_spec_strength(0.0_f32);
     gl_use_material(transparent);
-    transparent.set_alpha_mode(Alpha::Glass as i32 as f32);
+    transparent.set_alpha_mode(Alpha::Glass);
     for part in body.iter().filter(|part| {
         part.alpha == Alpha::Glass
             && !part.mesh.indices.is_empty()

@@ -284,7 +284,7 @@ impl ExhaustVisuals {
         let world_dir = (pose.rotation * self.direction).normalize_or_zero();
         let outlet = pose.position + pose.rotation * (self.position + self.direction * PIPE_OUTLET_OFFSET_M);
         self.additive
-            .set_alpha_mode(Alpha::Emissive as i32 as f32);
+            .set_alpha_mode(Alpha::Emissive);
         gl_use_material(&self.additive);
         for p in self.particles.iter() {
             let age_frac = (p.age_s / p.lifetime_s.max(1e-4)).clamp(0.0, 1.0);

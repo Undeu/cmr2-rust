@@ -12,6 +12,22 @@ const INCLUDES: &[(&str, &str)] = &[
         include_str!("../shaders/common_draw_uniforms.wgsl"),
     ),
     (
+        "common_sky.wgsl",
+        include_str!("../shaders/common_sky.wgsl"),
+    ),
+    (
+        "common_clouds.wgsl",
+        include_str!("../shaders/common_clouds.wgsl"),
+    ),
+    (
+        "common_shadows.wgsl",
+        include_str!("../shaders/common_shadows.wgsl"),
+    ),
+    (
+        "common_effects_lights.wgsl",
+        include_str!("../shaders/common_effects_lights.wgsl"),
+    ),
+    (
         "common_effects_preamble.wgsl",
         include_str!("../shaders/common_effects_preamble.wgsl"),
     ),

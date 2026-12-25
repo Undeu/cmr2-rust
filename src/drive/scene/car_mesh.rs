@@ -158,14 +158,7 @@ impl Part {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Alpha {
-    Opaque = 0,
-    Mask = 1,
-    Glass = 2,
-    Emissive = 3,
-    BrokenGlass = 4,
-}
+pub(super) use crate::gfx::AlphaMode as Alpha;
 
 pub(super) fn dds_texture(bytes: &[u8]) -> Result<Texture2D> {
     let image = image_from_dds(&Dds::read(Cursor::new(bytes))?, 0)?;
@@ -1077,7 +1070,7 @@ pub(super) fn draw_scene_car_parts(
 ) {
     for alpha in [Alpha::Opaque, Alpha::Mask] {
         gl_use_material(solid);
-        solid.set_alpha_mode(alpha as i32 as f32);
+        solid.set_alpha_mode(alpha);
         for (part, model) in parts.iter().zip(models) {
             if part.alpha == alpha
                 && let Some(model) = *model
@@ -1088,7 +1081,7 @@ pub(super) fn draw_scene_car_parts(
         }
     }
     gl_use_material(solid);
-    solid.set_alpha_mode(Alpha::BrokenGlass as i32 as f32);
+    solid.set_alpha_mode(Alpha::BrokenGlass);
     for (part, model) in parts.iter().zip(models) {
         if !part.opaque_frame_indices.is_empty()
             && let Some(model) = *model
@@ -1099,7 +1092,7 @@ pub(super) fn draw_scene_car_parts(
     }
     solid.set_spec_strength(0.0_f32);
     gl_use_material(transparent);
-    transparent.set_alpha_mode(Alpha::Glass as i32 as f32);
+    transparent.set_alpha_mode(Alpha::Glass);
     for (part, model) in parts.iter().zip(models) {
         if part.alpha == Alpha::Glass
             && !part.mesh.indices.is_empty()
@@ -1154,7 +1147,7 @@ pub(super) fn draw_car_parts<'a>(
             solid
         };
         gl_use_material(material);
-        material.set_alpha_mode(alpha as i32 as f32);
+        material.set_alpha_mode(alpha);
         for part in parts.clone().filter(|part| part.alpha == alpha) {
             draw_mesh(&part.mesh);
         }

@@ -1595,7 +1595,7 @@ impl CarLightsVisuals {
     ) -> Self {
         let corona = generate_lens_corona_texture();
         let additive = Material::scene_additive();
-        additive.set_alpha_mode(crate::drive::scene::Alpha::Emissive as i32 as f32);
+        additive.set_alpha_mode(crate::drive::scene::Alpha::Emissive);
         let quad = Mesh {
             vertices: vec![Vertex::new2(Vec3::ZERO, Vec2::ZERO, WHITE); 4],
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -1674,7 +1674,7 @@ impl CarLightsVisuals {
         }
         gl_use_material(&self.additive);
         self.additive
-            .set_alpha_mode(crate::drive::scene::Alpha::Emissive as i32 as f32);
+            .set_alpha_mode(crate::drive::scene::Alpha::Emissive);
 
         for (idx, emitter) in self.rig.emitters.iter().enumerate() {
             let world_dir = (pose.rotation * emitter.local_dir).normalize_or_zero();

@@ -639,7 +639,7 @@ impl MirrorRig {
                 draw_mesh(&m.glass_mesh);
             } else {
                 gl_use_material(solid);
-                solid.set_alpha_mode(0.0);
+                solid.set_alpha_mode(crate::gfx::AlphaMode::Opaque);
                 solid.set_spec_strength(0.0);
                 draw_mesh(&m.glass_mesh);
             }
@@ -649,7 +649,7 @@ impl MirrorRig {
 
     pub(super) fn draw_center_mirror(&self, solid: &Material) {
         gl_use_material(solid);
-        solid.set_alpha_mode(0.0);
+        solid.set_alpha_mode(crate::gfx::AlphaMode::Opaque);
         solid.set_spec_strength(0.0);
         for m in &self.mirrors {
             if !m.active || m.panel_id.is_some() {

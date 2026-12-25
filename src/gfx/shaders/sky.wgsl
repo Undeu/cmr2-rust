@@ -50,64 +50,13 @@ struct VertexOut {
     @location(0) view_dir: vec3<f32>,
 };
 
-fn sample_sky_lut(dir: vec3<f32>) -> vec3<f32> {
-    let az = atan2(dir.x, dir.z);
-    let u = fract(az / 6.28318530718);
-    let elev = asin(clamp(dir.y, -1.0, 1.0));
-    let s_elev = select(-1.0, 1.0, elev >= 0.0);
-    let v_raw = 0.5 - 0.5 * s_elev * sqrt(abs(elev) / 1.57079632679);
-    let v = clamp(v_raw, 0.5 / 96.0, 1.0 - 0.5 / 96.0);
-    return textureSampleLevel(t_sky_lut, s_sky_lut, vec2<f32>(u, v), 0.0).rgb;
-}
-
-fn hg_phase(cos_theta: f32, g: f32) -> f32 {
-    let ct = clamp(cos_theta, -1.0, 1.0);
-    let g2 = g * g;
-    let d = max(1.0 + g2 - 2.0 * g * ct, 1e-4);
-    return (1.0 - g2) / (12.5663706 * d * sqrt(d));
-}
+// #include "common_sky.wgsl"
+// #include "common_clouds.wgsl"
 
 fn airmass(sin_elev: f32) -> f32 {
     let s = max(sin_elev, 0.005);
     // Rozenberg / Kasten-Young approximation
     return 1.0 / (s + 0.025 * exp(-11.0 * s));
-}
-
-fn hash21(p: vec2<i32>) -> f32 {
-    // Exact integer PCG-2D hash: bit-identical across adjacent cells sharing a lattice
-    // vertex, immune to FXC algebraic folding / FMA ULP drift.
-    var v = bitcast<vec2<u32>>(p) * vec2<u32>(1664525u, 1664525u) + vec2<u32>(1013904223u, 1013904223u);
-    v.x += v.y * 1664525u;
-    v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u, 16u));
-    v.x += v.y * 1664525u;
-    v.y += v.x * 1664525u;
-    v = v ^ (v >> vec2<u32>(16u, 16u));
-    return f32(v.x >> 8u) * (1.0 / 16777216.0);
-}
-
-fn value_noise(p: vec2<f32>) -> f32 {
-    let fl = floor(p);
-    let f = clamp(p - fl, vec2<f32>(0.0), vec2<f32>(1.0));
-    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let i = vec2<i32>(fl);
-    let a = hash21(i + vec2<i32>(0, 0));
-    let b = hash21(i + vec2<i32>(1, 0));
-    let c = hash21(i + vec2<i32>(0, 1));
-    let d = hash21(i + vec2<i32>(1, 1));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-fn cloud_fbm(p_in: vec2<f32>) -> f32 {
-    var p = p_in;
-    var acc = 0.0;
-    var amp = 0.52;
-    for (var i = 0; i < 4; i++) {
-        acc += amp * value_noise(p);
-        p = vec2<f32>(p.x * 1.62 - p.y * 1.18, p.x * 1.18 + p.y * 1.62) + vec2<f32>(17.3, 9.1);
-        amp *= 0.48;
-    }
-    return acc;
 }
 
 @vertex
@@ -236,21 +185,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // 4. Procedural clouds (lit by Sun by day/twilight AND subtle silver lining by Moon at night)
     let cloud_cov = u_pass.atmo_sun_disc.w;
     if (cloud_cov > 0.01 && V.y > 0.015) {
-        let r_e = 6360.0;
-        let h_c = 2.8;
-        let t_cloud = -r_e * V.y + sqrt(r_e * r_e * V.y * V.y + 2.0 * r_e * h_c + h_c * h_c);
-        let drift = vec2<f32>(0.014, 0.006) * u_pass.atmo_extra.x;
-        let uv_c = V.xz * (t_cloud * 0.13) + drift;
-
-        let n_base = cloud_fbm(uv_c);
-        let n_detail = cloud_fbm(uv_c * 2.35 + vec2<f32>(4.2, -2.7));
-        let shape = n_base * 0.72 + n_detail * 0.28;
-
-        let thresh = mix(0.72, 0.28, clamp(cloud_cov, 0.0, 1.0));
-        let density = smoothstep(thresh, thresh + 0.26, shape);
-        let horizon_fade = smoothstep(0.015, 0.16, V.y);
+        let cs = cloud_sample_at(V);
+        let density = cs.x;
+        let cloud_alpha = cs.y;
         let overcast = u_pass.sky_horizon.w;
-        let cloud_alpha = density * horizon_fade * mix(0.68, 0.94, overcast);
 
         if (cloud_alpha > 0.002) {
             let cos_sun = dot(V, S);
