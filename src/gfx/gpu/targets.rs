@@ -703,49 +703,49 @@ impl GpuState {
         if width == 0 || height == 0 {
             return;
         }
-        if self.surface_config.width == width && self.surface_config.height == height {
+        if self.surface.surface_config.width == width && self.surface.surface_config.height == height {
             return;
         }
-        self.surface_config.width = width;
-        self.surface_config.height = height;
-        self.surface.configure(&self.device, &self.surface_config);
-        self.output_target = Self::create_output_target(
+        self.surface.surface_config.width = width;
+        self.surface.surface_config.height = height;
+        self.surface.surface.configure(&self.device, &self.surface.surface_config);
+        self.surface.output_target = Self::create_output_target(
             &self.device,
-            &self.blit_layout,
-            &self.sampler_nearest_clamp,
+            &self.layouts.blit_layout,
+            &self.samplers.sampler_nearest_clamp,
             width,
             height,
-            self.output_format,
+            self.hdr.output_format,
         );
-        if self.targets_3d.is_some()
-            && let Some(gpu_3d) = &self.gpu_3d
+        if self.post.targets_3d.is_some()
+            && let Some(gpu_3d) = &self.pipelines.gpu_3d
         {
-            self.targets_3d = Some(Self::create_3d_targets(
+            self.post.targets_3d = Some(Self::create_3d_targets(
                 &self.device,
                 &self.queue,
-                &self.depth_resolve_layout,
-                &self.depth_resolve_uniform_buf,
-                &self.eye_adapt_layout,
-                &self.eye_adapt_uniform_buf,
-                &self.bloom_layout,
-                &self.lens_flare_layout,
-                &self.lens_uniform_buf,
+                &self.layouts.depth_resolve_layout,
+                &self.post.depth_resolve_uniform_buf,
+                &self.layouts.eye_adapt_layout,
+                &self.post.eye_adapt_uniform_buf,
+                &self.layouts.bloom_layout,
+                &self.layouts.lens_flare_layout,
+                &self.post.lens_uniform_buf,
                 &gpu_3d.lens_dirt_view,
-                &self.shadow_array_view,
-                &self.sampler_shadow,
-                &self.scene_post_layout,
-                &self.scene_post_uniform_buf,
-                &self.tonemap_layout,
-                &self.tonemap_uniform_buf,
-                &self.sampler_linear_clamp,
+                &self.shadows.shadow_array_view,
+                &self.samplers.sampler_shadow,
+                &self.layouts.scene_post_layout,
+                &self.post.scene_post_uniform_buf,
+                &self.layouts.tonemap_layout,
+                &self.post.tonemap_uniform_buf,
+                &self.samplers.sampler_linear_clamp,
                 width,
                 height,
-                self.hdr_msaa_samples,
+                self.surface.hdr_msaa_samples,
             ));
         }
-        self.prev_camera_vp = None;
-        self.exposure_needs_reset = true;
-        self.main_color_initialized = false;
+        self.post.prev_camera_vp = None;
+        self.post.exposure_needs_reset = true;
+        self.staging.main_color_initialized = false;
     }
 
 
@@ -771,7 +771,7 @@ impl GpuState {
         let color_view = color_tex_gpu.create_view(&Default::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt-bg"),
-            layout: &self.texture_layout,
+            layout: &self.layouts.texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -779,7 +779,7 @@ impl GpuState {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler_linear_clamp),
+                    resource: wgpu::BindingResource::Sampler(&self.samplers.sampler_linear_clamp),
                 },
             ],
         });

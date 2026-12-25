@@ -9,7 +9,7 @@ use super::{ENABLE_3D_MIPMAPS_AF16, GpuState, GpuStaticMesh, GpuTexture, GpuVert
 
 impl GpuState {
     pub fn set_rt_scene(&mut self, builder: RtSceneBuilder) -> Option<RtSceneHandle> {
-        if !self.rt_supported {
+        if !self.rt.rt_supported {
             return None;
         }
         self.ensure_3d_ready();
@@ -20,25 +20,25 @@ impl GpuState {
             .pipelines
             .rt_layout
             .as_ref()?;
-        let id = self.next_rt_scene_id;
-        self.next_rt_scene_id = self.next_rt_scene_id.wrapping_add(1).max(1);
+        let id = self.rt.next_rt_scene_id;
+        self.rt.next_rt_scene_id = self.rt.next_rt_scene_id.wrapping_add(1).max(1);
         let scene = GpuRtScene::build(
             id,
             &self.device,
             &self.queue,
             rt_layout,
-            &self.sampler_mip_af16_repeat,
-            &self.sampler_mip_af16_clamp,
-            &self.white_texture,
+            &self.samplers.sampler_mip_af16_repeat,
+            &self.samplers.sampler_mip_af16_clamp,
+            &self.ui.white_texture,
             builder,
         );
-        self.rt_scene = scene;
-        self.rt_scene.as_ref().map(|_| RtSceneHandle::new(id))
+        self.rt.rt_scene = scene;
+        self.rt.rt_scene.as_ref().map(|_| RtSceneHandle::new(id))
     }
 
     pub fn clear_rt_scene(&mut self, id: u64) {
-        if self.rt_scene.as_ref().is_some_and(|s| s.id == id) {
-            self.rt_scene = None;
+        if self.rt.rt_scene.as_ref().is_some_and(|s| s.id == id) {
+            self.rt.rt_scene = None;
         }
     }
 
@@ -141,15 +141,15 @@ impl GpuState {
     ) -> Texture2D {
         let use_mips = allow_mipmaps && ENABLE_3D_MIPMAPS_AF16;
         let sampler = match (use_mips, repeat) {
-            (true, true) => &self.sampler_mip_af16_repeat,
-            (true, false) => &self.sampler_mip_af16_clamp,
-            (false, true) => &self.sampler_linear_repeat,
-            (false, false) => &self.sampler_linear_clamp,
+            (true, true) => &self.samplers.sampler_mip_af16_repeat,
+            (true, false) => &self.samplers.sampler_mip_af16_clamp,
+            (false, true) => &self.samplers.sampler_linear_repeat,
+            (false, false) => &self.samplers.sampler_linear_clamp,
         };
         let inner = Self::create_texture_raw(
             &self.device,
             &self.queue,
-            &self.texture_layout,
+            &self.layouts.texture_layout,
             sampler,
             u32::from(width),
             u32::from(height),
@@ -164,20 +164,20 @@ impl GpuState {
     pub fn set_texture_filter(&self, tex: &Texture2D, filter: FilterMode) {
         let sampler = if tex.inner.mipmapped {
             if tex.inner.repeat {
-                &self.sampler_mip_af16_repeat
+                &self.samplers.sampler_mip_af16_repeat
             } else {
-                &self.sampler_mip_af16_clamp
+                &self.samplers.sampler_mip_af16_clamp
             }
         } else {
             match (filter, tex.inner.repeat) {
-                (FilterMode::Nearest, _) => &self.sampler_nearest_clamp,
-                (FilterMode::Linear, true) => &self.sampler_linear_repeat,
-                (FilterMode::Linear, false) => &self.sampler_linear_clamp,
+                (FilterMode::Nearest, _) => &self.samplers.sampler_nearest_clamp,
+                (FilterMode::Linear, true) => &self.samplers.sampler_linear_repeat,
+                (FilterMode::Linear, false) => &self.samplers.sampler_linear_clamp,
             }
         };
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tex2d-bg"),
-            layout: &self.texture_layout,
+            layout: &self.layouts.texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,

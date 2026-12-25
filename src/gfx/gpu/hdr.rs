@@ -140,63 +140,63 @@ pub(super) fn select_present_mode(available: &[wgpu::PresentMode]) -> wgpu::Pres
 
 impl GpuState {
     pub(super) fn reconfigure_output(&mut self, hdr_active: bool) {
-        if self.surface_config.width == 0 || self.surface_config.height == 0 {
+        if self.surface.surface_config.width == 0 || self.surface.surface_config.height == 0 {
             return;
         }
-        self.output_hdr_active = hdr_active;
-        self.output_format = if hdr_active {
+        self.hdr.output_hdr_active = hdr_active;
+        self.hdr.output_format = if hdr_active {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
-        self.surface_config.format = if hdr_active {
+        self.surface.surface_config.format = if hdr_active {
             wgpu::TextureFormat::Rgba16Float
         } else {
-            self.sdr_swapchain_format
+            self.surface.sdr_swapchain_format
         };
-        self.surface_config.color_space = if hdr_active {
+        self.surface.surface_config.color_space = if hdr_active {
             wgpu::SurfaceColorSpace::ExtendedSrgbLinear
         } else {
             wgpu::SurfaceColorSpace::Srgb
         };
-        self.surface.configure(&self.device, &self.surface_config);
-        self.output_target = Self::create_output_target(
+        self.surface.surface.configure(&self.device, &self.surface.surface_config);
+        self.surface.output_target = Self::create_output_target(
             &self.device,
-            &self.blit_layout,
-            &self.sampler_nearest_clamp,
-            self.surface_config.width,
-            self.surface_config.height,
-            self.output_format,
+            &self.layouts.blit_layout,
+            &self.samplers.sampler_nearest_clamp,
+            self.surface.surface_config.width,
+            self.surface.surface_config.height,
+            self.hdr.output_format,
         );
         // 3D targets are resolution-dependent and format-independent (always Rgba16Float);
         // no need to recreate them here when HDR mode changes.
-        self.prev_camera_vp = None;
-        self.exposure_needs_reset = true;
-        self.main_color_initialized = false;
+        self.post.prev_camera_vp = None;
+        self.post.exposure_needs_reset = true;
+        self.staging.main_color_initialized = false;
     }
 
     pub fn set_hdr_config(&mut self, config: HdrConfig) {
-        if !self.passes.is_empty() {
+        if !self.staging.passes.is_empty() {
             self.flush_passes();
         }
-        self.display_hdr_config = config;
-        let probe = probe_display_hdr(&self.surface, &self.adapter);
-        self.hdr_supported = probe.hdr_supported;
-        self.display_hdr_enabled = probe.display_hdr_enabled;
-        self.detected_peak_nits = probe.detected_peak_nits;
-        self.detected_sdr_white_nits = probe.detected_sdr_white_nits;
+        self.hdr.display_hdr_config = config;
+        let probe = probe_display_hdr(&self.surface.surface, &self.adapter);
+        self.hdr.hdr_supported = probe.hdr_supported;
+        self.hdr.display_hdr_enabled = probe.display_hdr_enabled;
+        self.hdr.detected_peak_nits = probe.detected_peak_nits;
+        self.hdr.detected_sdr_white_nits = probe.detected_sdr_white_nits;
 
         let env_hdr = read_env_hdr_overrides();
         let (want_hdr, peak_nits, scene_white_nits, ui_white_nits) =
             resolve_hdr_state(config, probe, env_hdr);
-        self.effective_peak_nits = peak_nits;
-        self.effective_scene_paper_white_nits = scene_white_nits;
-        self.effective_ui_paper_white_nits = ui_white_nits;
-        self.scene_paper_white_scale = scene_white_nits / 80.0;
-        self.ui_paper_white_scale = ui_white_nits / 80.0;
-        self.peak_ratio = (peak_nits / scene_white_nits).max(1.0);
+        self.hdr.effective_peak_nits = peak_nits;
+        self.hdr.effective_scene_paper_white_nits = scene_white_nits;
+        self.hdr.effective_ui_paper_white_nits = ui_white_nits;
+        self.hdr.scene_paper_white_scale = scene_white_nits / 80.0;
+        self.hdr.ui_paper_white_scale = ui_white_nits / 80.0;
+        self.hdr.peak_ratio = (peak_nits / scene_white_nits).max(1.0);
 
-        if want_hdr != self.output_hdr_active {
+        if want_hdr != self.hdr.output_hdr_active {
             self.reconfigure_output(want_hdr);
         }
         self.upload_tonemap_uniforms([0.0; 4], [0.0; 4]);
@@ -205,14 +205,14 @@ impl GpuState {
     #[allow(dead_code)]
     pub fn hdr_status(&self) -> HdrStatus {
         HdrStatus {
-            supported: self.hdr_supported,
-            display_hdr_enabled: self.display_hdr_enabled,
-            active: self.output_hdr_active,
-            detected_peak_nits: self.detected_peak_nits,
-            detected_sdr_white_nits: self.detected_sdr_white_nits,
-            effective_peak_nits: self.effective_peak_nits,
-            effective_scene_paper_white_nits: self.effective_scene_paper_white_nits,
-            effective_ui_paper_white_nits: self.effective_ui_paper_white_nits,
+            supported: self.hdr.hdr_supported,
+            display_hdr_enabled: self.hdr.display_hdr_enabled,
+            active: self.hdr.output_hdr_active,
+            detected_peak_nits: self.hdr.detected_peak_nits,
+            detected_sdr_white_nits: self.hdr.detected_sdr_white_nits,
+            effective_peak_nits: self.hdr.effective_peak_nits,
+            effective_scene_paper_white_nits: self.hdr.effective_scene_paper_white_nits,
+            effective_ui_paper_white_nits: self.hdr.effective_ui_paper_white_nits,
         }
     }
 }

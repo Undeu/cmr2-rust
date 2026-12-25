@@ -11,20 +11,20 @@ use super::{
 
 impl GpuState {
     fn ensure_dynamic_buffers(&mut self) {
-        if self.cpu_vertices.len() > self.dyn_vertex_cap {
-            self.dyn_vertex_cap = self.cpu_vertices.len().next_power_of_two();
-            self.dyn_vertex_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+        if self.staging.cpu_vertices.len() > self.staging.dyn_vertex_cap {
+            self.staging.dyn_vertex_cap = self.staging.cpu_vertices.len().next_power_of_two();
+            self.staging.dyn_vertex_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dyn-vb"),
-                size: (self.dyn_vertex_cap * std::mem::size_of::<GpuVertex>()) as u64,
+                size: (self.staging.dyn_vertex_cap * std::mem::size_of::<GpuVertex>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
         }
-        if self.cpu_indices.len() > self.dyn_index_cap {
-            self.dyn_index_cap = self.cpu_indices.len().next_power_of_two();
-            self.dyn_index_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+        if self.staging.cpu_indices.len() > self.staging.dyn_index_cap {
+            self.staging.dyn_index_cap = self.staging.cpu_indices.len().next_power_of_two();
+            self.staging.dyn_index_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dyn-ib"),
-                size: (self.dyn_index_cap * std::mem::size_of::<u32>()) as u64,
+                size: (self.staging.dyn_index_cap * std::mem::size_of::<u32>()) as u64,
                 usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -33,42 +33,42 @@ impl GpuState {
             .max(std::mem::size_of::<DrawUniforms>())
             .max(std::mem::size_of::<ShadowPassUniforms>())
             .max(std::mem::size_of::<UiUniforms>())
-            .next_multiple_of(self.uniform_stride as usize);
-        let needed_u = self.cpu_uniforms.len() + max_slot;
-        if needed_u > self.dyn_uniform_cap {
-            self.dyn_uniform_cap = needed_u.next_power_of_two();
-            self.dyn_uniform_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            .next_multiple_of(self.surface.uniform_stride as usize);
+        let needed_u = self.staging.cpu_uniforms.len() + max_slot;
+        if needed_u > self.staging.dyn_uniform_cap {
+            self.staging.dyn_uniform_cap = needed_u.next_power_of_two();
+            self.staging.dyn_uniform_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dyn-ub"),
-                size: self.dyn_uniform_cap as u64,
+                size: self.staging.dyn_uniform_cap as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let (spbg, lpbg, dubg, shbg, ubg) = Self::create_uniform_bind_groups(
                 &self.device,
-                &self.scene_pass_layout,
-                &self.light_pass_layout,
-                &self.draw_uniform_layout,
-                &self.shadow_pass_layout,
-                &self.ui_uniform_layout,
-                &self.shadow_array_view,
-                &self.sampler_shadow,
-                &self.sky_lut_view,
-                &self.sampler_sky_lut,
-                &self.dyn_uniform_buf,
+                &self.layouts.scene_pass_layout,
+                &self.layouts.light_pass_layout,
+                &self.layouts.draw_uniform_layout,
+                &self.layouts.shadow_pass_layout,
+                &self.layouts.ui_uniform_layout,
+                &self.shadows.shadow_array_view,
+                &self.samplers.sampler_shadow,
+                &self.sky.sky_lut_view,
+                &self.samplers.sampler_sky_lut,
+                &self.staging.dyn_uniform_buf,
             );
-            self.scene_pass_bg = spbg;
-            self.light_pass_bg = lpbg;
-            self.draw_uniform_bg = dubg;
-            self.shadow_pass_bg = shbg;
-            self.ui_uniform_bg = ubg;
+            self.staging.scene_pass_bg = spbg;
+            self.staging.light_pass_bg = lpbg;
+            self.staging.draw_uniform_bg = dubg;
+            self.staging.shadow_pass_bg = shbg;
+            self.staging.ui_uniform_bg = ubg;
         }
     }
 
     pub fn flush_passes(&mut self) {
-        if self.passes.is_empty() {
+        if self.staging.passes.is_empty() {
             return;
         }
-        if self.sky_lut_dirty
+        if self.sky.sky_lut_dirty
             || self
                 .passes
                 .iter()
@@ -77,23 +77,23 @@ impl GpuState {
             self.ensure_3d_ready();
         }
         self.ensure_dynamic_buffers();
-        if !self.cpu_vertices.is_empty() {
+        if !self.staging.cpu_vertices.is_empty() {
             self.queue.write_buffer(
-                &self.dyn_vertex_buf,
+                &self.staging.dyn_vertex_buf,
                 0,
-                bytemuck::cast_slice(&self.cpu_vertices),
+                bytemuck::cast_slice(&self.staging.cpu_vertices),
             );
         }
-        if !self.cpu_indices.is_empty() {
+        if !self.staging.cpu_indices.is_empty() {
             self.queue.write_buffer(
-                &self.dyn_index_buf,
+                &self.staging.dyn_index_buf,
                 0,
-                bytemuck::cast_slice(&self.cpu_indices),
+                bytemuck::cast_slice(&self.staging.cpu_indices),
             );
         }
-        if !self.cpu_uniforms.is_empty() {
+        if !self.staging.cpu_uniforms.is_empty() {
             self.queue
-                .write_buffer(&self.dyn_uniform_buf, 0, &self.cpu_uniforms);
+                .write_buffer(&self.staging.dyn_uniform_buf, 0, &self.staging.cpu_uniforms);
         }
 
         let mut encoder = self
@@ -102,11 +102,11 @@ impl GpuState {
                 label: Some("frame-encoder"),
             });
 
-        if self.sky_lut_dirty {
+        if self.sky.sky_lut_dirty {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky-lut-gen-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.sky_lut_view,
+                    view: &self.sky.sky_lut_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -119,10 +119,10 @@ impl GpuState {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            spass.set_pipeline(&self.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_sky_lut);
-            spass.set_bind_group(0, &self.sky_lut_gen_bg, &[]);
+            spass.set_pipeline(&self.pipelines.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_sky_lut);
+            spass.set_bind_group(0, &self.sky.sky_lut_gen_bg, &[]);
             spass.draw(0..3, 0..1);
-            self.sky_lut_dirty = false;
+            self.sky.sky_lut_dirty = false;
         }
 
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,10 +143,10 @@ impl GpuState {
 
         let mut profiler = self.profiler.take();
         if let Some(p) = &mut profiler {
-            p.current.dyn_verts = p.current.dyn_verts.saturating_add(self.cpu_vertices.len() as u32);
+            p.current.dyn_verts = p.current.dyn_verts.saturating_add(self.staging.cpu_vertices.len() as u32);
         }
 
-        let mut passes = std::mem::take(&mut self.passes);
+        let mut passes = std::mem::take(&mut self.staging.passes);
         for pass in &passes {
             match pass.kind {
                 PassKind::ShadowCascade(layer) => {
@@ -159,7 +159,7 @@ impl GpuState {
                         label: Some("csm-shadow-pass"),
                         color_attachments: &[],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &self.shadow_layer_views[layer],
+                            view: &self.shadows.shadow_layer_views[layer],
                             depth_ops: Some(wgpu::Operations {
                                 load: wgpu::LoadOp::Clear(1.0),
                                 store: wgpu::StoreOp::Store,
@@ -205,7 +205,7 @@ impl GpuState {
                                         .texture
                                         .as_ref()
                                         .map(|t| &t.inner)
-                                        .unwrap_or(&self.white_texture);
+                                        .unwrap_or(&self.ui.white_texture);
                                     (*alpha_test, *pass_offset, *draw_offset, tex, Some(mesh), None)
                                 }
                                 _ => continue,
@@ -213,9 +213,9 @@ impl GpuState {
 
                         if last_alpha_test != Some(alpha_test) {
                             rpass.set_pipeline(if alpha_test {
-                                &self.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_shadow_alpha
+                                &self.pipelines.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_shadow_alpha
                             } else {
-                                &self.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_shadow_opaque
+                                &self.pipelines.gpu_3d.as_ref().expect("3D GPU ready").pipelines.pipeline_shadow_opaque
                             });
                             last_alpha_test = Some(alpha_test);
                             last_pass_offset = None;
@@ -223,11 +223,11 @@ impl GpuState {
                             last_tex_ptr = None;
                         }
                         if last_pass_offset != Some(pass_offset) {
-                            rpass.set_bind_group(0, &self.shadow_pass_bg, &[pass_offset]);
+                            rpass.set_bind_group(0, &self.staging.shadow_pass_bg, &[pass_offset]);
                             last_pass_offset = Some(pass_offset);
                         }
                         if last_draw_offset != Some(draw_offset) {
-                            rpass.set_bind_group(1, &self.draw_uniform_bg, &[draw_offset]);
+                            rpass.set_bind_group(1, &self.staging.draw_uniform_bg, &[draw_offset]);
                             last_draw_offset = Some(draw_offset);
                         }
                         if alpha_test {
@@ -255,9 +255,9 @@ impl GpuState {
                             }
                         } else if let Some((first_index, index_count)) = dyn_range {
                             if last_vb != Some(VbState::Dynamic) {
-                                rpass.set_vertex_buffer(0, self.dyn_vertex_buf.slice(..));
+                                rpass.set_vertex_buffer(0, self.staging.dyn_vertex_buf.slice(..));
                                 rpass.set_index_buffer(
-                                    self.dyn_index_buf.slice(..),
+                                    self.staging.dyn_index_buf.slice(..),
                                     wgpu::IndexFormat::Uint32,
                                 );
                                 last_vb = Some(VbState::Dynamic);
@@ -272,8 +272,8 @@ impl GpuState {
                 }
                 PassKind::Ui2D => {
                     let load_color = if let Some(clear) = pass.clear_color_srgb {
-                        if self.output_hdr_active {
-                            let scale = f64::from(self.ui_paper_white_scale);
+                        if self.hdr.output_hdr_active {
+                            let scale = f64::from(self.hdr.ui_paper_white_scale);
                             wgpu::LoadOp::Clear(wgpu::Color {
                                 r: f64::from(srgb_to_linear_f32(clear.r)) * scale,
                                 g: f64::from(srgb_to_linear_f32(clear.g)) * scale,
@@ -288,18 +288,18 @@ impl GpuState {
                                 a: f64::from(clear.a),
                             })
                         }
-                    } else if !self.main_color_initialized {
+                    } else if !self.staging.main_color_initialized {
                         wgpu::LoadOp::Clear(wgpu::Color::BLACK)
                     } else {
                         wgpu::LoadOp::Load
                     };
-                    self.main_color_initialized = true;
+                    self.staging.main_color_initialized = true;
 
                     let ts_writes = profiler.as_mut().and_then(|p| p.alloc_span(ProfileSpanKind::Ui2D));
                     let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("ui2d-pass"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &self.output_target.output_color_view,
+                            view: &self.surface.output_target.output_color_view,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -329,15 +329,15 @@ impl GpuState {
                             continue;
                         };
                         if !pipeline_bound {
-                            rpass.set_pipeline(if self.output_hdr_active {
-                                &self.pipeline_ui2d_hdr
+                            rpass.set_pipeline(if self.hdr.output_hdr_active {
+                                &self.pipelines.pipeline_ui2d_hdr
                             } else {
-                                &self.pipeline_ui2d_sdr
+                                &self.pipelines.pipeline_ui2d_sdr
                             });
                             pipeline_bound = true;
                         }
                         if last_u_offset != Some(*uniform_offset) {
-                            rpass.set_bind_group(0, &self.ui_uniform_bg, &[*uniform_offset]);
+                            rpass.set_bind_group(0, &self.staging.ui_uniform_bg, &[*uniform_offset]);
                             last_u_offset = Some(*uniform_offset);
                         }
                         let tex_ptr = Arc::as_ptr(tex);
@@ -347,9 +347,9 @@ impl GpuState {
                             last_tex_ptr = Some(tex_ptr);
                         }
                         if !vb_bound {
-                            rpass.set_vertex_buffer(0, self.dyn_vertex_buf.slice(..));
+                            rpass.set_vertex_buffer(0, self.staging.dyn_vertex_buf.slice(..));
                             rpass.set_index_buffer(
-                                self.dyn_index_buf.slice(..),
+                                self.staging.dyn_index_buf.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
                             vb_bound = true;
@@ -362,8 +362,8 @@ impl GpuState {
                 }
                 PassKind::Scene3D { overlay } => {
                     let (color_view, resolve_target, depth_view, pipelines_3d) = {
-                        let gpu_3d = self.gpu_3d.as_ref().expect("3D GPU ready");
-                        let targets_3d = self.targets_3d.as_ref().expect("3D targets ready");
+                        let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
+                        let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
                         match pass.target {
                             TargetKind::Main => {
                                 if let Some(msaa_view) = &targets_3d.msaa_hdr_view {
@@ -450,10 +450,10 @@ impl GpuState {
                             rpass.set_scissor_rect(sx, sy, sw, sh);
                         }
 
-                        let gpu_3d = self.gpu_3d.as_ref().expect("3D GPU ready");
+                        let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
                         let rt_active_for_pass = pass.target == TargetKind::Main
                             && self.rt_reflections_active()
-                            && self.rt_scene.is_some()
+                            && self.rt.rt_scene.is_some()
                             && gpu_3d.pipelines.pipelines_main_rt.is_some();
 
                         let mut last_pipeline: Option<(PipelineKind, bool)> = None;
@@ -509,7 +509,7 @@ impl GpuState {
                                         .texture
                                         .as_ref()
                                         .map(|t| &t.inner)
-                                        .unwrap_or(&self.white_texture);
+                                        .unwrap_or(&self.ui.white_texture);
                                     (
                                         *pipeline,
                                         *use_rt,
@@ -581,13 +581,13 @@ impl GpuState {
                             match layout_group {
                                 LayoutGroup::Scene3D | LayoutGroup::Scene3DRt => {
                                     if last_pass_offset != Some(pass_offset) {
-                                        rpass.set_bind_group(0, &self.scene_pass_bg, &[pass_offset]);
+                                        rpass.set_bind_group(0, &self.staging.scene_pass_bg, &[pass_offset]);
                                         last_pass_offset = Some(pass_offset);
                                     }
                                     if last_draw_offset != Some(draw_offset) {
                                         rpass.set_bind_group(
                                             1,
-                                            &self.draw_uniform_bg,
+                                            &self.staging.draw_uniform_bg,
                                             &[draw_offset],
                                         );
                                         last_draw_offset = Some(draw_offset);
@@ -599,7 +599,7 @@ impl GpuState {
                                         last_tex_ptr = Some(tex_ptr);
                                     }
                                     if layout_group == LayoutGroup::Scene3DRt && !last_rt_bound {
-                                        if let Some(rt_scene) = &self.rt_scene {
+                                        if let Some(rt_scene) = &self.rt.rt_scene {
                                             rpass.set_bind_group(3, &rt_scene.bind_group, &[]);
                                             last_rt_bound = true;
                                         }
@@ -607,13 +607,13 @@ impl GpuState {
                                 }
                                 LayoutGroup::Sky => {
                                     if last_pass_offset != Some(pass_offset) {
-                                        rpass.set_bind_group(0, &self.scene_pass_bg, &[pass_offset]);
+                                        rpass.set_bind_group(0, &self.staging.scene_pass_bg, &[pass_offset]);
                                         last_pass_offset = Some(pass_offset);
                                     }
                                     if last_draw_offset != Some(draw_offset) {
                                         rpass.set_bind_group(
                                             1,
-                                            &self.draw_uniform_bg,
+                                            &self.staging.draw_uniform_bg,
                                             &[draw_offset],
                                         );
                                         last_draw_offset = Some(draw_offset);
@@ -622,7 +622,7 @@ impl GpuState {
                                 }
                                 LayoutGroup::Effects => {
                                     if last_pass_offset != Some(pass_offset) {
-                                        rpass.set_bind_group(0, &self.scene_pass_bg, &[pass_offset]);
+                                        rpass.set_bind_group(0, &self.staging.scene_pass_bg, &[pass_offset]);
                                         last_pass_offset = Some(pass_offset);
                                     }
                                     let tex_ptr = Arc::as_ptr(tex);
@@ -634,7 +634,7 @@ impl GpuState {
                                 }
                                 LayoutGroup::Mirror => {
                                     if last_pass_offset != Some(pass_offset) {
-                                        rpass.set_bind_group(0, &self.light_pass_bg, &[pass_offset]);
+                                        rpass.set_bind_group(0, &self.staging.light_pass_bg, &[pass_offset]);
                                         last_pass_offset = Some(pass_offset);
                                     }
                                     let tex_ptr = Arc::as_ptr(tex);
@@ -643,7 +643,7 @@ impl GpuState {
                                         rpass.set_bind_group(1, &*tex_bg, &[]);
                                         last_tex_ptr = Some(tex_ptr);
                                     }
-                                    let mask = mask_tex.as_ref().unwrap_or(&self.white_texture);
+                                    let mask = mask_tex.as_ref().unwrap_or(&self.ui.white_texture);
                                     let mask_ptr = Arc::as_ptr(mask);
                                     if last_mask_ptr != Some(mask_ptr) {
                                         let mask_bg = mask.bind_group.lock().unwrap_or_else(|e| e.into_inner());
@@ -706,9 +706,9 @@ impl GpuState {
                                 }
                             } else if let Some((first_index, index_count)) = dyn_range {
                                 if last_vb != Some(VbState::Dynamic) {
-                                    rpass.set_vertex_buffer(0, self.dyn_vertex_buf.slice(..));
+                                    rpass.set_vertex_buffer(0, self.staging.dyn_vertex_buf.slice(..));
                                     rpass.set_index_buffer(
-                                        self.dyn_index_buf.slice(..),
+                                        self.staging.dyn_index_buf.slice(..),
                                         wgpu::IndexFormat::Uint32,
                                     );
                                     last_vb = Some(VbState::Dynamic);
@@ -746,19 +746,19 @@ impl GpuState {
         self.profiler = profiler;
         self.queue.submit(std::iter::once(encoder.finish()));
         passes.clear();
-        self.passes = passes;
-        self.cpu_vertices.clear();
-        self.cpu_indices.clear();
-        self.cpu_uniforms.clear();
-        self.last_pass_uniform = None;
-        self.last_draw_uniform = None;
+        self.staging.passes = passes;
+        self.staging.cpu_vertices.clear();
+        self.staging.cpu_indices.clear();
+        self.staging.cpu_uniforms.clear();
+        self.staging.last_pass_uniform = None;
+        self.staging.last_draw_uniform = None;
     }
 
     pub fn readback_screen(&mut self) -> Image {
         self.flush_passes();
-        let w = self.output_target.width;
-        let h = self.output_target.height;
-        let bytes_per_pixel: u32 = if self.output_hdr_active { 8 } else { 4 };
+        let w = self.surface.output_target.width;
+        let h = self.surface.output_target.height;
+        let bytes_per_pixel: u32 = if self.hdr.output_hdr_active { 8 } else { 4 };
         let src_unpadded_row = w * bytes_per_pixel;
         let padded_row = src_unpadded_row.next_multiple_of(256);
         let buf_size = u64::from(padded_row) * u64::from(h);
@@ -775,7 +775,7 @@ impl GpuState {
             });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.output_target.output_color,
+                texture: &self.surface.output_target.output_color,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -806,8 +806,8 @@ impl GpuState {
         if rx.recv().ok().and_then(Result::ok).is_some()
             && let Ok(mapped) = slice.get_mapped_range()
         {
-            if self.output_hdr_active {
-                let scale = self.scene_paper_white_scale;
+            if self.hdr.output_hdr_active {
+                let scale = self.hdr.scene_paper_white_scale;
                 for row in 0..h as usize {
                     let src_start = row * padded_row as usize;
                     let dst_start = row * dst_row;
@@ -844,11 +844,11 @@ impl GpuState {
 
     pub fn present(&mut self) {
         self.flush_passes();
-        let frame = match self.surface.get_current_texture() {
+        let frame = match self.surface.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.surface_config);
+                self.surface.surface.configure(&self.device, &self.surface.surface_config);
                 return;
             }
             wgpu::CurrentSurfaceTexture::Timeout
@@ -880,12 +880,12 @@ impl GpuState {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(if self.output_hdr_active {
-                &self.pipeline_blit_hdr
+            rpass.set_pipeline(if self.hdr.output_hdr_active {
+                &self.pipelines.pipeline_blit_hdr
             } else {
-                &self.pipeline_blit_sdr
+                &self.pipelines.pipeline_blit_sdr
             });
-            rpass.set_bind_group(0, &self.output_target.output_blit_bg, &[]);
+            rpass.set_bind_group(0, &self.surface.output_target.output_blit_bg, &[]);
             rpass.draw(0..3, 0..1);
         }
         let do_ts_readback = profiler
@@ -894,15 +894,15 @@ impl GpuState {
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
         if let Some(p) = &mut profiler {
-            p.current.phys_width = self.output_target.width;
-            p.current.phys_height = self.output_target.height;
-            p.current.msaa_samples = self.hdr_msaa_samples;
-            p.current.rt_active = self.rt_reflections_active() && self.rt_scene.is_some();
-            p.current.hdr_active = self.output_hdr_active;
+            p.current.phys_width = self.surface.output_target.width;
+            p.current.phys_height = self.surface.output_target.height;
+            p.current.msaa_samples = self.surface.hdr_msaa_samples;
+            p.current.rt_active = self.rt_reflections_active() && self.rt.rt_scene.is_some();
+            p.current.hdr_active = self.hdr.output_hdr_active;
             p.finish_frame(&self.device, do_ts_readback);
         }
         self.profiler = profiler;
-        self.main_color_initialized = false;
+        self.staging.main_color_initialized = false;
         self.poll_3d_ready();
     }
 }

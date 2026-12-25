@@ -374,142 +374,174 @@ pub(super) struct Deferred3dGpu {
     lens_dirt_view: wgpu::TextureView,
 }
 
+pub(super) struct SwapchainState {
+    pub(super) surface: wgpu::Surface<'static>,
+    pub(super) surface_config: wgpu::SurfaceConfiguration,
+    pub(super) sdr_swapchain_format: wgpu::TextureFormat,
+    pub(super) hdr_msaa_samples: u32,
+    pub(super) uniform_stride: u32,
+    pub(super) output_target: OutputTarget,
+}
+
+pub(super) struct HdrState {
+    pub(super) hdr_supported: bool,
+    pub(super) display_hdr_enabled: bool,
+    pub(super) detected_peak_nits: f32,
+    pub(super) detected_sdr_white_nits: f32,
+    pub(super) display_hdr_config: HdrConfig,
+    pub(super) output_hdr_active: bool,
+    pub(super) output_format: wgpu::TextureFormat,
+    pub(super) effective_peak_nits: f32,
+    pub(super) effective_scene_paper_white_nits: f32,
+    pub(super) effective_ui_paper_white_nits: f32,
+    pub(super) scene_paper_white_scale: f32,
+    pub(super) ui_paper_white_scale: f32,
+    pub(super) peak_ratio: f32,
+}
+
+pub(super) struct BindGroupLayouts {
+    pub(super) texture_layout: wgpu::BindGroupLayout,
+    pub(super) scene_pass_layout: wgpu::BindGroupLayout,
+    pub(super) light_pass_layout: wgpu::BindGroupLayout,
+    pub(super) draw_uniform_layout: wgpu::BindGroupLayout,
+    pub(super) shadow_pass_layout: wgpu::BindGroupLayout,
+    pub(super) ui_uniform_layout: wgpu::BindGroupLayout,
+    pub(super) depth_resolve_layout: wgpu::BindGroupLayout,
+    pub(super) eye_adapt_layout: wgpu::BindGroupLayout,
+    pub(super) bloom_layout: wgpu::BindGroupLayout,
+    pub(super) lens_flare_layout: wgpu::BindGroupLayout,
+    pub(super) scene_post_layout: wgpu::BindGroupLayout,
+    pub(super) tonemap_layout: wgpu::BindGroupLayout,
+    pub(super) blit_layout: wgpu::BindGroupLayout,
+}
+
+pub(super) struct SamplerSet {
+    pub(super) sampler_linear_clamp: wgpu::Sampler,
+    pub(super) sampler_nearest_clamp: wgpu::Sampler,
+    pub(super) sampler_linear_repeat: wgpu::Sampler,
+    pub(super) sampler_mip_af16_clamp: wgpu::Sampler,
+    pub(super) sampler_mip_af16_repeat: wgpu::Sampler,
+    pub(super) sampler_shadow: wgpu::Sampler,
+    pub(super) sampler_sky_lut: wgpu::Sampler,
+}
+
+pub(super) struct ShadowResources {
+    #[allow(dead_code)]
+    pub(super) shadow_texture: wgpu::Texture,
+    pub(super) shadow_array_view: wgpu::TextureView,
+    pub(super) shadow_layer_views: [wgpu::TextureView; SHADOW_CASCADES as usize],
+}
+
+pub(super) struct SkyResources {
+    #[allow(dead_code)]
+    pub(super) sky_lut_texture: wgpu::Texture,
+    pub(super) sky_lut_view: wgpu::TextureView,
+    pub(super) trans_lut_texture: wgpu::Texture,
+    pub(super) ms_lut_texture: wgpu::Texture,
+    pub(super) sky_lut_uniform_buf: wgpu::Buffer,
+    pub(super) sky_lut_gen_bg: wgpu::BindGroup,
+    pub(super) sky_lut_dirty: bool,
+    pub(super) celestial_uniform_buf: wgpu::Buffer,
+}
+
+pub(super) struct PipelineCache {
+    pub(super) gpu_3d: Option<Deferred3dGpu>,
+    pub(super) gpu_3d_rx: Option<std::sync::mpsc::Receiver<Deferred3dGpu>>,
+    pub(super) pipeline_ui2d_sdr: wgpu::RenderPipeline,
+    pub(super) pipeline_ui2d_hdr: wgpu::RenderPipeline,
+    pub(super) pipeline_blit_sdr: wgpu::RenderPipeline,
+    pub(super) pipeline_blit_hdr: wgpu::RenderPipeline,
+}
+
+pub(super) struct UiResources {
+    pub(super) white_texture: Arc<GpuTexture>,
+    pub(super) debug_font: DebugFontAtlas,
+    pub(super) debug_font_texture: Arc<GpuTexture>,
+}
+
+pub(super) struct PostProcessResources {
+    pub(super) tonemap_uniform_buf: wgpu::Buffer,
+    pub(super) depth_resolve_uniform_buf: wgpu::Buffer,
+    pub(super) eye_adapt_uniform_buf: wgpu::Buffer,
+    pub(super) lens_uniform_buf: wgpu::Buffer,
+    pub(super) scene_post_uniform_buf: wgpu::Buffer,
+    pub(super) targets_3d: Option<Offscreen3dTargets>,
+    pub(super) lens_effects_enabled: bool,
+    pub(super) env_lens_override: Option<bool>,
+    pub(super) review_lens_override: Option<bool>,
+    pub(super) lens_tuning: LensTuningConfig,
+    pub(super) exposure_ping: usize,
+    pub(super) exposure_needs_reset: bool,
+    pub(super) prev_camera_vp: Option<glam::Mat4>,
+    pub(super) prev_camera_profile: Option<LensCameraProfile>,
+    pub(super) last_lens_telemetry: LensTelemetry,
+    pub(super) post_time_sec: f32,
+}
+
+pub(super) struct FrameStaging {
+    // Dynamic per-frame arenas (auto-grow as needed)
+    pub(super) dyn_vertex_buf: wgpu::Buffer,
+    pub(super) dyn_vertex_cap: usize,
+    pub(super) dyn_index_buf: wgpu::Buffer,
+    pub(super) dyn_index_cap: usize,
+    pub(super) dyn_uniform_buf: wgpu::Buffer,
+    pub(super) dyn_uniform_cap: usize,
+    pub(super) scene_pass_bg: wgpu::BindGroup,
+    pub(super) light_pass_bg: wgpu::BindGroup,
+    pub(super) draw_uniform_bg: wgpu::BindGroup,
+    pub(super) shadow_pass_bg: wgpu::BindGroup,
+    pub(super) ui_uniform_bg: wgpu::BindGroup,
+
+    // CPU staging for the current frame
+    pub(super) cpu_vertices: Vec<GpuVertex>,
+    pub(super) cpu_indices: Vec<u32>,
+    pub(super) cpu_uniforms: Vec<u8>,
+    pub(super) last_pass_uniform: Option<(PassUniforms, u32)>,
+    pub(super) last_draw_uniform: Option<(DrawUniforms, u32)>,
+    pub(super) passes: Vec<RecordedPass>,
+    pub(super) main_color_initialized: bool,
+}
+
+pub(super) struct ActivePassState {
+    pub(super) active_target: TargetKind,
+    pub(super) active_camera_mvp: Option<glam::Mat4>,
+    pub(super) active_camera_eye: Vec3,
+    pub(super) active_camera_fovy: f32,
+    pub(super) active_camera_z_near: f32,
+    pub(super) active_camera_z_far: f32,
+    pub(super) active_viewport: Option<[f32; 4]>,
+    pub(super) active_scissor: Option<[u32; 4]>,
+    pub(super) active_material: Option<Material>,
+    pub(super) active_lighting: LightingParams,
+    pub(super) active_lens_params: LensFrameParams,
+    pub(super) active_shadow_pass: Option<(usize, u32)>,
+}
+
+pub(super) struct RtResources {
+    pub(super) rt_supported: bool,
+    pub(super) rt_reflections_enabled: bool,
+    pub(super) env_rt_override: Option<bool>,
+    pub(super) rt_scene: Option<GpuRtScene>,
+    pub(super) next_rt_scene_id: u64,
+}
+
 pub(crate) struct GpuState {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    sdr_swapchain_format: wgpu::TextureFormat,
-    hdr_msaa_samples: u32,
-    uniform_stride: u32,
-
-    hdr_supported: bool,
-    display_hdr_enabled: bool,
-    detected_peak_nits: f32,
-    detected_sdr_white_nits: f32,
-    display_hdr_config: HdrConfig,
-    output_hdr_active: bool,
-    output_format: wgpu::TextureFormat,
-    effective_peak_nits: f32,
-    effective_scene_paper_white_nits: f32,
-    effective_ui_paper_white_nits: f32,
-    scene_paper_white_scale: f32,
-    ui_paper_white_scale: f32,
-    peak_ratio: f32,
-    tonemap_uniform_buf: wgpu::Buffer,
-    depth_resolve_uniform_buf: wgpu::Buffer,
-    eye_adapt_uniform_buf: wgpu::Buffer,
-    lens_uniform_buf: wgpu::Buffer,
-    scene_post_uniform_buf: wgpu::Buffer,
-
-    texture_layout: wgpu::BindGroupLayout,
-    scene_pass_layout: wgpu::BindGroupLayout,
-    light_pass_layout: wgpu::BindGroupLayout,
-    draw_uniform_layout: wgpu::BindGroupLayout,
-    shadow_pass_layout: wgpu::BindGroupLayout,
-    ui_uniform_layout: wgpu::BindGroupLayout,
-    depth_resolve_layout: wgpu::BindGroupLayout,
-    eye_adapt_layout: wgpu::BindGroupLayout,
-    bloom_layout: wgpu::BindGroupLayout,
-    lens_flare_layout: wgpu::BindGroupLayout,
-    scene_post_layout: wgpu::BindGroupLayout,
-    tonemap_layout: wgpu::BindGroupLayout,
-    blit_layout: wgpu::BindGroupLayout,
-
-    sampler_linear_clamp: wgpu::Sampler,
-    sampler_nearest_clamp: wgpu::Sampler,
-    sampler_linear_repeat: wgpu::Sampler,
-    sampler_mip_af16_clamp: wgpu::Sampler,
-    sampler_mip_af16_repeat: wgpu::Sampler,
-    sampler_shadow: wgpu::Sampler,
-    sampler_sky_lut: wgpu::Sampler,
-
-    #[allow(dead_code)]
-    shadow_texture: wgpu::Texture,
-    shadow_array_view: wgpu::TextureView,
-    shadow_layer_views: [wgpu::TextureView; SHADOW_CASCADES as usize],
-
-    #[allow(dead_code)]
-    sky_lut_texture: wgpu::Texture,
-    sky_lut_view: wgpu::TextureView,
-    trans_lut_texture: wgpu::Texture,
-    ms_lut_texture: wgpu::Texture,
-    sky_lut_uniform_buf: wgpu::Buffer,
-    sky_lut_gen_bg: wgpu::BindGroup,
-    sky_lut_dirty: bool,
-    celestial_uniform_buf: wgpu::Buffer,
-
-    gpu_3d: Option<Deferred3dGpu>,
-    gpu_3d_rx: Option<std::sync::mpsc::Receiver<Deferred3dGpu>>,
-
-    pipeline_ui2d_sdr: wgpu::RenderPipeline,
-    pipeline_ui2d_hdr: wgpu::RenderPipeline,
-    pipeline_blit_sdr: wgpu::RenderPipeline,
-    pipeline_blit_hdr: wgpu::RenderPipeline,
-
-    white_texture: Arc<GpuTexture>,
-    pub debug_font: DebugFontAtlas,
-    debug_font_texture: Arc<GpuTexture>,
-
-    output_target: OutputTarget,
-    targets_3d: Option<Offscreen3dTargets>,
+    surface: SwapchainState,
+    hdr: HdrState,
+    layouts: BindGroupLayouts,
+    samplers: SamplerSet,
+    shadows: ShadowResources,
+    sky: SkyResources,
+    pipelines: PipelineCache,
+    ui: UiResources,
+    post: PostProcessResources,
     render_targets: Vec<Option<GpuRenderTarget>>,
-
-    // Dynamic per-frame arenas (auto-grow as needed)
-    dyn_vertex_buf: wgpu::Buffer,
-    dyn_vertex_cap: usize,
-    dyn_index_buf: wgpu::Buffer,
-    dyn_index_cap: usize,
-    dyn_uniform_buf: wgpu::Buffer,
-    dyn_uniform_cap: usize,
-    scene_pass_bg: wgpu::BindGroup,
-    light_pass_bg: wgpu::BindGroup,
-    draw_uniform_bg: wgpu::BindGroup,
-    shadow_pass_bg: wgpu::BindGroup,
-    ui_uniform_bg: wgpu::BindGroup,
-
-    // CPU staging for the current frame
-    cpu_vertices: Vec<GpuVertex>,
-    cpu_indices: Vec<u32>,
-    cpu_uniforms: Vec<u8>,
-    last_pass_uniform: Option<(PassUniforms, u32)>,
-    last_draw_uniform: Option<(DrawUniforms, u32)>,
-    passes: Vec<RecordedPass>,
-    main_color_initialized: bool,
-
-    // Active state while recording
-    active_target: TargetKind,
-    active_camera_mvp: Option<glam::Mat4>,
-    active_camera_eye: Vec3,
-    active_camera_fovy: f32,
-    active_camera_z_near: f32,
-    active_camera_z_far: f32,
-    active_viewport: Option<[f32; 4]>,
-    active_scissor: Option<[u32; 4]>,
-    active_material: Option<Material>,
-    active_lighting: LightingParams,
-    active_lens_params: LensFrameParams,
-    active_shadow_pass: Option<(usize, u32)>,
-
-    // Optical & cinema post-processing (Parts 1 & 2 + live tuning)
-    lens_effects_enabled: bool,
-    env_lens_override: Option<bool>,
-    review_lens_override: Option<bool>,
-    lens_tuning: LensTuningConfig,
-    exposure_ping: usize,
-    exposure_needs_reset: bool,
-    prev_camera_vp: Option<glam::Mat4>,
-    prev_camera_profile: Option<LensCameraProfile>,
-    last_lens_telemetry: LensTelemetry,
-    post_time_sec: f32,
-
-    // Hardware ray tracing (Phase 4 — Reflections)
-    rt_supported: bool,
-    rt_reflections_enabled: bool,
-    env_rt_override: Option<bool>,
-    rt_scene: Option<GpuRtScene>,
-    next_rt_scene_id: u64,
+    staging: FrameStaging,
+    active: ActivePassState,
+    rt: RtResources,
 
     // Opt-in GPU profiler (CMR2_PROFILE=1, non-demo only)
     profiler: Option<GpuProfiler>,
@@ -526,50 +558,50 @@ struct BannerBuffers {
 
 impl GpuState {
     pub fn rt_supported(&self) -> bool {
-        self.rt_supported
+        self.rt.rt_supported
     }
 
     pub fn rt_active(&self) -> bool {
-        self.rt_reflections_active() && self.rt_scene.is_some()
+        self.rt_reflections_active() && self.rt.rt_scene.is_some()
     }
 
     pub fn rt_reflections_active(&self) -> bool {
-        if !self.rt_supported {
+        if !self.rt.rt_supported {
             return false;
         }
-        self.env_rt_override.unwrap_or(self.rt_reflections_enabled)
+        self.rt.env_rt_override.unwrap_or(self.rt.rt_reflections_enabled)
     }
 
     pub fn set_rt_reflections_enabled(&mut self, enabled: bool) {
-        self.rt_reflections_enabled = enabled;
+        self.rt.rt_reflections_enabled = enabled;
     }
 
     pub fn lens_effects_active(&self) -> bool {
-        if let Some(ov) = self.review_lens_override.or(self.env_lens_override) {
+        if let Some(ov) = self.post.review_lens_override.or(self.post.env_lens_override) {
             return ov;
         }
-        self.lens_effects_enabled && self.lens_tuning.enabled
+        self.post.lens_effects_enabled && self.post.lens_tuning.enabled
     }
 
     pub fn set_lens_effects_enabled(&mut self, enabled: bool) {
-        self.lens_effects_enabled = enabled;
+        self.post.lens_effects_enabled = enabled;
     }
 
     #[cfg(not(feature = "demo"))]
     pub fn set_lens_effects_review_override(&mut self, override_val: Option<bool>) {
-        self.review_lens_override = override_val;
+        self.post.review_lens_override = override_val;
     }
 
     pub fn lens_tuning_config(&self) -> LensTuningConfig {
-        self.lens_tuning
+        self.post.lens_tuning
     }
 
     pub fn set_lens_tuning_config(&mut self, config: LensTuningConfig) {
-        self.lens_tuning = config;
+        self.post.lens_tuning = config;
     }
 
     pub fn last_lens_telemetry(&self) -> LensTelemetry {
-        let mut t = self.last_lens_telemetry;
+        let mut t = self.post.last_lens_telemetry;
         if let Some(stats) = self.last_profile_stats() {
             t.post_process_ms = stats.post_process_ms;
         }
@@ -577,8 +609,8 @@ impl GpuState {
     }
 
     pub fn set_lens_params(&mut self, params: LensFrameParams) {
-        self.active_lens_params = params;
-        if let Some(last) = self.passes.last_mut()
+        self.active.active_lens_params = params;
+        if let Some(last) = self.staging.passes.last_mut()
             && last.target == TargetKind::Main
             && matches!(last.kind, PassKind::Scene3D { .. })
         {

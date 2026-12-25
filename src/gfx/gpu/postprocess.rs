@@ -10,16 +10,16 @@ impl GpuState {
     pub(super) fn upload_tonemap_uniforms(&self, post_params: [f32; 4], post_params2: [f32; 4]) {
         let u = TonemapUniforms {
             params: [
-                self.scene_paper_white_scale,
-                self.peak_ratio,
-                if self.output_hdr_active { 1.0 } else { 0.0 },
+                self.hdr.scene_paper_white_scale,
+                self.hdr.peak_ratio,
+                if self.hdr.output_hdr_active { 1.0 } else { 0.0 },
                 0.0,
             ],
             post_params,
             post_params2,
         };
         self.queue
-            .write_buffer(&self.tonemap_uniform_buf, 0, bytemuck::bytes_of(&u));
+            .write_buffer(&self.post.tonemap_uniform_buf, 0, bytemuck::bytes_of(&u));
     }
 
 
@@ -35,15 +35,15 @@ impl GpuState {
         let is_fullscreen_scene = !overlay && pass.viewport.is_none();
         let run_post = is_fullscreen_scene && self.lens_effects_active();
         let mut tonemap_use_post_hdr = false;
-        let mut tonemap_exp_idx = self.exposure_ping;
-        let out_w = self.output_target.width;
-        let out_h = self.output_target.height;
-        let gpu_3d = self.gpu_3d.as_ref().expect("3D GPU ready");
-        let targets_3d = self.targets_3d.as_ref().expect("3D targets ready");
+        let mut tonemap_exp_idx = self.post.exposure_ping;
+        let out_w = self.surface.output_target.width;
+        let out_h = self.surface.output_target.height;
+        let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
+        let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
 
         if run_post {
             let lp = pass.lens_params;
-            let t = *self.lens_tuning.profile(lp.profile);
+            let t = *self.post.lens_tuning.profile(lp.profile);
             let is_cockpit = if lp.profile == LensCameraProfile::Cockpit {
                 1.0_f32
             } else {
@@ -105,7 +105,7 @@ impl GpuState {
             let god_rays_eff = t.god_rays * elev_factor;
 
             let dt = lp.dt_sec.clamp(0.001, 0.1);
-            self.post_time_sec = (self.post_time_sec + dt) % 3600.0;
+            self.post.post_time_sec = (self.post.post_time_sec + dt) % 3600.0;
 
             let det = pass.camera_vp.determinant();
             let inv_vp = if det.is_finite() && det.abs() > 1e-8 {
@@ -171,7 +171,7 @@ impl GpuState {
                 params2: [
                     out_w as f32,
                     out_h as f32,
-                    self.post_time_sec,
+                    self.post.post_time_sec,
                     god_rays_eff,
                 ],
                 inv_vp: inv_vp.to_cols_array_2d(),
@@ -222,15 +222,15 @@ impl GpuState {
                 head_r_screen,
             };
             self.queue.write_buffer(
-                &self.lens_uniform_buf,
+                &self.post.lens_uniform_buf,
                 0,
                 bytemuck::bytes_of(&lens_u),
             );
 
-            let profile_changed = self.prev_camera_profile != Some(lp.profile);
+            let profile_changed = self.post.prev_camera_profile != Some(lp.profile);
             let cut = lp.camera_cut || profile_changed;
-            let dst_ping = 1 - self.exposure_ping;
-            let reset_exp = self.exposure_needs_reset || cut;
+            let dst_ping = 1 - self.post.exposure_ping;
+            let reset_exp = self.post.exposure_needs_reset || cut;
             let sky_luma = l.sky_ambient.dot(Vec3::new(0.2126, 0.7152, 0.0722));
             let night_t = ((sky_luma + l.sun_intensity * 0.5 - 0.06) / (0.28 - 0.06)).clamp(0.0, 1.0);
             let night_factor = 1.0 - night_t * night_t * (3.0 - 2.0 * night_t);
@@ -245,7 +245,7 @@ impl GpuState {
                 params2: [night_factor, 0.0, 0.0, 0.0],
             };
             self.queue.write_buffer(
-                &self.eye_adapt_uniform_buf,
+                &self.post.eye_adapt_uniform_buf,
                 0,
                 bytemuck::bytes_of(&eye_u),
             );
@@ -336,8 +336,8 @@ impl GpuState {
                 epass.set_bind_group(0, &targets_3d.eye_adapt_bgs[dst_ping], &[]);
                 epass.draw(0..3, 0..1);
             }
-            self.exposure_ping = dst_ping;
-            self.exposure_needs_reset = false;
+            self.post.exposure_ping = dst_ping;
+            self.post.exposure_needs_reset = false;
             tonemap_exp_idx = dst_ping;
 
             // 3. Bloom Downsample Pyramid (6 levels)
@@ -435,7 +435,7 @@ impl GpuState {
             }
 
             // 6. Optional Full-Res Spatial Cinema & Weather Pass (DoF, Motion Blur, Droplets, Heat Haze)
-            let has_prev_vp = !cut && self.prev_camera_vp.is_some();
+            let has_prev_vp = !cut && self.post.prev_camera_vp.is_some();
             let rain_eff = lp.rain_intensity.clamp(0.0, 1.0);
             let heat_eff = (t.heat_haze * lp.exhaust_heat.clamp(0.0, 1.0))
                 * if lp.exhaust_world_pos.is_some() { 1.0 } else { 0.0 };
@@ -448,7 +448,7 @@ impl GpuState {
                 let curr_to_prev = if has_prev_vp {
                     let det = pass.camera_vp.determinant();
                     if det.is_finite() && det.abs() > 1e-8 {
-                        self.prev_camera_vp
+                        self.post.prev_camera_vp
                 .expect("prev_camera_vp checked via is_some")
                 * pass.camera_vp.inverse()
                     } else {
@@ -478,7 +478,7 @@ impl GpuState {
                         pass.camera_z_near,
                         pass.camera_z_far,
                         aspect,
-                        self.post_time_sec,
+                        self.post.post_time_sec,
                     ],
                     dof_params: [
                         t.dof_strength,
@@ -495,7 +495,7 @@ impl GpuState {
                     exhaust_params: [ex_u, ex_v, ex_d, heat_eff],
                 };
                 self.queue.write_buffer(
-                    &self.scene_post_uniform_buf,
+                    &self.post.scene_post_uniform_buf,
                     0,
                     bytemuck::bytes_of(&sp_u),
                 );
@@ -536,26 +536,26 @@ impl GpuState {
                 ],
                 [t.auto_exposure.clamp(0.0, 4.0), 0.0, 0.0, 0.0],
             );
-            self.prev_camera_vp = Some(pass.camera_vp);
-            self.prev_camera_profile = Some(lp.profile);
-            self.last_lens_telemetry = LensTelemetry {
+            self.post.prev_camera_vp = Some(pass.camera_vp);
+            self.post.prev_camera_profile = Some(lp.profile);
+            self.post.last_lens_telemetry = LensTelemetry {
                 active_profile: lp.profile,
                 focus_distance_m: lp.focus_distance_m,
                 rain_intensity: rain_eff,
                 sun_visibility: lp.sun_visibility,
-                post_process_ms: self.last_lens_telemetry.post_process_ms,
+                post_process_ms: self.post.last_lens_telemetry.post_process_ms,
             };
         } else if !overlay {
             // Non-post-processed scene pass (lens effects disabled or reduced viewport):
             // reset tonemap post_params so previous fullscreen settings cannot leak.
             self.upload_tonemap_uniforms([0.0; 4], [0.0; 4]);
             if is_fullscreen_scene {
-                self.prev_camera_vp = None;
+                self.post.prev_camera_vp = None;
             }
         }
 
         let out_load = if overlay || pass.viewport.is_some() {
-            if self.main_color_initialized {
+            if self.staging.main_color_initialized {
                 wgpu::LoadOp::Load
             } else {
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK)
@@ -563,7 +563,7 @@ impl GpuState {
         } else {
             wgpu::LoadOp::Clear(wgpu::Color::BLACK)
         };
-        self.main_color_initialized = true;
+        self.staging.main_color_initialized = true;
         let ts_writes = profiler.as_mut().and_then(|p| p.alloc_span(ProfileSpanKind::Tonemap));
         let mut tpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if overlay {
@@ -572,7 +572,7 @@ impl GpuState {
                 "tonemap-pass"
             }),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.output_target.output_color_view,
+                view: &self.surface.output_target.output_color_view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -588,7 +588,7 @@ impl GpuState {
         if let Some([sx, sy, sw, sh]) = pass.scissor {
             tpass.set_scissor_rect(sx, sy, sw, sh);
         }
-        tpass.set_pipeline(match (self.output_hdr_active, overlay) {
+        tpass.set_pipeline(match (self.hdr.output_hdr_active, overlay) {
             (false, false) => &gpu_3d.pipelines.pipeline_tonemap_sdr,
             (false, true) => &gpu_3d.pipelines.pipeline_tonemap_overlay_sdr,
             (true, false) => &gpu_3d.pipelines.pipeline_tonemap_hdr,

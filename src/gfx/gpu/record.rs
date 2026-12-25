@@ -17,56 +17,56 @@ use super::{
 impl GpuState {
     fn target_dimensions(&self, target: TargetKind) -> (u32, u32) {
         match target {
-            TargetKind::Main => (self.output_target.width, self.output_target.height),
+            TargetKind::Main => (self.surface.output_target.width, self.surface.output_target.height),
             TargetKind::RenderTarget(id) => self
                 .render_targets
                 .get(id)
                 .and_then(Option::as_ref)
-                .map_or((self.output_target.width, self.output_target.height), |rt| {
+                .map_or((self.surface.output_target.width, self.surface.output_target.height), |rt| {
                     (rt.color_tex.width, rt.color_tex.height)
                 }),
         }
     }
 
     fn push_uniform<T: Pod>(&mut self, data: &T) -> u32 {
-        let offset = self.cpu_uniforms.len() as u32;
+        let offset = self.staging.cpu_uniforms.len() as u32;
         let bytes = bytemuck::bytes_of(data);
-        self.cpu_uniforms.extend_from_slice(bytes);
-        let stride = self.uniform_stride as usize;
+        self.staging.cpu_uniforms.extend_from_slice(bytes);
+        let stride = self.surface.uniform_stride as usize;
         let rem = bytes.len() % stride;
         if rem != 0 {
-            self.cpu_uniforms.resize(self.cpu_uniforms.len() + (stride - rem), 0);
+            self.staging.cpu_uniforms.resize(self.staging.cpu_uniforms.len() + (stride - rem), 0);
         }
         offset
     }
 
     fn push_pass_uniform(&mut self, data: PassUniforms) -> u32 {
-        if let Some((prev, offset)) = self.last_pass_uniform
+        if let Some((prev, offset)) = self.staging.last_pass_uniform
             && bytemuck::bytes_of(&prev) == bytemuck::bytes_of(&data)
         {
             return offset;
         }
         let offset = self.push_uniform(&data);
-        self.last_pass_uniform = Some((data, offset));
+        self.staging.last_pass_uniform = Some((data, offset));
         offset
     }
 
     fn push_draw_uniform(&mut self, data: DrawUniforms) -> u32 {
-        if let Some((prev, offset)) = self.last_draw_uniform
+        if let Some((prev, offset)) = self.staging.last_draw_uniform
             && bytemuck::bytes_of(&prev) == bytemuck::bytes_of(&data)
         {
             return offset;
         }
         let offset = self.push_uniform(&data);
-        self.last_draw_uniform = Some((data, offset));
+        self.staging.last_draw_uniform = Some((data, offset));
         offset
     }
 
     fn ensure_pass(&mut self, is_3d: bool) -> &mut RecordedPass {
-        let target = self.active_target;
-        let vp = if is_3d { self.active_viewport } else { None };
-        let sc = if is_3d { self.active_scissor } else { None };
-        let reuse = self.passes.last().is_some_and(|p| {
+        let target = self.active.active_target;
+        let vp = if is_3d { self.active.active_viewport } else { None };
+        let sc = if is_3d { self.active.active_scissor } else { None };
+        let reuse = self.staging.passes.last().is_some_and(|p| {
             let kind_matches = if is_3d {
                 matches!(p.kind, PassKind::Scene3D { .. })
             } else {
@@ -75,7 +75,7 @@ impl GpuState {
             p.target == target && kind_matches && p.viewport == vp && p.scissor == sc
         });
         if !reuse {
-            self.passes.push(RecordedPass {
+            self.staging.passes.push(RecordedPass {
                 target,
                 kind: if is_3d {
                     PassKind::Scene3D { overlay: true }
@@ -86,27 +86,27 @@ impl GpuState {
                 clear_depth: is_3d,
                 viewport: vp,
                 scissor: sc,
-                camera_vp: self.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
-                camera_pos: self.active_camera_eye,
-                camera_fovy: self.active_camera_fovy,
-                camera_z_near: self.active_camera_z_near,
-                camera_z_far: self.active_camera_z_far,
-                lens_params: self.active_lens_params,
-                lighting: self.active_lighting.clone(),
+                camera_vp: self.active.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
+                camera_pos: self.active.active_camera_eye,
+                camera_fovy: self.active.active_camera_fovy,
+                camera_z_near: self.active.active_camera_z_near,
+                camera_z_far: self.active.active_camera_z_far,
+                lens_params: self.active.active_lens_params,
+                lighting: self.active.active_lighting.clone(),
                 draws: Vec::new(),
             });
         }
-        self.passes
+        self.staging.passes
             .last_mut()
             .expect("render pass list is non-empty")
     }
 
     pub fn clear_background(&mut self, color: Color) {
-        let target = self.active_target;
-        let is_3d = self.active_camera_mvp.is_some();
-        let vp = if is_3d { self.active_viewport } else { None };
-        let sc = if is_3d { self.active_scissor } else { None };
-        if let Some(last) = self.passes.last_mut()
+        let target = self.active.active_target;
+        let is_3d = self.active.active_camera_mvp.is_some();
+        let vp = if is_3d { self.active.active_viewport } else { None };
+        let sc = if is_3d { self.active.active_scissor } else { None };
+        if let Some(last) = self.staging.passes.last_mut()
             && last.target == target
             && last.draws.is_empty()
         {
@@ -121,7 +121,7 @@ impl GpuState {
             last.scissor = sc;
             return;
         }
-        self.passes.push(RecordedPass {
+        self.staging.passes.push(RecordedPass {
             target,
             kind: if is_3d {
                 PassKind::Scene3D { overlay: false }
@@ -132,13 +132,13 @@ impl GpuState {
             clear_depth: true,
             viewport: vp,
             scissor: sc,
-            camera_vp: self.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
-            camera_pos: self.active_camera_eye,
-            camera_fovy: self.active_camera_fovy,
-            camera_z_near: self.active_camera_z_near,
-            camera_z_far: self.active_camera_z_far,
-            lens_params: self.active_lens_params,
-            lighting: self.active_lighting.clone(),
+            camera_vp: self.active.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
+            camera_pos: self.active.active_camera_eye,
+            camera_fovy: self.active.active_camera_fovy,
+            camera_z_near: self.active.active_camera_z_near,
+            camera_z_far: self.active.active_camera_z_far,
+            lens_params: self.active.active_lens_params,
+            lighting: self.active.active_lighting.clone(),
             draws: Vec::new(),
         });
     }
@@ -148,12 +148,12 @@ impl GpuState {
             Some(rt) => TargetKind::RenderTarget(rt.id),
             None => TargetKind::Main,
         };
-        self.active_target = target;
-        self.active_camera_mvp = Some(mvp);
-        self.active_camera_eye = cam.position;
-        self.active_camera_fovy = cam.fovy;
-        self.active_camera_z_near = cam.z_near.max(0.01);
-        self.active_camera_z_far = cam.z_far.max(cam.z_near + 1.0);
+        self.active.active_target = target;
+        self.active.active_camera_mvp = Some(mvp);
+        self.active.active_camera_eye = cam.position;
+        self.active.active_camera_fovy = cam.fovy;
+        self.active.active_camera_z_near = cam.z_near.max(0.01);
+        self.active.active_camera_z_far = cam.z_far.max(cam.z_near + 1.0);
         if let Some((vx, vy, vw, vh)) = cam.viewport {
             let (tw, th) = self.target_dimensions(target);
             let x0 = vx.clamp(0, tw.saturating_sub(1) as i32) as u32;
@@ -162,11 +162,11 @@ impl GpuState {
             let y1 = (vy + vh).clamp(y0 as i32 + 1, th as i32) as u32;
             let w = (x1 - x0).max(1);
             let h = (y1 - y0).max(1);
-            self.active_viewport = Some([x0 as f32, y0 as f32, w as f32, h as f32]);
-            self.active_scissor = Some([x0, y0, w, h]);
+            self.active.active_viewport = Some([x0 as f32, y0 as f32, w as f32, h as f32]);
+            self.active.active_scissor = Some([x0, y0, w, h]);
         } else {
-            self.active_viewport = None;
-            self.active_scissor = None;
+            self.active.active_viewport = None;
+            self.active.active_scissor = None;
         }
         // Reuse an immediately preceding empty clear_background pass on the same target
         // (drive.rs calls clear_background(sky) right before set_camera(&cam)), otherwise start
@@ -176,51 +176,51 @@ impl GpuState {
             .last()
             .is_some_and(|p| p.target == target && p.draws.is_empty() && p.clear_depth);
         if can_upgrade_empty_clear {
-            if let Some(last) = self.passes.last_mut() {
+            if let Some(last) = self.staging.passes.last_mut() {
                 let overlay = last.clear_color_srgb.is_none();
                 last.kind = PassKind::Scene3D { overlay };
-                last.viewport = self.active_viewport;
-                last.scissor = self.active_scissor;
+                last.viewport = self.active.active_viewport;
+                last.scissor = self.active.active_scissor;
                 last.camera_vp = mvp;
-                last.camera_pos = self.active_camera_eye;
+                last.camera_pos = self.active.active_camera_eye;
                 last.camera_fovy = cam.fovy;
-                last.camera_z_near = self.active_camera_z_near;
-                last.camera_z_far = self.active_camera_z_far;
-                last.lens_params = self.active_lens_params;
-                last.lighting = self.active_lighting.clone();
+                last.camera_z_near = self.active.active_camera_z_near;
+                last.camera_z_far = self.active.active_camera_z_far;
+                last.lens_params = self.active.active_lens_params;
+                last.lighting = self.active.active_lighting.clone();
             }
         } else {
-            self.passes.push(RecordedPass {
+            self.staging.passes.push(RecordedPass {
                 target,
                 kind: PassKind::Scene3D { overlay: true },
                 clear_color_srgb: None,
                 clear_depth: true,
-                viewport: self.active_viewport,
-                scissor: self.active_scissor,
+                viewport: self.active.active_viewport,
+                scissor: self.active.active_scissor,
                 camera_vp: mvp,
-                camera_pos: self.active_camera_eye,
+                camera_pos: self.active.active_camera_eye,
                 camera_fovy: cam.fovy,
-                camera_z_near: self.active_camera_z_near,
-                camera_z_far: self.active_camera_z_far,
-                lens_params: self.active_lens_params,
-                lighting: self.active_lighting.clone(),
+                camera_z_near: self.active.active_camera_z_near,
+                camera_z_far: self.active.active_camera_z_far,
+                lens_params: self.active.active_lens_params,
+                lighting: self.active.active_lighting.clone(),
                 draws: Vec::new(),
             });
         }
     }
 
     pub fn set_default_camera(&mut self) {
-        self.active_target = TargetKind::Main;
-        self.active_camera_mvp = None;
-        self.active_viewport = None;
-        self.active_scissor = None;
-        self.active_lens_params = LensFrameParams::default();
+        self.active.active_target = TargetKind::Main;
+        self.active.active_camera_mvp = None;
+        self.active.active_viewport = None;
+        self.active.active_scissor = None;
+        self.active.active_lens_params = LensFrameParams::default();
     }
 
     pub fn set_lighting(&mut self, params: LightingParams) {
-        self.active_lighting = params.clone();
-        if let Some(last) = self.passes.last_mut()
-            && last.target == self.active_target
+        self.active.active_lighting = params.clone();
+        if let Some(last) = self.staging.passes.last_mut()
+            && last.target == self.active.active_target
             && matches!(last.kind, PassKind::Scene3D { .. })
         {
             last.lighting = params;
@@ -231,7 +231,7 @@ impl GpuState {
         if trans_rgba16f.len() == (128 * 32 * 8) {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.trans_lut_texture,
+                    texture: &self.sky.trans_lut_texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -252,7 +252,7 @@ impl GpuState {
         if ms_rgba16f.len() == (32 * 32 * 8) {
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.ms_lut_texture,
+                    texture: &self.sky.ms_lut_texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -274,16 +274,16 @@ impl GpuState {
 
     pub fn update_sky_lut_gpu(&mut self, uniforms: super::super::types::SkyLutUniforms) {
         self.queue.write_buffer(
-            &self.sky_lut_uniform_buf,
+            &self.sky.sky_lut_uniform_buf,
             0,
             bytemuck::bytes_of(&uniforms),
         );
-        self.sky_lut_dirty = true;
+        self.sky.sky_lut_dirty = true;
     }
 
     pub fn set_celestial_uniforms(&mut self, uniforms: SkyCelestialUniforms) {
         self.queue.write_buffer(
-            &self.celestial_uniform_buf,
+            &self.sky.celestial_uniform_buf,
             0,
             bytemuck::bytes_of(&uniforms),
         );
@@ -309,8 +309,8 @@ impl GpuState {
             params: [0.0; 4],
         };
         let pass_offset = self.push_uniform(&u);
-        self.active_shadow_pass = Some((layer, pass_offset));
-        self.passes.push(RecordedPass {
+        self.active.active_shadow_pass = Some((layer, pass_offset));
+        self.staging.passes.push(RecordedPass {
             target: TargetKind::Main,
             kind: PassKind::ShadowCascade(layer),
             clear_color_srgb: None,
@@ -323,26 +323,26 @@ impl GpuState {
             camera_z_near: 0.1,
             camera_z_far: 1000.0,
             lens_params: LensFrameParams::default(),
-            lighting: self.active_lighting.clone(),
+            lighting: self.active.active_lighting.clone(),
             draws: Vec::new(),
         });
     }
 
     pub fn end_shadow_pass(&mut self) {
-        self.active_shadow_pass = None;
+        self.active.active_shadow_pass = None;
     }
 
     pub fn use_material(&mut self, mat: Option<Material>) {
-        self.active_material = mat;
+        self.active.active_material = mat;
     }
 
     fn current_scene_uniforms(
         &self,
         model: glam::Mat4,
     ) -> (PipelineKind, PassUniforms, DrawUniforms, Option<Arc<GpuTexture>>) {
-        let vp = self.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY);
-        let l = self.active_lighting;
-        let is_mirror = if matches!(self.active_target, TargetKind::RenderTarget(_)) {
+        let vp = self.active.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY);
+        let l = self.active.active_lighting;
+        let is_mirror = if matches!(self.active.active_target, TargetKind::RenderTarget(_)) {
             1.0
         } else {
             0.0
@@ -358,7 +358,7 @@ impl GpuState {
             bb_right,
             bb_fwd,
             mask,
-        ) = if let Some(mat) = &self.active_material {
+        ) = if let Some(mat) = &self.active.active_material {
             let s = mat.state.borrow();
             (
                 s.kind,
@@ -386,16 +386,16 @@ impl GpuState {
                 None,
             )
         };
-        let (pass_vp_w, pass_vp_h) = if let Some([_, _, w, h]) = self.active_viewport {
+        let (pass_vp_w, pass_vp_h) = if let Some([_, _, w, h]) = self.active.active_viewport {
             (w as f32, h as f32)
         } else {
-            match self.active_target {
-                TargetKind::Main => (self.output_target.width as f32, self.output_target.height as f32),
+            match self.active.active_target {
+                TargetKind::Main => (self.surface.output_target.width as f32, self.surface.output_target.height as f32),
                 TargetKind::RenderTarget(id) => self
                     .render_targets
                     .get(id)
                     .and_then(Option::as_ref)
-                    .map_or((self.output_target.width as f32, self.output_target.height as f32), |rt| {
+                    .map_or((self.surface.output_target.width as f32, self.surface.output_target.height as f32), |rt| {
                         (rt.color_tex.width as f32, rt.color_tex.height as f32)
                     }),
             }
@@ -405,9 +405,9 @@ impl GpuState {
             light_vp_0: l.light_vp[0].to_cols_array_2d(),
             light_vp_1: l.light_vp[1].to_cols_array_2d(),
             camera_pos: [
-                self.active_camera_eye.x,
-                self.active_camera_eye.y,
-                self.active_camera_eye.z,
+                self.active.active_camera_eye.x,
+                self.active.active_camera_eye.y,
+                self.active.active_camera_eye.z,
                 is_mirror,
             ],
             sun_dir: [l.sun_dir.x, l.sun_dir.y, l.sun_dir.z, l.sun_intensity],
@@ -592,7 +592,7 @@ impl GpuState {
         if indices.is_empty() || mesh.vertices.is_empty() {
             return;
         }
-        if let Some((_layer, pass_offset)) = self.active_shadow_pass {
+        if let Some((_layer, pass_offset)) = self.active.active_shadow_pass {
             let alpha_mode = self
                 .active_material
                 .as_ref()
@@ -607,19 +607,19 @@ impl GpuState {
                 flags: [alpha_mode.to_shader_flags(), 0, 0, 0],
             };
             let draw_offset = self.push_draw_uniform(draw_u);
-            let base_vertex = self.cpu_vertices.len() as u32;
-            self.cpu_vertices
+            let base_vertex = self.staging.cpu_vertices.len() as u32;
+            self.staging.cpu_vertices
                 .extend(mesh.vertices.iter().map(GpuVertex::from_vertex));
-            let first_index = self.cpu_indices.len() as u32;
-            self.cpu_indices
+            let first_index = self.staging.cpu_indices.len() as u32;
+            self.staging.cpu_indices
                 .extend(indices.iter().map(|&i| base_vertex + u32::from(i)));
             let index_count = indices.len() as u32;
             let tex = mesh
                 .texture
                 .as_ref()
                 .map(|t| t.inner.clone())
-                .unwrap_or_else(|| self.white_texture.clone());
-            if let Some(pass) = self.passes.last_mut() {
+                .unwrap_or_else(|| self.ui.white_texture.clone());
+            if let Some(pass) = self.staging.passes.last_mut() {
                 pass.draws.push(DrawCmd::ShadowDynamic {
                     alpha_test: alpha_mode.is_alpha_tested(),
                     pass_offset,
@@ -636,10 +636,10 @@ impl GpuState {
             .texture
             .as_ref()
             .map(|t| t.inner.clone())
-            .unwrap_or_else(|| self.white_texture.clone());
+            .unwrap_or_else(|| self.ui.white_texture.clone());
         let has_headlights =
-            self.active_lighting.car_headlight_l_intensity + self.active_lighting.car_headlight_r_intensity > 0.001;
-        let use_rt = matches!(self.active_target, TargetKind::Main)
+            self.active.active_lighting.car_headlight_l_intensity + self.active.active_lighting.car_headlight_r_intensity > 0.001;
+        let use_rt = matches!(self.active.active_target, TargetKind::Main)
             && draw_u.params[3] <= 0.5
             && (draw_u.params[2] >= 0.15 || has_headlights)
             && matches!(
@@ -650,11 +650,11 @@ impl GpuState {
             );
         let pass_offset = self.push_pass_uniform(pass_u);
         let draw_offset = self.push_draw_uniform(draw_u);
-        let base_vertex = self.cpu_vertices.len() as u32;
-        self.cpu_vertices
+        let base_vertex = self.staging.cpu_vertices.len() as u32;
+        self.staging.cpu_vertices
             .extend(mesh.vertices.iter().map(GpuVertex::from_vertex));
-        let first_index = self.cpu_indices.len() as u32;
-        self.cpu_indices
+        let first_index = self.staging.cpu_indices.len() as u32;
+        self.staging.cpu_indices
             .extend(indices.iter().map(|&i| base_vertex + u32::from(i)));
         let index_count = indices.len() as u32;
         self.ensure_pass(true).draws.push(DrawCmd::Dynamic3D {
@@ -673,7 +673,7 @@ impl GpuState {
         if mesh.inner.index_count == 0 {
             return;
         }
-        if let Some((_layer, pass_offset)) = self.active_shadow_pass {
+        if let Some((_layer, pass_offset)) = self.active.active_shadow_pass {
             let alpha_mode = self
                 .active_material
                 .as_ref()
@@ -688,7 +688,7 @@ impl GpuState {
                 flags: [alpha_mode.to_shader_flags(), 0, 0, 0],
             };
             let draw_offset = self.push_draw_uniform(draw_u);
-            if let Some(pass) = self.passes.last_mut() {
+            if let Some(pass) = self.staging.passes.last_mut() {
                 pass.draws.push(DrawCmd::ShadowStatic {
                     alpha_test: alpha_mode.is_alpha_tested(),
                     pass_offset,
@@ -700,8 +700,8 @@ impl GpuState {
         }
         let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model);
         let has_headlights =
-            self.active_lighting.car_headlight_l_intensity + self.active_lighting.car_headlight_r_intensity > 0.001;
-        let use_rt = matches!(self.active_target, TargetKind::Main)
+            self.active.active_lighting.car_headlight_l_intensity + self.active.active_lighting.car_headlight_r_intensity > 0.001;
+        let use_rt = matches!(self.active.active_target, TargetKind::Main)
             && draw_u.params[3] <= 0.5
             && (draw_u.params[2] >= 0.15 || has_headlights)
             && matches!(
@@ -726,7 +726,7 @@ impl GpuState {
         if index_count == 0 || self.cloth.is_none() {
             return;
         }
-        if self.active_shadow_pass.is_some() {
+        if self.active.active_shadow_pass.is_some() {
             return;
         }
         let (pipeline, pass_u, draw_u, _mask_tex) = self.current_scene_uniforms(glam::Mat4::IDENTITY);
@@ -795,10 +795,10 @@ impl GpuState {
         if indices.is_empty() || verts.is_empty() {
             return;
         }
-        let base_vertex = self.cpu_vertices.len() as u32;
-        self.cpu_vertices.extend_from_slice(verts);
-        let first_index = self.cpu_indices.len() as u32;
-        self.cpu_indices
+        let base_vertex = self.staging.cpu_vertices.len() as u32;
+        self.staging.cpu_vertices.extend_from_slice(verts);
+        let first_index = self.staging.cpu_indices.len() as u32;
+        self.staging.cpu_indices
             .extend(indices.iter().map(|&i| base_vertex + i));
         let index_count = indices.len() as u32;
 
@@ -821,21 +821,21 @@ impl GpuState {
             if let Some(DrawCmd::Dynamic2D {
                 index_count: prev_count,
                 ..
-            }) = self.passes.last_mut().and_then(|p| p.draws.last_mut())
+            }) = self.staging.passes.last_mut().and_then(|p| p.draws.last_mut())
             {
                 *prev_count += index_count;
                 return;
             }
         }
-        let ui_hdr_scale = if self.output_hdr_active {
-            self.ui_paper_white_scale
+        let ui_hdr_scale = if self.hdr.output_hdr_active {
+            self.hdr.ui_paper_white_scale
         } else {
             0.0
         };
         let uniform_offset = self.push_uniform(&UiUniforms {
             screen_size: [screen_w, screen_h, ui_hdr_scale, 0.0],
         });
-        self.active_target = TargetKind::Main;
+        self.active.active_target = TargetKind::Main;
         self.ensure_pass(false).draws.push(DrawCmd::Dynamic2D {
             uniform_offset,
             tex,
@@ -852,7 +852,7 @@ impl GpuState {
             GpuVertex { position: [x + w, y + h, 0.0], uv: [1.0, 1.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
             GpuVertex { position: [x, y + h, 0.0], uv: [0.0, 1.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
         ];
-        self.push_2d_tris(sw, sh, self.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
     }
 
     pub fn draw_rectangle_lines(
@@ -900,7 +900,7 @@ impl GpuState {
             GpuVertex { position: [x2 - nx, y2 - ny, 0.0], uv: [1.0, 1.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
             GpuVertex { position: [x1 - nx, y1 - ny, 0.0], uv: [0.0, 1.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
         ];
-        self.push_2d_tris(sw, sh, self.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
     }
 
     pub fn draw_circle(&mut self, sw: f32, sh: f32, cx: f32, cy: f32, r: f32, color: Color) {
@@ -929,7 +929,7 @@ impl GpuState {
             let next = if i + 1 == SEGS { 1 } else { (i + 2) as u32 };
             indices.extend_from_slice(&[0, (i + 1) as u32, next]);
         }
-        self.push_2d_tris(sw, sh, self.white_texture.clone(), &verts, &indices);
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &indices);
     }
 
     pub fn draw_texture_ex(
@@ -980,15 +980,15 @@ impl GpuState {
         let char_h = font_size * 0.72;
         let char_w = char_h * 0.68;
         let top_y = y - char_h * 0.85;
-        let aw = self.debug_font.width as f32;
-        let ah = self.debug_font.height as f32;
+        let aw = self.ui.debug_font.width as f32;
+        let ah = self.ui.debug_font.height as f32;
         let c = color.to_u8_array();
         let mut verts = Vec::with_capacity(text.chars().count() * 4);
         let mut indices = Vec::with_capacity(text.chars().count() * 6);
         let mut pen_x = x;
         for ch in text.chars() {
             if ch != ' ' {
-                let r = self.debug_font.glyph_rect(ch);
+                let r = self.ui.debug_font.glyph_rect(ch);
                 let u0 = r.x / aw;
                 let v0 = r.y / ah;
                 let u1 = (r.x + r.w) / aw;
@@ -1002,7 +1002,7 @@ impl GpuState {
             }
             pen_x += char_w;
         }
-        let font_tex = self.debug_font_texture.clone();
+        let font_tex = self.ui.debug_font_texture.clone();
         self.push_2d_tris(sw, sh, font_tex, &verts, &indices);
     }
 
