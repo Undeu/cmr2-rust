@@ -49,10 +49,10 @@ fn setup(slope: f64) -> (Terrain, Car, Axles) {
 fn setup_on_surface(slope: f64, surface: u16) -> (Terrain, Car, Axles) {
     let terrain = Terrain::new(CollisionMesh {
         vertices: vec![
-            [-2000.0, 2000.0, slope],
-            [2000.0, 2000.0, slope],
-            [-2000.0, -2000.0, -slope],
-            [2000.0, -2000.0, -slope],
+            [-2000.0, slope, -2000.0],
+            [2000.0, slope, -2000.0],
+            [-2000.0, -slope, 2000.0],
+            [2000.0, -slope, 2000.0],
         ],
         surfaces: [(surface, vec![[0, 1, 2], [1, 3, 2]])].into(),
     });
@@ -235,7 +235,7 @@ fn tarmac_206_controls_roll_pitch_and_repeated_bumps() {
     let bumps = Terrain::new(CollisionMesh {
         vertices: rows
             .into_iter()
-            .flat_map(|(z, height)| [[-5.0, -z, height], [5.0, -z, height]])
+            .flat_map(|(z, height)| [[-5.0, height, z], [5.0, height, z]])
             .collect(),
         surfaces: [(
             ASPHALT,
@@ -359,7 +359,7 @@ fn tarmac_stratos_controls_roll_pitch_bumps_and_balance() {
     let bumps = Terrain::new(CollisionMesh {
         vertices: rows
             .into_iter()
-            .flat_map(|(z, height)| [[-5.0, -z, height], [5.0, -z, height]])
+            .flat_map(|(z, height)| [[-5.0, height, z], [5.0, height, z]])
             .collect(),
         surfaces: [(
             ASPHALT,
@@ -882,12 +882,12 @@ fn reads_each_wheel_surface_on_its_own_side() {
     let (_, mut car, axles) = setup(0.0);
     let terrain = Terrain::new(CollisionMesh {
         vertices: vec![
-            [-10.0, 10.0, 0.0],
-            [0.0, 10.0, 0.0],
-            [10.0, 10.0, 0.0],
-            [-10.0, -10.0, 0.0],
-            [0.0, -10.0, 0.0],
-            [10.0, -10.0, 0.0],
+            [-10.0, 0.0, -10.0],
+            [0.0, 0.0, -10.0],
+            [10.0, 0.0, -10.0],
+            [-10.0, 0.0, 10.0],
+            [0.0, 0.0, 10.0],
+            [10.0, 0.0, 10.0],
         ],
         surfaces: [
             (13, vec![[1, 2, 4], [2, 5, 4]]),
@@ -1908,7 +1908,7 @@ fn each_wheel_follows_its_own_side_of_a_bump() {
     ];
     let vertices = rows
         .into_iter()
-        .flat_map(|(z, h)| [[-5.0, -z, 0.0], [0.0, -z, 0.0], [1.0, -z, h], [5.0, -z, h]])
+        .flat_map(|(z, h)| [[-5.0, 0.0, z], [0.0, 0.0, z], [1.0, h, z], [5.0, h, z]])
         .collect();
     let mut faces = Vec::new();
     for row in 0..(rows.len() - 1) {
@@ -1952,7 +1952,7 @@ fn controls_rebound_over_sharp_bumps() {
     let terrain = Terrain::new(CollisionMesh {
         vertices: rows
             .into_iter()
-            .flat_map(|(z, height)| [[-5.0, -z, height], [5.0, -z, height]])
+            .flat_map(|(z, height)| [[-5.0, height, z], [5.0, height, z]])
             .collect(),
         surfaces: [(13, faces)].into(),
     });
@@ -2175,17 +2175,17 @@ fn heavily_damaged_running_gear_settles_quietly_at_rest() {
 #[test]
 fn cambered_wheel_on_terrain_slope_seam_settles_at_rest() {
     let (_, _, axles) = setup(0.0);
-    // CollisionMesh vertices are [x, z, y] (Z-up HPC convention); Terrain::new reflects X.
+    // CollisionMesh vertices use native Y-up engine axes [x, y, z].
     let seam_x = -axles.wheels[0].hub.x as f64;
     let bank_slope = 12.0_f64.to_radians().tan();
     let mesh = CollisionMesh {
         vertices: vec![
-            [-20.0, -20.0, 0.0],
-            [seam_x, -20.0, 0.0],
-            [seam_x, 20.0, 0.0],
-            [-20.0, 20.0, 0.0],
-            [20.0, -20.0, (20.0 - seam_x) * bank_slope],
-            [20.0, 20.0, (20.0 - seam_x) * bank_slope],
+            [-20.0, 0.0, 20.0],
+            [seam_x, 0.0, 20.0],
+            [seam_x, 0.0, -20.0],
+            [-20.0, 0.0, -20.0],
+            [20.0, (20.0 - seam_x) * bank_slope, 20.0],
+            [20.0, (20.0 - seam_x) * bank_slope, -20.0],
         ],
         surfaces: std::collections::BTreeMap::from([
             (13, vec![[0, 1, 2], [0, 2, 3]]),
@@ -2500,7 +2500,7 @@ fn benchmark_load_transfer_metrics() {
         let bumps = Terrain::new(CollisionMesh {
             vertices: rows
                 .into_iter()
-                .flat_map(|(z, h)| [[-5.0, -z, h], [5.0, -z, h]])
+                .flat_map(|(z, h)| [[-5.0, h, z], [5.0, h, z]])
                 .collect(),
             surfaces: [(
                 surface,
@@ -2810,7 +2810,7 @@ fn virtual_work_load_transfer_stays_stable_at_120hz_on_bumps_and_landings() {
     let bumps = Terrain::new(CollisionMesh {
         vertices: rows
             .into_iter()
-            .flat_map(|(z, h)| [[-5.0, -z, h], [5.0, -z, h]])
+            .flat_map(|(z, h)| [[-5.0, h, z], [5.0, h, z]])
             .collect(),
         surfaces: [(
             ASPHALT,
@@ -3130,7 +3130,7 @@ fn gravel_rolling_bumps_limit_bounce_without_packing_down() {
     let terrain = Terrain::new(CollisionMesh {
         vertices: rows
             .iter()
-            .flat_map(|&(z, h)| [[-5.0, -z, h], [5.0, -z, h]])
+            .flat_map(|&(z, h)| [[-5.0, h, z], [5.0, h, z]])
             .collect(),
         surfaces: [(
             13,
