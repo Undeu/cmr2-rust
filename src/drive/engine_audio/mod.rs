@@ -1,6 +1,7 @@
 pub(super) mod acoustics;
 mod bank;
 mod calibration;
+mod camera_dsp;
 mod impact;
 mod spatial;
 mod tires;
@@ -28,6 +29,7 @@ use super::{
 };
 use crate::Result;
 pub(super) use bank::AudioSource;
+pub(in crate::drive) use camera_dsp::AudioCameraProfile;
 use bank::{EngineMixer, config::BankMode};
 use impact::{ImpactCommands, ImpactMixer};
 use spatial::CarSound;
@@ -47,6 +49,8 @@ struct AudioTarget {
     interior: AtomicU32,
     cone_angle_deg: AtomicU32,
     listener_distance_m: AtomicU32,
+    camera_profile: AtomicU32,
+    audio_cut: AtomicU32,
     transients: AtomicEngineTransients,
     tires: [AtomicU32; 4],
     impacts: ImpactCommands,
@@ -218,6 +222,8 @@ impl EngineAudio {
             interior: AtomicU32::new(0),
             cone_angle_deg: AtomicU32::new(15.0_f32.to_bits()),
             listener_distance_m: AtomicU32::new(4.0_f32.to_bits()),
+            camera_profile: AtomicU32::new(AudioCameraProfile::Exterior as u32),
+            audio_cut: AtomicU32::new(0),
             transients: AtomicEngineTransients::default(),
             tires: Default::default(),
             impacts: Default::default(),
@@ -266,6 +272,11 @@ impl EngineAudio {
         self.target
             .listener_distance_m
             .store(distance_m.max(0.0).to_bits(), Relaxed);
+    }
+
+    pub(super) fn set_camera_profile(&self, profile: AudioCameraProfile, cut: u32) {
+        self.target.camera_profile.store(profile as u32, Relaxed);
+        self.target.audio_cut.store(cut, Relaxed);
     }
 
     pub(super) fn update(
@@ -326,6 +337,8 @@ struct Renderer {
     binaural: bool,
     acoustics: Option<acoustics::Renderer>,
     acoustic_pose: Option<acoustics::Pose>,
+    camera_dsp: camera_dsp::CameraDsp,
+    last_audio_cut: u32,
 }
 
 impl Renderer {
@@ -365,6 +378,8 @@ impl Renderer {
             binaural,
             acoustics: Some(acoustics),
             acoustic_pose: None,
+            camera_dsp: camera_dsp::CameraDsp::new(sample_rate),
+            last_audio_cut: target.audio_cut.load(Relaxed),
         })
     }
 
@@ -375,6 +390,7 @@ impl Renderer {
         self.engine_smoothing = 1.0 - (-65.0 / sample_rate).exp();
         self.tire_smoothing = 1.0 - (-35.0 / sample_rate).exp();
         self.volume_smoothing = Self::volume_smoothing_coeff(sample_rate);
+        self.camera_dsp.set_sample_rate(sample_rate);
         target.acoustics.clear_cached_outputs();
         self.acoustics = None;
         self.acoustics = acoustics::Renderer::new(
@@ -422,6 +438,14 @@ impl Renderer {
             finite_or(f32::from_bits(target.cone_angle_deg.load(Relaxed)), 15.0).clamp(0.0, 180.0);
         let listener_distance_m =
             finite_or(f32::from_bits(target.listener_distance_m.load(Relaxed)), 4.0).max(0.0);
+        let camera_profile = AudioCameraProfile::from_u32(target.camera_profile.load(Relaxed));
+        let audio_cut = target.audio_cut.load(Relaxed);
+        if audio_cut != self.last_audio_cut {
+            self.last_audio_cut = audio_cut;
+            self.camera_dsp.on_cut(camera_profile);
+        } else {
+            self.camera_dsp.set_profile(camera_profile);
+        }
         let paused = throttle & 2 != 0;
         if let Ok(mut pending) = target.pending_bank.try_lock()
             && let Some(mut next) = pending.take()
@@ -520,6 +544,7 @@ impl Renderer {
                     reflections,
                     &mut frame,
                 );
+                self.camera_dsp.process_frame(&mut frame, self.channels);
                 Self::write_output_frame(
                     self.channels,
                     &mut self.smoothed_volume,
@@ -619,6 +644,8 @@ mod tests {
             interior: AtomicU32::new(0),
             cone_angle_deg: AtomicU32::new(15.0_f32.to_bits()),
             listener_distance_m: AtomicU32::new(4.0_f32.to_bits()),
+            camera_profile: AtomicU32::new(AudioCameraProfile::Exterior as u32),
+            audio_cut: AtomicU32::new(0),
             transients: AtomicEngineTransients::default(),
             tires: Default::default(),
             impacts: Default::default(),
@@ -643,6 +670,8 @@ mod tests {
             binaural: false,
             acoustics: None,
             acoustic_pose: None,
+            camera_dsp: camera_dsp::CameraDsp::new(48_000.0),
+            last_audio_cut: 0,
         };
         let mut out = Vec::new();
         renderer.render(128, &target, |s| out.push(s));
@@ -675,6 +704,8 @@ mod tests {
             binaural: false,
             acoustics: None,
             acoustic_pose: None,
+            camera_dsp: camera_dsp::CameraDsp::new(48_000.0),
+            last_audio_cut: 0,
         };
         let mut high = make_renderer(1.0);
         let mut low = make_renderer(0.1);
@@ -749,5 +780,64 @@ mod tests {
         // Confirm the signal actually saturated limit_peak (> 0.85 at volume 1.0).
         let max_high = out_high.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
         assert!(max_high > 0.85, "test signal did not hit limit_peak: {max_high}");
+    }
+
+    #[test]
+    fn volume_invariance_holds_for_all_camera_profiles() {
+        let sr = 48_000.0;
+        let coeff = Renderer::volume_smoothing_coeff(sr);
+        for profile in [
+            AudioCameraProfile::Exterior,
+            AudioCameraProfile::Cockpit,
+            AudioCameraProfile::Onboard,
+            AudioCameraProfile::ReplayTv,
+        ] {
+            let mut dsp_high = camera_dsp::CameraDsp::new(sr);
+            let mut dsp_low = camera_dsp::CameraDsp::new(sr);
+            dsp_high.on_cut(profile);
+            dsp_low.on_cut(profile);
+            let mut vol_high = 1.0_f32;
+            let mut vol_low = 0.1_f32;
+            let mut max_err = 0.0_f32;
+
+            for i in 0..2_048 {
+                let phase = i as f32 * 0.11;
+                let base = [
+                    1.8 * phase.sin(),
+                    -1.4 * (phase * 1.7).cos(),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ];
+                let mut f_high = base;
+                let mut f_low = base;
+                dsp_high.process_frame(&mut f_high, 2);
+                dsp_low.process_frame(&mut f_low, 2);
+
+                let mut out_h = [0.0_f32; 2];
+                let mut idx_h = 0usize;
+                Renderer::write_output_frame(2, &mut vol_high, coeff, &f_high, 1.0, &mut |s| {
+                    out_h[idx_h] = s;
+                    idx_h += 1;
+                });
+                let mut out_l = [0.0_f32; 2];
+                let mut idx_l = 0usize;
+                Renderer::write_output_frame(2, &mut vol_low, coeff, &f_low, 0.1, &mut |s| {
+                    out_l[idx_l] = s;
+                    idx_l += 1;
+                });
+
+                for ch in 0..2 {
+                    max_err = max_err.max((out_l[ch] - 0.1 * out_h[ch]).abs());
+                }
+            }
+            assert!(
+                max_err < 1e-5,
+                "volume invariance failed for {profile:?}: max_err={max_err}"
+            );
+        }
     }
 }

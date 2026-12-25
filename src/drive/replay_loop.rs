@@ -304,6 +304,21 @@ pub(super) fn step_replay_frame(
         ));
         let (cone_angle, listener_dist) = listener_cone_and_distance(recorded.pose(), eye);
         audio.set_listener_context(cockpit_view, cone_angle, listener_dist);
+        let audio_profile = if holding {
+            super::engine_audio::AudioCameraProfile::ReplayTv
+        } else {
+            match replay.camera() {
+                ReplayCamera::Tv => super::engine_audio::AudioCameraProfile::ReplayTv,
+                ReplayCamera::ChaseFar | ReplayCamera::ChaseNear => {
+                    super::engine_audio::AudioCameraProfile::Exterior
+                }
+                ReplayCamera::Cockpit => super::engine_audio::AudioCameraProfile::Cockpit,
+                ReplayCamera::Hood | ReplayCamera::Bumper => {
+                    super::engine_audio::AudioCameraProfile::Onboard
+                }
+            }
+        };
+        audio.set_camera_profile(audio_profile, session.audio_fx.audio_cut);
         let (car_audio, exhaust_sound) = if holding {
             (
                 CarAudio::from(&session.sim.car),

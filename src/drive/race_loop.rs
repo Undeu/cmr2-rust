@@ -813,6 +813,23 @@ pub(super) fn render_race_frame(
     if let Some(audio) = &session.audio_fx.audio {
         let (cone_angle, listener_dist) = listener_cone_and_distance(render_car.pose(), camera_eye);
         audio.set_listener_context(cockpit_view, cone_angle, listener_dist);
+        let audio_profile = if trackside_active {
+            super::engine_audio::AudioCameraProfile::ReplayTv
+        } else if session.camera.free_camera.is_active() {
+            super::engine_audio::AudioCameraProfile::Exterior
+        } else if cockpit_view {
+            super::engine_audio::AudioCameraProfile::Cockpit
+        } else if rear_view
+            || matches!(
+                camera_mode,
+                camera::CameraMode::Hood | camera::CameraMode::Bumper
+            )
+        {
+            super::engine_audio::AudioCameraProfile::Onboard
+        } else {
+            super::engine_audio::AudioCameraProfile::Exterior
+        };
+        audio.set_camera_profile(audio_profile, session.audio_fx.audio_cut);
     }
     let mut mirrors_enabled = session.camera.env_mirrors_enabled
         && !map_review_active
