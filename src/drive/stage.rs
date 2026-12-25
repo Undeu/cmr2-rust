@@ -4,7 +4,7 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::gfx::*;
+use crate::gfx::{Vec3, vec2, vec3};
 
 use crate::frontend::{RaceOverlay, RaceResult};
 use crate::gamepad::Gamepads;

@@ -1,6 +1,16 @@
-#[allow(unused_imports)]
-use super::*;
+use crate::Result;
+use crate::drive::props::PropTransform;
+use crate::drive::stage_model::{GroundMaterial, SceneryMaterial};
+use crate::drive::track_to_world;
+use crate::gfx::{
+    Mat4, Mesh, RtSceneBuilder, StaticMesh, Texture2D, Vec2, Vec3, Vec4, Vertex, WHITE,
+    draw_mesh, draw_static_mesh, vec2, vec3,
+};
+
+use super::car_mesh::car_image;
+
 pub(super) const DYNAMIC_SCENERY_BATCH: usize = 3_000;
+
 pub(super) struct Frustum {
     pub(super) planes: [Vec4; 6],
 }
@@ -70,6 +80,26 @@ pub(super) fn mirror_lod_culled(min: Vec3, max: Vec3, eye: Vec2) -> bool {
     dist > 25.0 && radius / dist < 0.015
 }
 
+#[inline]
+fn aabb_is_visible(
+    min: Vec3,
+    max: Vec3,
+    eye: Vec2,
+    max_distance: Option<f32>,
+    frustum: &Frustum,
+    mirror_lod: bool,
+) -> bool {
+    if let Some(limit) = max_distance
+        && eye.distance_squared(eye.clamp(min.xz(), max.xz())) >= limit * limit
+    {
+        return false;
+    }
+    if mirror_lod && mirror_lod_culled(min, max, eye) {
+        return false;
+    }
+    frustum.intersects_aabb(min, max)
+}
+
 impl SceneryBatch {
     #[inline]
     pub(super) fn has_moved_prop(&self, props: &[Option<PropTransform>]) -> bool {
@@ -81,71 +111,14 @@ impl SceneryBatch {
         }
     }
 
-    pub(super) fn update_props_for_shadows(&mut self, props: &[Option<PropTransform>]) {
+    fn update_prop_vertices(&mut self, props: &[Option<PropTransform>]) -> bool {
         if !self.has_moved_prop(props) {
             self.dynamic_min = self.min;
             self.dynamic_max = self.max;
-            return;
+            return false;
         }
         let SceneryMesh::Dynamic { mesh, .. } = &mut self.mesh else {
-            return;
-        };
-        let (mut min, mut max) = (self.min, self.max);
-        for PropVertex {
-            index,
-            prop,
-            original,
-            pole_stump,
-        } in &self.prop_vertices
-        {
-            let vertex = &mut mesh.vertices[*index];
-            if let Some(transform) = props[*prop].filter(|p| !(*pole_stump && p.detached)) {
-                let offset = original.aux.truncate();
-                vertex.position = transform.position
-                    + transform.axes * (original.position + offset - transform.origin);
-                vertex.aux = Vec4::new(0.0, 0.0, 0.0, original.aux.w);
-                vertex.normal = (transform.axes * original.normal).normalize_or_zero();
-                min = min.min(vertex.position);
-                max = max.max(vertex.position);
-            } else {
-                vertex.position = original.position;
-                vertex.aux = original.aux;
-                vertex.normal = original.normal;
-            }
-        }
-        self.dynamic_min = min;
-        self.dynamic_max = max;
-    }
-
-    pub(super) fn draw_if_visible(
-        &mut self,
-        props: &[Option<PropTransform>],
-        eye: Vec2,
-        max_distance: Option<f32>,
-        frustum: &Frustum,
-        mirror_lod: bool,
-    ) {
-        if !self.has_moved_prop(props) {
-            if let Some(limit) = max_distance
-                && eye.distance_squared(eye.clamp(self.min.xz(), self.max.xz())) >= limit * limit
-            {
-                return;
-            }
-            if mirror_lod && mirror_lod_culled(self.min, self.max, eye) {
-                return;
-            }
-            if !frustum.intersects_aabb(self.min, self.max) {
-                return;
-            }
-            match &self.mesh {
-                SceneryMesh::Static(mesh) | SceneryMesh::Dynamic { rest: mesh, .. } => {
-                    draw_static_mesh(mesh);
-                }
-            }
-            return;
-        }
-        let SceneryMesh::Dynamic { mesh, .. } = &mut self.mesh else {
-            return;
+            return false;
         };
         let (mut min, mut max) = (self.min, self.max);
         for PropVertex {
@@ -173,18 +146,45 @@ impl SceneryBatch {
         }
         self.dynamic_min = min;
         self.dynamic_max = max;
-        if let Some(limit) = max_distance
-            && eye.distance_squared(eye.clamp(min.xz(), max.xz())) >= limit * limit
-        {
+        true
+    }
+
+    pub(super) fn update_props_for_shadows(&mut self, props: &[Option<PropTransform>]) {
+        self.update_prop_vertices(props);
+    }
+
+    pub(super) fn draw_if_visible(
+        &mut self,
+        props: &[Option<PropTransform>],
+        eye: Vec2,
+        max_distance: Option<f32>,
+        frustum: &Frustum,
+        mirror_lod: bool,
+    ) {
+        if !self.update_prop_vertices(props) {
+            if !aabb_is_visible(self.min, self.max, eye, max_distance, frustum, mirror_lod) {
+                return;
+            }
+            match &self.mesh {
+                SceneryMesh::Static(mesh) | SceneryMesh::Dynamic { rest: mesh, .. } => {
+                    draw_static_mesh(mesh);
+                }
+            }
             return;
         }
-        if mirror_lod && mirror_lod_culled(min, max, eye) {
+        if !aabb_is_visible(
+            self.dynamic_min,
+            self.dynamic_max,
+            eye,
+            max_distance,
+            frustum,
+            mirror_lod,
+        ) {
             return;
         }
-        if !frustum.intersects_aabb(min, max) {
-            return;
+        if let SceneryMesh::Dynamic { mesh, .. } = &self.mesh {
+            draw_mesh(mesh);
         }
-        draw_mesh(mesh);
     }
 }
 
@@ -292,6 +292,49 @@ pub(super) fn stage_meshes(
     Ok((opaque, cutout))
 }
 
+fn build_scenery_vertices(
+    cell: &[crate::drive::stage_model::SceneryVertex],
+    retro: f32,
+    mut prop_vertices: Option<&mut Vec<PropVertex>>,
+) -> (Vec<Vertex>, Vec3, Vec3) {
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let vertices: Vec<_> = cell
+        .iter()
+        .enumerate()
+        .map(|(index, scenery)| {
+            let source = scenery.vertex;
+            let offset = scenery.billboard_offset.unwrap_or_default();
+            let r_xz = offset.xz().length();
+            min = min.min(vec3(
+                source.position.x - r_xz,
+                source.position.y + offset.y.min(0.0),
+                source.position.z - r_xz,
+            ));
+            max = max.max(vec3(
+                source.position.x + r_xz,
+                source.position.y + offset.y.max(0.0),
+                source.position.z + r_xz,
+            ));
+            let normal = scenery
+                .billboard_offset
+                .map_or_else(|| source.normal.normalize_or_zero(), |_| Vec3::Y);
+            let mut vertex = Vertex::lit(source.position, source.uv, WHITE, normal);
+            vertex.aux = offset.extend(retro);
+            if let (Some(out), Some(prop)) = (prop_vertices.as_deref_mut(), scenery.prop) {
+                out.push(PropVertex {
+                    index,
+                    prop,
+                    original: vertex,
+                    pole_stump: scenery.pole_stump,
+                });
+            }
+            vertex
+        })
+        .collect();
+    (vertices, min, max)
+}
+
 pub(super) fn scenery_meshes(
     materials: Vec<SceneryMaterial>,
     mut rt: Option<&mut RtSceneBuilder>,
@@ -307,32 +350,7 @@ pub(super) fn scenery_meshes(
         for ((_, _, double_sided), cell) in material.cells {
             let has_props = cell.iter().any(|s| s.prop.is_some());
             if !has_props {
-                let mut min = Vec3::splat(f32::INFINITY);
-                let mut max = Vec3::splat(f32::NEG_INFINITY);
-                let vertices: Vec<_> = cell
-                    .iter()
-                    .map(|scenery| {
-                        let source = scenery.vertex;
-                        let offset = scenery.billboard_offset.unwrap_or_default();
-                        let r_xz = offset.xz().length();
-                        min = min.min(vec3(
-                            source.position.x - r_xz,
-                            source.position.y + offset.y.min(0.0),
-                            source.position.z - r_xz,
-                        ));
-                        max = max.max(vec3(
-                            source.position.x + r_xz,
-                            source.position.y + offset.y.max(0.0),
-                            source.position.z + r_xz,
-                        ));
-                        let normal = scenery
-                            .billboard_offset
-                            .map_or_else(|| source.normal.normalize_or_zero(), |_| Vec3::Y);
-                        let mut vertex = Vertex::lit(source.position, source.uv, WHITE, normal);
-                        vertex.aux = offset.extend(retro);
-                        vertex
-                    })
-                    .collect();
+                let (vertices, min, max) = build_scenery_vertices(&cell, retro, None);
                 let indices: Vec<u32> = (0..vertices.len() as u32).collect();
                 if let Some(rt) = rt.as_deref_mut() {
                     rt.push_mesh(
@@ -361,42 +379,9 @@ pub(super) fn scenery_meshes(
                 continue;
             }
             for chunk in cell.chunks(DYNAMIC_SCENERY_BATCH * 3) {
-                let mut min = Vec3::splat(f32::INFINITY);
-                let mut max = Vec3::splat(f32::NEG_INFINITY);
                 let mut prop_vertices = Vec::new();
-                let vertices: Vec<_> = chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(index, scenery)| {
-                        let source = scenery.vertex;
-                        let offset = scenery.billboard_offset.unwrap_or_default();
-                        let r_xz = offset.xz().length();
-                        min = min.min(vec3(
-                            source.position.x - r_xz,
-                            source.position.y + offset.y.min(0.0),
-                            source.position.z - r_xz,
-                        ));
-                        max = max.max(vec3(
-                            source.position.x + r_xz,
-                            source.position.y + offset.y.max(0.0),
-                            source.position.z + r_xz,
-                        ));
-                        let normal = scenery
-                            .billboard_offset
-                            .map_or_else(|| source.normal.normalize_or_zero(), |_| Vec3::Y);
-                        let mut vertex = Vertex::lit(source.position, source.uv, WHITE, normal);
-                        vertex.aux = offset.extend(retro);
-                        if let Some(prop) = scenery.prop {
-                            prop_vertices.push(PropVertex {
-                                index,
-                                prop,
-                                original: vertex,
-                                pole_stump: scenery.pole_stump,
-                            });
-                        }
-                        vertex
-                    })
-                    .collect();
+                let (vertices, min, max) =
+                    build_scenery_vertices(chunk, retro, Some(&mut prop_vertices));
                 let indices_u32: Vec<u32> = (0..vertices.len() as u32).collect();
                 if let Some(rt) = rt.as_deref_mut() {
                     // Exclude movable/knockable props from the static RT TLAS so fallen signs,
@@ -446,4 +431,3 @@ pub(super) fn scenery_meshes(
     }
     Ok(meshes)
 }
-

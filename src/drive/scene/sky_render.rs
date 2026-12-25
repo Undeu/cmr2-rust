@@ -1,5 +1,18 @@
-#[allow(unused_imports)]
-use super::*;
+use std::io::Cursor;
+
+use image_dds::{ddsfile::Dds, image_from_dds};
+
+use crate::Result;
+use crate::drive::Stage;
+use crate::drive::astronomy::{HORIZON_BINS, HorizonProfile, PlanetState, load_star_catalog};
+use crate::drive::championship_calendar::ChampionshipCalendar;
+use crate::drive::stage_model::{GroundMaterial, HorizonMaterial, StageSky};
+use crate::gfx::{
+    Alpha, DrawFlags, Image, Mat4, Material, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vec4,
+    Vertex, WHITE, draw_mesh_with_model, draw_static_mesh_with_model, gl_use_material, vec2, vec3,
+};
+
+use super::scenery::stage_texture;
 
 pub(super) use crate::gfx::color_space::linear_to_srgb_rgb_u8 as linear_to_srgb_u8;
 
@@ -263,19 +276,22 @@ pub(super) fn horizon_bowl_profile_ry(
     (r, y)
 }
 
-pub(super) fn extract_horizon_crest_v(materials: &[HorizonMaterial], total_cols: usize) -> Vec<f32> {
-    let mat_count = materials.len();
-    if mat_count == 0 || total_cols == 0 {
-        return vec![0.0; total_cols];
-    }
-    let decoded: Vec<Option<image::RgbaImage>> = materials
+fn decode_horizon_images(materials: &[HorizonMaterial]) -> Vec<Option<image::RgbaImage>> {
+    materials
         .iter()
         .map(|mat| {
             let dds = Dds::read(Cursor::new(&mat.texture)).ok()?;
             image_from_dds(&dds, 0).ok()
         })
-        .collect();
-    if decoded.iter().all(Option::is_none) {
+        .collect()
+}
+
+fn extract_horizon_crest_v_from_decoded(
+    decoded: &[Option<image::RgbaImage>],
+    total_cols: usize,
+) -> Vec<f32> {
+    let mat_count = decoded.len();
+    if mat_count == 0 || total_cols == 0 || decoded.iter().all(Option::is_none) {
         return vec![0.0; total_cols];
     }
 
@@ -350,6 +366,12 @@ pub(super) fn extract_horizon_crest_v(materials: &[HorizonMaterial], total_cols:
     buf
 }
 
+#[cfg(test)]
+pub(super) fn extract_horizon_crest_v(materials: &[HorizonMaterial], total_cols: usize) -> Vec<f32> {
+    let decoded = decode_horizon_images(materials);
+    extract_horizon_crest_v_from_decoded(&decoded, total_cols)
+}
+
 pub(super) fn build_horizon_bowl_geometry(
     mat_count: usize,
     crest_v: &[f32],
@@ -413,17 +435,14 @@ pub(super) fn build_horizon_bowl_geometry(
     out
 }
 
-pub(super) fn build_horizon_profile(
-    materials: &[HorizonMaterial],
+fn build_horizon_profile_from_decoded(
+    decoded: &[Option<image::RgbaImage>],
     bowl_geoms: &[(Vec<Vertex>, Vec<u16>)],
     ref_eye: Vec3,
 ) -> HorizonProfile {
     let mut raw_bins = [0.0_f32; HORIZON_BINS];
-    for (mat, (verts, indices)) in materials.iter().zip(bowl_geoms.iter()) {
-        let Ok(dds) = Dds::read(Cursor::new(&mat.texture)) else {
-            continue;
-        };
-        let Ok(img) = image_from_dds(&dds, 0) else {
+    for (img_opt, (verts, indices)) in decoded.iter().zip(bowl_geoms.iter()) {
+        let Some(img) = img_opt.as_ref() else {
             continue;
         };
         let (w, h) = (img.width(), img.height());
@@ -471,6 +490,16 @@ pub(super) fn build_horizon_profile(
     HorizonProfile::from_bins(raw_bins)
 }
 
+#[cfg(test)]
+pub(super) fn build_horizon_profile(
+    materials: &[HorizonMaterial],
+    bowl_geoms: &[(Vec<Vertex>, Vec<u16>)],
+    ref_eye: Vec3,
+) -> HorizonProfile {
+    let decoded = decode_horizon_images(materials);
+    build_horizon_profile_from_decoded(&decoded, bowl_geoms, ref_eye)
+}
+
 impl SkyRender {
     pub(super) fn new(
         sky: Option<StageSky>,
@@ -479,7 +508,10 @@ impl SkyRender {
     ) -> Result<Self> {
         let (horizon_meshes, horizon_profile) = if let Some(sky) = sky {
             let (top_elev_deg, r_span_m) = horizon_bowl_params(stage);
-            let crest_v = extract_horizon_crest_v(&sky.horizon_meshes, HORIZON_TOTAL_COLS);
+            // Decode each horizon DDS texture once and reuse it for crest detection,
+            // skyline profile extraction, and GPU texture upload.
+            let decoded = decode_horizon_images(&sky.horizon_meshes);
+            let crest_v = extract_horizon_crest_v_from_decoded(&decoded, HORIZON_TOTAL_COLS);
             let bowl_geoms = build_horizon_bowl_geometry(
                 sky.horizon_meshes.len(),
                 &crest_v,
@@ -488,10 +520,28 @@ impl SkyRender {
                 r_span_m,
             );
             let ref_eye = vec3(bounds.center_xz.x, bounds.mean_y, bounds.center_xz.y);
-            let horizon_profile = build_horizon_profile(&sky.horizon_meshes, &bowl_geoms, ref_eye);
+            let horizon_profile =
+                build_horizon_profile_from_decoded(&decoded, &bowl_geoms, ref_eye);
             let mut meshes = Vec::with_capacity(sky.horizon_meshes.len());
-            for (mat, (vertices, indices)) in sky.horizon_meshes.into_iter().zip(bowl_geoms) {
-                let texture = stage_texture(&mat.texture, false)?;
+            for ((mat, decoded_img), (vertices, indices)) in sky
+                .horizon_meshes
+                .into_iter()
+                .zip(decoded)
+                .zip(bowl_geoms)
+            {
+                let texture = match decoded_img {
+                    Some(img) => {
+                        let width = img.width().try_into()?;
+                        let height = img.height().try_into()?;
+                        let gpu_img = Image {
+                            bytes: img.into_raw(),
+                            width,
+                            height,
+                        };
+                        Texture2D::from_image_3d(&gpu_img, false)
+                    }
+                    None => stage_texture(&mat.texture, false)?,
+                };
                 meshes.push(Mesh {
                     vertices,
                     indices,
@@ -549,15 +599,13 @@ impl SkyRender {
             }
             self.sky_material.set_fog_range(Vec2::ZERO);
             self.sky_material.set_spec_strength(0.0_f32);
-            self.sky_material.set_draw_flags(crate::gfx::DrawFlags::HORIZON);
-            self.sky_material
-                .set_alpha_mode(Alpha::Glass);
+            self.sky_material.set_draw_flags(DrawFlags::HORIZON);
+            self.sky_material.set_alpha_mode(Alpha::Glass);
             gl_use_material(&self.sky_material);
             for mesh in &self.horizon_meshes {
                 draw_mesh_with_model(mesh, Mat4::IDENTITY);
             }
-            self.sky_material.set_draw_flags(crate::gfx::DrawFlags::NONE);
+            self.sky_material.set_draw_flags(DrawFlags::NONE);
         }
     }
 }
-

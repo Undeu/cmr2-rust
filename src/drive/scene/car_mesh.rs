@@ -1,5 +1,19 @@
-#[allow(unused_imports)]
-use super::*;
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use image_dds::{ddsfile::Dds, image_from_dds};
+
+use crate::drive::damage::{ShellDeformation, ShellLayer, VehicleArchitecture};
+use crate::drive::obstacles::{CarCollider, PartMount};
+use crate::drive::panels::{PanelId, StrutRole};
+use crate::drive::suspension::Axles;
+use crate::gfx::{Alpha, Image, Mat4, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, vec2, vec3};
+use crate::{CarMaterials, Result};
+
+use super::{
+    Part, WHEEL_NAMES,
+    cockpit::{CockpitScene, load_installed_cockpit},
+};
 pub(super) fn part_spec_strength(part: &Part) -> f32 {
     if part.mount.wheel.is_some()
         || part.strut_role.is_some()

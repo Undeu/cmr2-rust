@@ -1,7 +1,14 @@
 use std::{collections::HashMap, io::Cursor, path::Path};
 
 use image_dds::{ddsfile::Dds, image_from_dds};
-use crate::gfx::*;
+use crate::gfx::{
+    Alpha, Camera3D, Color, DrawFlags, Image, LensCameraProfile, LensFrameParams, Mat4, Material,
+    Mesh, Quat, RtSceneBuilder, StaticMesh, Texture2D, Vec2, Vec3, Vec4, Vertex, WHITE,
+    begin_camera_pass, begin_mirror_pass, begin_shadow_pass, draw_mesh, draw_mesh_with_model,
+    draw_static_mesh, draw_static_mesh_with_model, end_mirror_pass, end_shadow_pass,
+    gl_use_material, mirror_textures, set_atmosphere_params, set_csm_params, set_sky_celestial,
+    set_sky_lut, vec2, vec3,
+};
 
 use crate::frontend::ViewDistance;
 use crate::{CarMaterials, Result, archive, decode, u16_at, u32_at};

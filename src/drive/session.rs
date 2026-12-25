@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::gfx::*;
-
 use crate::frontend::{RaceOverlay, RaceResult};
+use crate::gfx::{KeyCode, Vec3, is_key_down, is_key_pressed, rand, vec3};
+
 use super::{
     PersistentCarState, Stage, camera, damage, development, effects, engine_audio, exhaust,
     frame_log, map_sdk, obstacles, physics, props, replay, review, route, scene, setup, terrain,
@@ -10,7 +10,7 @@ use super::{
 use engine_audio::{CarAudio, EngineAudio};
 use exhaust::Exhaust;
 use frame_log::{FrameLog, SuspensionLog};
-use obstacles::{BillboardBasis, Obstacles};
+use obstacles::{BillboardBasis, CarPose, Obstacles};
 use physics::{Car, Controls};
 use props::Prop;
 use replay::{Replay, SavedReplay};
@@ -28,6 +28,17 @@ pub(super) fn bound_controls(keys: [KeyCode; 10]) -> Controls {
         steer: f32::from(active(keys[0])) - f32::from(active(keys[1])),
         ..Controls::default()
     }
+}
+
+pub(super) fn listener_cone_and_distance(car_pose: CarPose, eye: Vec3) -> (f32, f32) {
+    let local = car_pose.rotation.inverse() * (eye - car_pose.position);
+    let dist = local.length();
+    let angle = if dist > 1e-4 {
+        (-local.z / dist).clamp(-1.0, 1.0).acos().to_degrees()
+    } else {
+        15.0
+    };
+    (angle, dist)
 }
 
 pub(super) fn apply_step_impacts(
@@ -110,36 +121,48 @@ pub(super) fn camera_target(car: &Car) -> Vec3 {
     car.position + vec3(forward.x * 4.1, 0.35, forward.y * 4.1)
 }
 
-pub(super) struct DriveSession {
-    pub(super) terrain: Terrain,
-    pub(super) obstacles: Obstacles,
-    pub(super) props: Vec<Prop>,
-    pub(super) scene: Scene,
+pub(super) struct SimState {
     pub(super) spawn: Car,
     pub(super) car: Car,
     pub(super) previous_car: Car,
     pub(super) damage: damage::DamageState,
     pub(super) initial_shell_offsets: Vec<Vec3>,
+    pub(super) sim_clock_s: f32,
+    pub(super) elapsed: f32,
+    pub(super) off_track_timer: f32,
+    pub(super) initial_car: Option<PersistentCarState>,
+    pub(super) stage_label: String,
+    pub(super) setup: CarSetup,
+    pub(super) installed_stage: Option<Stage>,
+    pub(super) automated_review: bool,
+}
+
+pub(super) struct AudioFxState {
     pub(super) particles: effects::Effects,
     pub(super) exhaust: Exhaust,
     pub(super) exhaust_elapsed: f32,
     pub(super) audio: Option<EngineAudio>,
     pub(super) firework_sinks: Vec<rodio::Sink>,
-    pub(super) frame_log: Option<FrameLog>,
-    pub(super) suspension_log: Option<SuspensionLog>,
-    pub(super) f9_snaps: Option<frame_log::F9SnapRecorder>,
-    pub(super) sim_clock_s: f32,
+    pub(super) acoustic_enabled: bool,
+    pub(super) audio_cut: u32,
+    pub(super) previous_view: Option<(usize, bool, bool, bool, bool)>,
+}
+
+pub(super) struct CameraState {
     pub(super) eye: Vec3,
     pub(super) weather_eye: Vec3,
     pub(super) billboard: BillboardBasis,
-    pub(super) elapsed: f32,
-    pub(super) development_mode: bool,
-    pub(super) frametime_history: development::FrametimeHistory,
-    pub(super) damage_overlay: bool,
     pub(super) orbit: camera::Orbit,
     pub(super) head_motion: camera::CockpitHeadMotion,
     pub(super) free_camera: camera::FreeCamera,
     pub(super) last_camera_mode: camera::CameraMode,
+    pub(super) trackside: bool,
+    pub(super) last_camera_flags: (bool, bool, bool),
+    pub(super) trackside_eye: Vec3,
+    pub(super) env_mirrors_enabled: bool,
+}
+
+pub(super) struct ReplayState {
     pub(super) route: Option<Route>,
     pub(super) route_track: Option<map_sdk::RouteTrack>,
     pub(super) replay: Option<Replay>,
@@ -153,79 +176,101 @@ pub(super) struct DriveSession {
     pub(super) replay_started: bool,
     pub(super) finish_impacts: physics::Impacts,
     pub(super) review_loops: u32,
+}
+
+pub(super) struct DevState {
+    pub(super) frame_log: Option<FrameLog>,
+    pub(super) suspension_log: Option<SuspensionLog>,
+    pub(super) f9_snaps: Option<frame_log::F9SnapRecorder>,
+    pub(super) development_mode: bool,
+    pub(super) frametime_history: development::FrametimeHistory,
+    pub(super) damage_overlay: bool,
     pub(super) harnesses: review::ReviewHarnesses,
     #[cfg(not(feature = "demo"))]
     pub(super) map_review: Option<map_sdk::MapReview>,
-    pub(super) acoustic_enabled: bool,
-    pub(super) trackside: bool,
-    pub(super) audio_cut: u32,
-    pub(super) previous_view: Option<(usize, bool, bool, bool, bool)>,
-    pub(super) last_camera_flags: (bool, bool, bool),
-    pub(super) trackside_eye: Vec3,
-    pub(super) initial_car: Option<PersistentCarState>,
-    pub(super) stage_label: String,
-    pub(super) setup: CarSetup,
-    pub(super) installed_stage: Option<Stage>,
-    pub(super) env_mirrors_enabled: bool,
-    pub(super) automated_review: bool,
-    pub(super) off_track_timer: f32,}
+}
+
+pub(super) struct DriveSession {
+    pub(super) terrain: Terrain,
+    pub(super) obstacles: Obstacles,
+    pub(super) props: Vec<Prop>,
+    pub(super) scene: Scene,
+    pub(super) sim: SimState,
+    pub(super) audio_fx: AudioFxState,
+    pub(super) camera: CameraState,
+    pub(super) replay: ReplayState,
+    pub(super) dev: DevState,
+}
 
 impl DriveSession {
     pub(super) fn reset_stage(&mut self, race: &mut RaceOverlay<'_>) {
-        if let Some(log) = &mut self.suspension_log {
+        if let Some(log) = &mut self.dev.suspension_log {
             log.reset();
         }
-        if let Some(snaps) = &mut self.f9_snaps {
+        if let Some(snaps) = &mut self.dev.f9_snaps {
             snaps.reset();
         }
-        self.sim_clock_s = 0.0;
-        self.car = self.spawn;
-        self.previous_car = self.spawn;
+        self.sim.sim_clock_s = 0.0;
+        self.sim.car = self.sim.spawn;
+        self.sim.previous_car = self.sim.spawn;
         self.props.iter_mut().for_each(Prop::reset);
-        self.eye = chase_camera(&self.car, &self.terrain);
-        self.elapsed = 0.0;
-        self.exhaust_elapsed = 0.0;
-        self.off_track_timer = 0.0;
-        self.exhaust.reset();
-        if let Some(audio) = &self.audio {
+        self.camera.eye = chase_camera(&self.sim.car, &self.terrain);
+        self.sim.elapsed = 0.0;
+        self.audio_fx.exhaust_elapsed = 0.0;
+        self.sim.off_track_timer = 0.0;
+        self.audio_fx.exhaust.reset();
+        if let Some(audio) = &self.audio_fx.audio {
             audio.reset_transients();
         }
         self.scene.reset_exhaust();
         self.scene.reset_cloth();
-        if let Some(state) = &self.initial_car {
-            if state.shell_offsets.len() == self.initial_shell_offsets.len() {
+        if let Some(state) = &self.sim.initial_car {
+            if state.shell_offsets.len() == self.sim.initial_shell_offsets.len() {
                 self.scene.shell_mut().restore_offsets(&state.shell_offsets);
             } else {
                 self.scene
                     .shell_mut()
-                    .restore_offsets(&self.initial_shell_offsets);
+                    .restore_offsets(&self.sim.initial_shell_offsets);
             }
             self.scene
                 .panels_mut()
                 .apply_detached_flags(state.detached_panels);
-            self.damage = state.damage.clone();
-            self.particles.reset();
-            self.particles.set_broken_windows(state.broken_windows);
+            self.sim.damage = state.damage.clone();
+            self.audio_fx.particles.reset();
+            self.audio_fx
+                .particles
+                .set_broken_windows(state.broken_windows);
         } else {
             self.scene
                 .shell_mut()
-                .restore_offsets(&self.initial_shell_offsets);
+                .restore_offsets(&self.sim.initial_shell_offsets);
             self.scene.panels_mut().reset();
-            self.damage = damage::DamageState::new(self.damage.difficulty);
-            self.particles.reset();
+            self.sim.damage = damage::DamageState::new(self.sim.damage.difficulty);
+            self.audio_fx.particles.reset();
         }
-        self.damage.set_damage_spec(self.scene.damage_spec());
+        self.sim.damage.set_damage_spec(self.scene.damage_spec());
         self.scene.sync_panel_collider();
         self.scene.reset_mirrors();
-        self.head_motion.reset();
-        self.firework_sinks.clear();
-        self.orbit = camera::Orbit::default();
-        self.free_camera.exit();
-        if let Some(route) = &mut self.route {
+        self.camera.head_motion.reset();
+        self.audio_fx.firework_sinks.clear();
+        self.camera.orbit = camera::Orbit::default();
+        self.camera.free_camera.exit();
+        if let Some(route) = &mut self.replay.route {
             route.reset();
-            self.replay = Some(Replay::new(self.spawn));
+            self.replay.replay = Some(Replay::new(self.sim.spawn));
         }
         race.reset();
+    }
+
+    pub(super) fn reset_replay_effects(&mut self) {
+        reset_replay_effects(
+            &mut self.props,
+            &mut self.audio_fx.particles,
+            &mut self.scene,
+            &mut self.audio_fx.firework_sinks,
+            &mut self.audio_fx.exhaust_elapsed,
+            self.audio_fx.audio.as_ref(),
+        );
     }
 
     pub(super) fn update_audio(
@@ -236,23 +281,22 @@ impl DriveSession {
         accelerate: f32,
         race: &RaceOverlay<'_>,
     ) {
-        if let Some(audio) = &self.audio {
+        if let Some(audio) = &self.audio_fx.audio {
             if !reset {
                 audio.impacts(impacts);
             }
             audio.volume(if paused { 0.0 } else { race.effects() });
             audio.update(
-                CarAudio::from(&self.car),
-                self.exhaust.sound(),
+                CarAudio::from(&self.sim.car),
+                self.audio_fx.exhaust.sound(),
                 paused,
                 !reset
                     && race.countdown() != Some(0.0)
-                    && self.car.powertrain.holding_launch_rpm(accelerate),
+                    && self.sim.car.powertrain.holding_launch_rpm(accelerate),
             );
         }
     }
 }
-
 
 pub(super) fn reset_replay_effects(
     props: &mut [Prop],
@@ -349,4 +393,3 @@ pub(super) fn acoustic_camera(
 pub(super) fn billboard_basis(target: Vec3, eye: Vec3) -> BillboardBasis {
     BillboardBasis::new((target - eye).with_y(0.0).normalize_or_zero())
 }
-

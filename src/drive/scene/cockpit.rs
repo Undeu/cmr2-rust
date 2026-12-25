@@ -1,5 +1,14 @@
-#[allow(unused_imports)]
-use super::*;
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::drive::damage::ShellLayer;
+use crate::drive::obstacles::PartMount;
+use crate::drive::panels::StrutRole;
+use crate::drive::suspension::STEERING_LOCK;
+use crate::gfx::{Alpha, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, vec2, vec3};
+use crate::{Result, decode};
+
+use super::car_mesh::car_texture;
 pub(super) struct CockpitPart {
     pub(super) mesh: StaticMesh,
     pub(super) alpha: Alpha,
