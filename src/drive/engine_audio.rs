@@ -12,7 +12,7 @@ use std::{
         Arc, Mutex,
         atomic::{
             AtomicU32,
-            Ordering::{Acquire, Relaxed, Release},
+            Ordering::{AcqRel, Acquire, Relaxed, Release},
             fence,
         },
     },
@@ -30,7 +30,7 @@ use super::{
     engine::{IDLE_RPM, REDLINE_RPM},
     exhaust::{DetonationTrack, Exhaust, ExhaustSound, PLAYBACK_HZ, SHIFT_POP, analyze_bank},
     physics::{Car, Impacts, TireContact},
-    terrain::{SurfaceKind, is_road},
+    terrain::SurfaceKind,
 };
 use crate::{Result, archive, decode, field, u16_at, u32_at};
 use impact::{ImpactCommands, ImpactMixer};
@@ -115,6 +115,7 @@ impl AtomicEngineTransients {
     fn publish(&self, limiter: u32, exhaust: ExhaustSound) {
         let s = self.seq.load(Relaxed);
         self.seq.store(s.wrapping_add(1), Release);
+        fence(AcqRel);
         self.limiter.store(limiter, Relaxed);
         self.detonation.store(exhaust.detonation, Relaxed);
         self.chatter.store(exhaust.chatter, Relaxed);
@@ -124,6 +125,7 @@ impl AtomicEngineTransients {
     fn reset(&self) {
         let s = self.seq.load(Relaxed);
         self.seq.store(s.wrapping_add(1), Release);
+        fence(AcqRel);
         self.limiter.store(0, Relaxed);
         self.detonation.store(0, Relaxed);
         self.chatter.store(0, Relaxed);
@@ -160,10 +162,17 @@ impl AtomicEngineTransients {
 
 pub(super) struct EngineAudio {
     #[cfg(windows)]
-    _stream: wasapi::Stream,
+    _stream: Option<wasapi::Stream>,
     #[cfg(not(windows))]
-    _stream: cpal::Stream,
+    _stream: Option<cpal::Stream>,
     target: Arc<AudioTarget>,
+}
+
+impl Drop for EngineAudio {
+    fn drop(&mut self) {
+        drop(self._stream.take());
+        self.target.acoustics.clear_cached_outputs();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -674,7 +683,7 @@ impl EngineAudio {
         #[cfg(not(windows))]
         let stream = start_cpal(mixer, target.clone(), exhaust_pan)?;
         Ok(Self {
-            _stream: stream,
+            _stream: Some(stream),
             target,
         })
     }
@@ -878,6 +887,7 @@ impl Renderer {
         self.sample_rate = sample_rate;
         self.engine_smoothing = 1.0 - (-65.0 / sample_rate).exp();
         self.tire_smoothing = 1.0 - (-35.0 / sample_rate).exp();
+        target.acoustics.clear_cached_outputs();
         self.acoustics = None;
         self.acoustics = acoustics::Renderer::new(
             self.geometry.clone(),
@@ -969,37 +979,12 @@ impl Renderer {
             }
         });
         let tire_levels = tires.map(|contact| {
-            let kind = SurfaceKind::from_id(contact.surface);
-            let road = is_road(contact.surface)
-                && !matches!(
-                    kind,
-                    SurfaceKind::Ice | SurfaceKind::PackedSnow | SurfaceKind::GrainySnow
-                );
-            let slip = contact.slip_speed;
-            let gain = if road {
-                ramp(slip, 3.0, 10.0)
-            } else {
-                ramp(slip, 0.75, 8.0)
-            };
-            let gain = gain * ramp(speed, 3.0, 16.0);
-            let (layer, level) = if road {
-                // Use the stone/rock squeal sample (25_o00.wav, layer 5) on asphalt as well.
-                let layer = if kind == SurfaceKind::Asphalt { 5 } else { 0 };
-                (layer, 0.38 * gain)
-            } else {
-                let rolling = 0.15 * ramp(contact.rolling_speed, 1.5, 25.0);
-                let layer = match kind {
-                    SurfaceKind::Ice | SurfaceKind::GrainySnow => 2,
-                    SurfaceKind::PackedSnow => 3,
-                    SurfaceKind::SnowBank | SurfaceKind::SnowField | SurfaceKind::SnowScrub => 4,
-                    SurfaceKind::Rock => 5,
-                    _ => 1,
-                };
-                (layer, rolling + (0.49 - rolling) * gain)
-            };
-            let mut levels = [0.0; TIRE_SAMPLES.len()];
-            levels[layer] = level;
-            levels
+            tire_surface_levels(
+                SurfaceKind::from_id(contact.surface),
+                contact.slip_speed,
+                contact.rolling_speed,
+                speed,
+            )
         });
         let tire_step = BASE_FREQUENCY * (0.78 + 0.40 * ramp(speed, 0.0, 110.0)) / rate;
         for _ in 0..frames {
@@ -1038,6 +1023,55 @@ impl Renderer {
             }
         }
     }
+}
+
+fn tire_surface_levels(
+    kind: SurfaceKind,
+    slip_speed: f32,
+    rolling_speed: f32,
+    speed: f32,
+) -> [f32; TIRE_SAMPLES.len()] {
+    let hard_road = matches!(kind, SurfaceKind::Asphalt | SurfaceKind::Road);
+    let gain = if hard_road {
+        ramp(slip_speed, 3.0, 10.0)
+    } else {
+        ramp(slip_speed, 0.75, 8.0)
+    };
+    let gain = gain * ramp(speed, 3.0, 16.0);
+    let (layer, level) = match kind {
+        SurfaceKind::Asphalt => (5, 0.38 * gain),
+        SurfaceKind::Road => (0, 0.38 * gain),
+        SurfaceKind::Ice | SurfaceKind::GrainySnow => {
+            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
+            (2, rolling + (0.49 - rolling) * gain)
+        }
+        SurfaceKind::PackedSnow => {
+            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
+            (3, rolling + (0.49 - rolling) * gain)
+        }
+        SurfaceKind::SnowBank | SurfaceKind::SnowField | SurfaceKind::SnowScrub => {
+            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
+            (4, rolling + (0.49 - rolling) * gain)
+        }
+        SurfaceKind::Rock => {
+            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
+            (5, rolling + (0.49 - rolling) * gain)
+        }
+        SurfaceKind::Gravel
+        | SurfaceKind::Soil
+        | SurfaceKind::SoilGrassEdge
+        | SurfaceKind::Grass
+        | SurfaceKind::Mud
+        | SurfaceKind::ShallowWater
+        | SurfaceKind::DeepWater
+        | SurfaceKind::Default => {
+            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
+            (1, rolling + (0.49 - rolling) * gain)
+        }
+    };
+    let mut levels = [0.0; TIRE_SAMPLES.len()];
+    levels[layer] = level;
+    levels
 }
 
 #[derive(Clone)]
@@ -3087,5 +3121,53 @@ mod tests {
         assert!(out.iter().all(|s| s.is_finite()));
         assert!(target.pending_bank.lock().unwrap().is_none());
         assert!(target.retired_bank.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn tire_surface_levels_classifies_all_17_surface_kinds() {
+        let cases = [
+            (SurfaceKind::Asphalt, 5, false),
+            (SurfaceKind::Road, 0, false),
+            (SurfaceKind::Gravel, 1, true),
+            (SurfaceKind::Soil, 1, true),
+            (SurfaceKind::SoilGrassEdge, 1, true),
+            (SurfaceKind::Grass, 1, true),
+            (SurfaceKind::Rock, 5, true),
+            (SurfaceKind::PackedSnow, 3, true),
+            (SurfaceKind::GrainySnow, 2, true),
+            (SurfaceKind::Ice, 2, true),
+            (SurfaceKind::SnowBank, 4, true),
+            (SurfaceKind::SnowField, 4, true),
+            (SurfaceKind::SnowScrub, 4, true),
+            (SurfaceKind::Mud, 1, true),
+            (SurfaceKind::ShallowWater, 1, true),
+            (SurfaceKind::DeepWater, 1, true),
+            (SurfaceKind::Default, 1, true),
+        ];
+        assert_eq!(cases.len(), 17);
+        for (kind, expected_layer, has_rolling) in cases {
+            let rolling_only = tire_surface_levels(kind, 0.0, 20.0, 20.0);
+            if has_rolling {
+                assert!(
+                    rolling_only[expected_layer] > 0.0,
+                    "{kind:?} should emit rolling noise on layer {expected_layer}"
+                );
+            } else {
+                assert_eq!(
+                    rolling_only[expected_layer], 0.0,
+                    "{kind:?} should stay silent without slip"
+                );
+            }
+            for (layer, &level) in rolling_only.iter().enumerate() {
+                if layer != expected_layer {
+                    assert_eq!(level, 0.0, "{kind:?} leaked onto layer {layer}");
+                }
+            }
+            let with_slip = tire_surface_levels(kind, 12.0, 20.0, 20.0);
+            assert!(
+                with_slip[expected_layer] > rolling_only[expected_layer],
+                "{kind:?} should increase on slip"
+            );
+        }
     }
 }

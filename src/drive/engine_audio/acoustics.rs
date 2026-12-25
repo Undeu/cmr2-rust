@@ -202,6 +202,13 @@ pub(super) struct Exchange {
     reflections: Mutex<Option<(u32, ReflectionPaths)>>,
 }
 
+impl Exchange {
+    pub(super) fn clear_cached_outputs(&self) {
+        *self.paths.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.reflections.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 struct Simulation {
     simulator: steam::Simulator<
         steam::DefaultRayTracer,
@@ -405,6 +412,7 @@ impl Worker {
                     }
                     thread::park_timeout(TICK.saturating_sub(start.elapsed()));
                 }
+                exchange.clear_cached_outputs();
             })?;
         Ok(Self {
             stop,

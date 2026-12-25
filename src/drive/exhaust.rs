@@ -308,6 +308,7 @@ pub(super) struct Exhaust {
     overrun_gap: f32,
     last_overrun_sample: u32,
     overrun_gain: u8,
+    overrun_first_pop: bool,
     remaining: f32,
     sample: u32,
     voice_elapsed_s: f32,
@@ -351,6 +352,7 @@ impl Exhaust {
             overrun_gap: 0.0,
             last_overrun_sample: u32::MAX,
             overrun_gain: 255,
+            overrun_first_pop: false,
             remaining: 0.0,
             sample: 0,
             voice_elapsed_s: 0.0,
@@ -476,16 +478,21 @@ impl Exhaust {
         self.gear = gear;
         if upshift {
             self.overrun = false;
-            self.start_voice(SHIFT_POP);
-            self.gain = 255;
-            if turbo && (self.chatter & 1 == 0) && (self.load_level > 0.05 || self.high_revs) {
-                self.chatter = (self.chatter & !1).wrapping_add(2) | 1;
-                self.chatter_played = true;
-                self.load_level = 0.0;
-                self.high_revs = false;
+            self.overrun_first_pop = false;
+            if turbo {
+                self.start_voice(SHIFT_POP);
+                self.gain = 255;
+                if (self.chatter & 1 == 0) && (self.load_level > 0.05 || self.high_revs) {
+                    self.chatter = (self.chatter & !1).wrapping_add(2) | 1;
+                    self.chatter_played = true;
+                    self.load_level = 0.0;
+                    self.high_revs = false;
+                }
+                self.voice_elapsed_s += STEP;
+                return self.consume_voice_events();
             }
-            self.voice_elapsed_s += STEP;
-            return self.consume_voice_events();
+            self.gain = 0;
+            return 0;
         }
         if throttle_open && !shifting {
             self.chatter &= !1;
@@ -536,6 +543,7 @@ impl Exhaust {
             self.overrun = revs >= low && !throttle_open;
         } else if !throttle_open && revs > high {
             self.overrun = true;
+            self.overrun_first_pop = true;
             self.quiet = false;
             self.overrun_gap = 0.0;
             self.overrun_gain = 255;
@@ -549,7 +557,8 @@ impl Exhaust {
                     idx = (idx + 1 + (rand() % (SHIFT_POP as u32 - 1)) as usize) % SHIFT_POP;
                 }
                 self.last_overrun_sample = idx as u32;
-                let first_pop = self.overrun_gain == 255 && self.sequence == 0;
+                let first_pop = self.overrun_first_pop;
+                self.overrun_first_pop = false;
                 self.overrun_gain = if first_pop {
                     255
                 } else {
@@ -841,6 +850,19 @@ mod tests {
         assert!(!exhaust.overrun);
         assert_eq!(exhaust.remaining, 0.0);
         assert_eq!(exhaust.audio_command() as u8, 0);
+    }
+
+    #[test]
+    fn naturally_aspirated_upshift_produces_no_shift_pop_or_flame() {
+        let mut exhaust = Exhaust::new([0.25; 5]);
+        for _ in 0..4 {
+            assert_eq!(exhaust.step(6_500.0, 2, true, false, false), 0);
+        }
+        let flash = exhaust.step(6_500.0, 3, false, true, false);
+        assert_eq!(flash, 0);
+        assert_eq!(exhaust.gain, 0);
+        assert_eq!(exhaust.sequence, 0);
+        assert_eq!(exhaust.chatter & 1, 0);
     }
 
     #[test]

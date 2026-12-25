@@ -321,23 +321,29 @@ fn run(
                 if stop.is_signaled() {
                     return Ok(());
                 }
-                match open_default_device(&devices, event.0) {
-                    Ok(next) => break next,
+                let next = match open_default_device(&devices, event.0) {
+                    Ok(next) => next,
                     Err(_) => {
                         let _ = unsafe { WaitForSingleObject(stop.handle(), 250) };
+                        continue;
                     }
+                };
+                renderer.reopen(&next.speakers, exhaust_pan, next.rate as f32, target);
+                if write_frames(&next.render, &mut renderer, target, next.capacity, next.encoding)
+                    .is_ok()
+                    && unsafe { next.client.Start() }.is_ok()
+                {
+                    break next;
                 }
+                let _ = unsafe { next.client.Stop() };
+                drop(next);
+                let _ = unsafe { WaitForSingleObject(stop.handle(), 250) };
             };
             dev = reopened;
-            renderer.reopen(&dev.speakers, exhaust_pan, dev.rate as f32, target);
-            if write_frames(&dev.render, &mut renderer, target, dev.capacity, dev.encoding).is_ok()
-                && unsafe { dev.client.Start() }.is_ok()
-            {
-                eprintln!(
-                    "Audio WASAPI rouvert : {} canaux à {} Hz, masque {:#x}",
-                    dev.channels, dev.rate, dev.mask
-                );
-            }
+            eprintln!(
+                "Audio WASAPI rouvert : {} canaux à {} Hz, masque {:#x}",
+                dev.channels, dev.rate, dev.mask
+            );
         }
     }
     let _ = unsafe { dev.client.Stop() };
@@ -362,7 +368,7 @@ fn write_frames(
             }),
             Encoding::Pcm { bytes, padding } => renderer.render(frames as usize, target, |value| {
                 // PCM valid bits occupy the most significant bits of the sample container.
-                let pcm = (f64::from(value) * 2_147_483_648.0) as i32;
+                let pcm = (f64::from(value.clamp(-1.0, 1.0)) * 2_147_483_647.0) as i32;
                 let sample = ((pcm >> padding) << padding).to_le_bytes();
                 std::ptr::copy_nonoverlapping(sample[4 - bytes..].as_ptr(), buffer, bytes);
                 buffer = buffer.add(bytes);

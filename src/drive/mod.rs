@@ -1341,17 +1341,6 @@ async fn drive(
         }
         let camera_end = Instant::now();
         {
-            if !paused && is_key_pressed(KeyCode::F6) {
-                *acoustic_enabled = !*acoustic_enabled;
-                eprintln!(
-                    "Mixage de course : {}",
-                    if *acoustic_enabled {
-                        "Steam Audio"
-                    } else {
-                        "historique"
-                    }
-                );
-            }
             if !paused && is_key_pressed(KeyCode::F7) {
                 *trackside = !*trackside;
             }
