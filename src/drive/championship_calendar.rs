@@ -199,7 +199,7 @@ mod tests {
     fn every_playable_stage_resolves_in_calendar() {
         let cal = ChampionshipCalendar::wrc_2000();
         let mut cases = vec![None];
-        for rally in RallyCountry::ALL {
+        for rally in crate::drive::RallyCountry::ALL {
             for n in 1..=rally.supported_stage_count() {
                 cases.push(Some(Stage::new(rally, n)));
             }
