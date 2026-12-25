@@ -2117,7 +2117,7 @@ mod tests {
         assert!(classification.windows(2).all(|w| w[0].time <= w[1].time));
         let mut champ = super::super::menu::ChampionshipSave::new(
             super::super::menu::Selection::default(),
-            crate::drive::Setup::default(),
+            crate::drive::CarSetup::default(),
             "Player",
             "Peugeot 206 WRC",
         );
