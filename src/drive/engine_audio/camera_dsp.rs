@@ -112,18 +112,18 @@ impl ProfileParams {
                 peak_hz: 2_000.0,
                 peak_q: 1.0,
                 peak_db: 0.0,
-                agc_target_spl_db: 90.0,
-                agc_max_boost_db: 6.0,
+                agc_target_spl_db: 84.0,
+                agc_max_boost_db: 4.0,
                 agc_attack_ms: 12.0,
                 agc_release_ms: 450.0,
-                comp_threshold_spl_db: 106.0,
-                comp_ratio: 2.5,
+                comp_threshold_spl_db: 112.0,
+                comp_ratio: 1.8,
                 comp_knee_db: 6.0,
-                comp_attack_ms: 8.0,
-                comp_release_ms: 140.0,
-                sat_drive: 1.05,
-                sat_knee: 0.78,
-                sat_asymmetry: 0.05,
+                comp_attack_ms: 10.0,
+                comp_release_ms: 160.0,
+                sat_drive: 0.22,
+                sat_knee: 0.85,
+                sat_asymmetry: 0.03,
                 stereo_width: 1.0,
                 output_trim: 0.95,
             },
@@ -137,20 +137,20 @@ impl ProfileParams {
                 peak_hz: 1_800.0,
                 peak_q: 1.0,
                 peak_db: 0.0,
-                agc_target_spl_db: 88.0,
-                agc_max_boost_db: 5.0,
+                agc_target_spl_db: 84.0,
+                agc_max_boost_db: 4.0,
                 agc_attack_ms: 15.0,
                 agc_release_ms: 500.0,
-                comp_threshold_spl_db: 104.0,
-                comp_ratio: 2.8,
+                comp_threshold_spl_db: 108.0,
+                comp_ratio: 2.2,
                 comp_knee_db: 6.0,
                 comp_attack_ms: 10.0,
                 comp_release_ms: 150.0,
-                sat_drive: 1.15,
-                sat_knee: 0.75,
-                sat_asymmetry: 0.06,
+                sat_drive: 0.30,
+                sat_knee: 0.72,
+                sat_asymmetry: 0.05,
                 stereo_width: 1.0,
-                output_trim: 0.92,
+                output_trim: 0.90,
             },
             AudioCameraProfile::Onboard => Self {
                 hpf_hz: 110.0,
@@ -162,20 +162,20 @@ impl ProfileParams {
                 peak_hz: 2_800.0,
                 peak_q: 1.0,
                 peak_db: 2.0,
-                agc_target_spl_db: 92.0,
-                agc_max_boost_db: 7.0,
+                agc_target_spl_db: 86.0,
+                agc_max_boost_db: 5.0,
                 agc_attack_ms: 8.0,
                 agc_release_ms: 400.0,
-                comp_threshold_spl_db: 102.0,
-                comp_ratio: 3.5,
+                comp_threshold_spl_db: 104.0,
+                comp_ratio: 2.8,
                 comp_knee_db: 6.0,
                 comp_attack_ms: 5.0,
                 comp_release_ms: 110.0,
-                sat_drive: 1.35,
+                sat_drive: 0.42,
                 sat_knee: 0.62,
-                sat_asymmetry: 0.10,
+                sat_asymmetry: 0.08,
                 stereo_width: 1.0,
-                output_trim: 0.90,
+                output_trim: 0.88,
             },
             AudioCameraProfile::ReplayTv => Self {
                 hpf_hz: 165.0,
@@ -191,16 +191,16 @@ impl ProfileParams {
                 agc_max_boost_db: 22.0,
                 agc_attack_ms: 10.0,
                 agc_release_ms: 600.0,
-                comp_threshold_spl_db: 99.0,
+                comp_threshold_spl_db: 100.0,
                 comp_ratio: 4.5,
                 comp_knee_db: 6.0,
                 comp_attack_ms: 4.0,
                 comp_release_ms: 100.0,
-                sat_drive: 1.65,
-                sat_knee: 0.55,
-                sat_asymmetry: 0.12,
-                stereo_width: 0.30,
-                output_trim: 0.88,
+                sat_drive: 0.72,
+                sat_knee: 0.48,
+                sat_asymmetry: 0.10,
+                stereo_width: 0.45,
+                output_trim: 0.82,
             },
         }
     }
@@ -724,7 +724,7 @@ impl CameraDsp {
             self.agc_release_coeff
         };
         self.agc_gain_db += (target_agc_db - self.agc_gain_db) * agc_smooth;
-        if !self.agc_gain_db.is_finite() {
+        if !self.agc_gain_db.is_finite() || self.agc_gain_db.abs() < 1e-6 {
             self.agc_gain_db = 0.0;
         }
 
@@ -753,7 +753,7 @@ impl CameraDsp {
 
         let dyn_gain = calibration::db_to_linear(self.agc_gain_db + self.comp_gain_db);
 
-        // 3. Saturation douce de capsule + DC blocker + 4. Post-EQ (LPF + peaking).
+        // 3. Saturation douce de capsule + 4. Post-EQ (LPF + peaking).
         let drive = self.current.sat_drive;
         let sat_knee = self.current.sat_knee;
         let asym = self.current.sat_asymmetry;
@@ -763,8 +763,7 @@ impl CameraDsp {
             let gained = frame[ch] * dyn_gain;
             let (sat, hit) = soft_saturate(gained, drive, sat_knee, asym);
             sat_active |= hit;
-            let dc_free = self.dc_state[ch].process(sat, dc_r);
-            let lp = self.lpf_state[ch].process(dc_free, &self.lpf_coeffs);
+            let lp = self.lpf_state[ch].process(sat, &self.lpf_coeffs);
             frame[ch] = if self.peak_active {
                 self.peak_state[ch].process(lp, &self.peak_coeffs)
             } else {
@@ -785,10 +784,12 @@ impl CameraDsp {
             }
         }
 
-        // 5. Output trim & limiteur de sécurité strict < 0.99.
+        // 5. Output trim, limiteur de sécurité strict < 0.99 et DC blocker final.
         let trim = self.current.output_trim;
         for ch in 0..active {
-            frame[ch] = safety_limit(frame[ch] * trim);
+            let limited = safety_limit(frame[ch] * trim);
+            let dc_free = self.dc_state[ch].process(limited, dc_r);
+            frame[ch] = safety_limit(dc_free);
         }
     }
 }
