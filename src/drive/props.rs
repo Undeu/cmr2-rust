@@ -930,7 +930,7 @@ mod tests {
             origin: vec3(0.0, -20.0, 0.0),
             shape: Shape::Sign {
                 support: vec![vec3(0.0, 0.0, 0.0)],
-                resistance: PropResistance::SIGN_BOARD,
+                resistance: PropResistance::LIGHT_BOARD,
             },
             motion: Some(Motion::Flying {
                 previous: SignPose {
