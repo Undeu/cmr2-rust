@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use super::super::physics::Impacts;
 use super::acoustics::{ImpactReflections, ImpactRoute};
-use super::{Pcm, ramp};
+use super::{ramp, wav::Pcm};
 use crate::{Result, archive, decode};
 
 const TRACKS: usize = 4;

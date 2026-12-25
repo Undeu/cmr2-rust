@@ -4,7 +4,7 @@ use crate::Result;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum BankMode {
+pub(in crate::drive::engine_audio) enum BankMode {
     #[default]
     Legacy,
     #[serde(rename = "rpm_3layer")]
@@ -158,9 +158,9 @@ pub(super) struct TurboSpoolSpec {
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BankConfig {
+pub(in crate::drive::engine_audio) struct BankConfig {
     #[serde(default)]
-    pub(super) mode: BankMode,
+    pub(in crate::drive::engine_audio) mode: BankMode,
     #[serde(default)]
     pub(super) prelooped: bool,
     #[serde(default)]
@@ -174,7 +174,7 @@ pub(super) struct BankConfig {
     #[serde(default)]
     pub(super) installed_whine: Option<String>,
     #[serde(default)]
-    pub(super) stem: Option<String>,
+    pub(in crate::drive::engine_audio) stem: Option<String>,
     #[serde(default)]
     pub(super) on_layers: Vec<RpmLayerSpec>,
     #[serde(default)]
