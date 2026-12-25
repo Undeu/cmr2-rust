@@ -158,7 +158,7 @@ impl Part {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Alpha {
     Opaque = 0,
     Mask = 1,

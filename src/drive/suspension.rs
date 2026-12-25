@@ -1911,8 +1911,7 @@ mod tests {
         };
 
         let mut gravel = CarSetup::default();
-        gravel.springs = 3;
-        gravel.ride_height = -1;
+        gravel.set_position(super::Adjustment::Suspension, 3);
         let mut once_gravel = Axles::new(centers, [0.32; 4]);
         once_gravel.apply_suspension_setup(gravel);
         let mut twice_gravel = once_gravel;
