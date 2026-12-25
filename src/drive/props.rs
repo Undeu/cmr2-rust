@@ -916,7 +916,8 @@ mod tests {
 
     #[test]
     fn ejected_panel_below_negative_eight_meters_keeps_falling() {
-        let terrain = Terrain::new(CollisionMesh {
+        use crate::drive::terrain::ASPHALT;
+        let terrain = Terrain::new(crate::CollisionMesh {
             vertices: vec![
                 [-50.0, -50.0, -50.0],
                 [50.0, -50.0, -50.0],
@@ -927,19 +928,16 @@ mod tests {
         });
         let mut prop = Prop {
             origin: vec3(0.0, -20.0, 0.0),
-            support: vec![vec3(0.0, 0.0, 0.0)],
             shape: Shape::Sign {
-                width: 1.0,
-                height: 1.0,
-                thickness: 0.05,
-                break_energy: 500.0,
+                support: vec![vec3(0.0, 0.0, 0.0)],
+                resistance: PropResistance::SIGN_BOARD,
             },
-            motion: Motion::Free(FreeBody {
-                previous: CarPose {
+            motion: Some(Motion::Flying {
+                previous: SignPose {
                     position: vec3(0.0, -20.0, 0.0),
                     rotation: Quat::IDENTITY,
                 },
-                pose: CarPose {
+                pose: SignPose {
                     position: vec3(0.0, -20.0, 0.0),
                     rotation: Quat::IDENTITY,
                 },
@@ -949,10 +947,10 @@ mod tests {
             }),
         };
         prop.step(&terrain);
-        let Motion::Free(body) = prop.motion else {
-            panic!("sign should remain free");
+        let Some(Motion::Flying { pose, resting, .. }) = prop.motion else {
+            panic!("sign should remain flying");
         };
-        assert!(!body.resting, "panel at y = -20 should not freeze mid-air");
-        assert!(body.pose.position.y < -20.0, "panel should continue falling under gravity");
+        assert!(!resting, "panel at y = -20 should not freeze mid-air");
+        assert!(pose.position.y < -20.0, "panel should continue falling under gravity");
     }
 }

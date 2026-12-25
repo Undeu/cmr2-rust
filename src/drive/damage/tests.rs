@@ -922,8 +922,8 @@ use glam::*;
         let def = shell.apply_impact(vec3(0.85, -0.25, 1.20), Vec3::NEG_X, energy, REF_MASS_KG);
         state.apply_impact(
             vec3(0.85, -0.25, 1.20),
-            shell.center,
-            shell.half,
+            shell.center(),
+            shell.half_extents(),
             energy,
             REF_MASS_KG,
             false,
