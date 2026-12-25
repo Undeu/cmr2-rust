@@ -343,11 +343,66 @@ const WRC_AI_ROSTER: [(&str, &str, f32); 7] = [
     ("Juha Kankkunen", "SUBARU IMPREZA WRC", 1.024),
 ];
 
+fn parse_length_km(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    let numeric = trimmed
+        .strip_suffix("km")
+        .or_else(|| trimmed.strip_suffix("KM"))
+        .unwrap_or(trimmed)
+        .trim();
+    let km: f32 = numeric.parse().ok()?;
+    (km.is_finite() && km > 0.0).then_some(km)
+}
+
+fn surface_avg_speed_kmh(kind: &str) -> f32 {
+    match kind {
+        "tarmac" => 112.0,
+        "gravel" => 98.0,
+        "sand" => 94.0,
+        "snow" => 92.0,
+        "mud" => 86.0,
+        _ => 95.0,
+    }
+}
+
+pub fn ai_reference_time_s(stage: crate::drive::Stage) -> f32 {
+    let Some(meta) = super::service::stage_meta(
+        stage.rally.index(),
+        stage.number.saturating_sub(1) as usize,
+    ) else {
+        return 180.0;
+    };
+    if let Some(par) = meta.par_time_s
+        && par.is_finite()
+        && par > 10.0
+    {
+        return par;
+    }
+    let Some(length_km) = parse_length_km(&meta.length_km) else {
+        return 180.0;
+    };
+    let mut weight_sum = 0.0_f32;
+    let mut speed_sum = 0.0_f32;
+    for (surface, pct) in &meta.surfaces {
+        let w = *pct as f32;
+        if w > 0.0 {
+            weight_sum += w;
+            speed_sum += w * surface_avg_speed_kmh(surface);
+        }
+    }
+    let avg_speed_kmh = if weight_sum > 0.0 {
+        speed_sum / weight_sum
+    } else {
+        95.0
+    };
+    ((length_km / avg_speed_kmh) * 3600.0).max(45.0)
+}
+
 fn ai_stage_factor(stage: crate::drive::Stage, driver_idx: usize, difficulty: usize) -> f32 {
     let diff_scale = match difficulty {
-        0 => 1.08, // Novice: AI slower
-        1 => 1.02, // Intermediate
-        _ => 0.97, // Expert: AI faster
+        0 => 1.12, // Novice: AI slower
+        1 => 1.03, // Intermediate
+        _ => 0.96, // Expert: AI faster
     };
     let stage_key = stage.rally.index() as u32 * 32 + stage.number as u32;
     let mut hash = stage_key.wrapping_mul(2_654_435_761)
@@ -365,7 +420,7 @@ pub fn generate_stage_classification(
     player_car: &str,
     player_time: f32,
 ) -> Vec<CompetitorTime> {
-    let reference = player_time.max(30.0);
+    let reference = ai_reference_time_s(stage);
     let mut entries = Vec::with_capacity(WRC_AI_ROSTER.len() + 1);
     entries.push(CompetitorTime {
         driver: player_name.to_owned(),
@@ -382,6 +437,39 @@ pub fn generate_stage_classification(
             driver: driver.to_owned(),
             car: car.to_owned(),
             time,
+            is_player: false,
+        });
+    }
+    entries.sort_by(|a, b| a.time.total_cmp(&b.time));
+    entries
+}
+
+pub fn generate_rally_classification(
+    stages: &[(crate::drive::Stage, f32)],
+    difficulty: usize,
+    player_name: &str,
+    player_car: &str,
+) -> Vec<CompetitorTime> {
+    let player_total: f32 = stages.iter().map(|(_, t)| *t).sum();
+    let mut entries = Vec::with_capacity(WRC_AI_ROSTER.len() + 1);
+    entries.push(CompetitorTime {
+        driver: player_name.to_owned(),
+        car: player_car.to_uppercase(),
+        time: player_total,
+        is_player: true,
+    });
+    for (idx, &(driver, car, _)) in WRC_AI_ROSTER.iter().enumerate() {
+        if driver.eq_ignore_ascii_case(player_name) {
+            continue;
+        }
+        let total: f32 = stages
+            .iter()
+            .map(|&(stage, _)| ai_reference_time_s(stage) * ai_stage_factor(stage, idx, difficulty))
+            .sum();
+        entries.push(CompetitorTime {
+            driver: driver.to_owned(),
+            car: car.to_owned(),
+            time: total,
             is_player: false,
         });
     }
@@ -1959,6 +2047,93 @@ mod tests {
             .sum::<f32>()
             / 7.0;
         assert!(novice_ai_avg > expert_ai_avg);
+    }
+
+    #[test]
+    fn slow_player_finishes_last_even_in_novice() {
+        let standings = generate_stage_classification(
+            crate::drive::Stage::FINLAND,
+            0,
+            "Player",
+            "Peugeot 206 WRC",
+            600.0,
+        );
+        assert_eq!(standings.len(), 8);
+        assert!(standings.last().unwrap().is_player);
+    }
+
+    #[test]
+    fn fast_player_finishes_first_even_in_expert() {
+        let standings = generate_stage_classification(
+            crate::drive::Stage::FINLAND,
+            2,
+            "Player",
+            "Peugeot 206 WRC",
+            60.0,
+        );
+        assert_eq!(standings.len(), 8);
+        assert!(standings.first().unwrap().is_player);
+    }
+
+    #[test]
+    fn ai_times_are_independent_of_player_time() {
+        let slow = generate_stage_classification(
+            crate::drive::Stage::FRANCE,
+            1,
+            "Player",
+            "Peugeot 206 WRC",
+            400.0,
+        );
+        let fast = generate_stage_classification(
+            crate::drive::Stage::FRANCE,
+            1,
+            "Player",
+            "Peugeot 206 WRC",
+            90.0,
+        );
+        let slow_ai: Vec<(&str, f32)> = slow
+            .iter()
+            .filter(|e| !e.is_player)
+            .map(|e| (e.driver.as_str(), e.time))
+            .collect();
+        let fast_ai: Vec<(&str, f32)> = fast
+            .iter()
+            .filter(|e| !e.is_player)
+            .map(|e| (e.driver.as_str(), e.time))
+            .collect();
+        assert_eq!(slow_ai, fast_ai);
+        assert!(slow_ai.iter().all(|(_, t)| t.is_finite() && *t > 0.0));
+    }
+
+    #[test]
+    fn rally_classification_awards_full_wrc_points_including_ai() {
+        let stages = vec![
+            (crate::drive::Stage::FINLAND, 200.0),
+            (crate::drive::Stage::new(crate::drive::RallyCountry::Finland, 2), 195.0),
+        ];
+        let classification =
+            generate_rally_classification(&stages, 1, "Player", "Peugeot 206 WRC");
+        assert_eq!(classification.len(), 8);
+        assert!(classification.windows(2).all(|w| w[0].time <= w[1].time));
+        let mut champ = super::super::menu::ChampionshipSave::new(
+            super::super::menu::Selection::default(),
+            crate::drive::Setup::default(),
+            "Player",
+            "Peugeot 206 WRC",
+        );
+        let entries: Vec<(String, String, bool)> = classification
+            .into_iter()
+            .map(|c| (c.driver, c.car, c.is_player))
+            .collect();
+        champ.award_rally_points(&entries);
+        let awarded: Vec<u32> = champ
+            .standings
+            .iter()
+            .map(|s| s.points)
+            .filter(|&p| p > 0)
+            .collect();
+        assert_eq!(awarded, vec![10, 6, 4, 3, 2, 1]);
+        assert!(champ.standings.iter().filter(|s| !s.is_player && s.points > 0).count() >= 5);
     }
 
     #[test]

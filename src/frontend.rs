@@ -1397,6 +1397,12 @@ async fn frontend(
                                     overlay.stage_label = active_stage.name();
                                     overlay.difficulty = menu.rally.difficulty;
                                     overlay.stage = active_stage;
+                                    overlay.championship_finale = !sdk
+                                        && menu.rally.is_championship()
+                                        && menu.championship.as_ref().is_some_and(|c| {
+                                            c.round + 1 >= menu::CHAMPIONSHIP_COUNTRIES.len()
+                                        })
+                                        && menu.rally.next_rally_stage().is_none();
                                     overlay.best_record_name = best_record_name;
                                     overlay.best_record_splits = best_record_splits;
                                     if let Some(id) = car {
@@ -1487,14 +1493,27 @@ async fn frontend(
                                                         drive::PersistentCarState::default();
                                                     menu.repair_selection =
                                                         [false; drive::damage::PART_COUNT];
+                                                    menu.rally_progress
+                                                        .record_stage(active_stage, result.time);
+                                                    let car_name =
+                                                        car.unwrap_or("Peugeot 206 WRC");
+                                                    let classification =
+                                                        race::generate_rally_classification(
+                                                            &menu.rally_progress.stages,
+                                                            menu.rally.difficulty,
+                                                            &pilot,
+                                                            car_name,
+                                                        );
                                                     menu.rally_progress.clear();
                                                     if let Some(champ) = &mut menu.championship {
-                                                        champ.award_rally_points(&[(
-                                                            pilot.clone(),
-                                                            car.unwrap_or("Peugeot 206 WRC")
-                                                                .to_owned(),
-                                                            true,
-                                                        )]);
+                                                        let entries: Vec<(String, String, bool)> =
+                                                            classification
+                                                                .into_iter()
+                                                                .map(|c| {
+                                                                    (c.driver, c.car, c.is_player)
+                                                                })
+                                                                .collect();
+                                                        champ.award_rally_points(&entries);
                                                         if champ.advance_round() {
                                                             menu.rally = champ.rally.clone();
                                                             menu.service_preview_stage = 0;

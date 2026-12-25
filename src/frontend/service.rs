@@ -166,6 +166,8 @@ pub struct StageMeta {
     pub temp_c: i32,
     pub temp_frac: f32,
     pub forecast: [String; 3],
+    #[serde(default)]
+    pub par_time_s: Option<f32>,
 }
 
 fn stages_meta_db() -> &'static BTreeMap<String, Vec<StageMeta>> {
