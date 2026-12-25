@@ -1,46 +1,39 @@
-use std::{collections::HashMap, io::Cursor, path::Path};
+use std::{collections::HashMap, path::Path};
 
-use image_dds::{ddsfile::Dds, image_from_dds};
+use crate::color_u8;
 use crate::gfx::{
-    AlphaMode as Alpha, BLACK, Camera3D, Color, DrawFlags, Image, LensCameraProfile,
-    LensFrameParams, LightingParams, Mat4, Material, Mesh, Quat, RtSceneBuilder, RtSceneHandle,
-    SHADOW_MAP_SIZE, StaticMesh, Texture2D, Vec2, Vec3, Vec4, Vertex, WHITE, begin_shadow_pass,
-    clear_background, draw_mesh, draw_mesh_with_model, draw_plane, draw_static_mesh,
-    draw_static_mesh_with_model, end_shadow_pass, gl_use_default_material, gl_use_material,
-    screen_phys_size, set_camera, set_celestial_uniforms, set_default_camera, set_lighting,
-    update_sky_lut_gpu, upload_atmosphere_luts, vec2, vec3,
+    AlphaMode as Alpha, BLACK, Camera3D, Color, LensCameraProfile, LensFrameParams,
+    LightingParams, Mat4, Material, Mesh, Quat, RtSceneBuilder, RtSceneHandle, SHADOW_MAP_SIZE,
+    StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, begin_shadow_pass, clear_background,
+    draw_mesh, draw_plane, draw_static_mesh, draw_static_mesh_with_model, end_shadow_pass,
+    gl_use_default_material, gl_use_material, screen_phys_size, set_camera,
+    set_celestial_uniforms, set_default_camera, set_lighting, update_sky_lut_gpu,
+    upload_atmosphere_luts, vec2, vec3,
 };
 use glam::Vec3Swizzles;
 
 use crate::frontend::ViewDistance;
 use crate::{CarMaterials, Result, archive, decode, u16_at, u32_at};
-#[cfg(test)]
-use crate::{car, car_materials};
 
 use crate::drive::{
     STEP, Stage,
     astronomy::{
-        CelestialState, CivilDateTime, HORIZON_BINS, HorizonProfile, PlanetState,
-        compute_celestial_state, load_star_catalog,
+        CelestialState, CivilDateTime, HorizonProfile, compute_celestial_state,
     },
     atmosphere::{
         AtmosphereKey, ComputedAtmosphere, MediumLutKey, RallyAtmosphereProfile, TimeOfDay,
         compute_atmosphere, resolve_stage_datetime, time_scale_env,
     },
-    championship_calendar::ChampionshipCalendar,
     damage::{ShellDeformation, ShellLayer, VehicleArchitecture},
     effects::{Effects, EffectsRenderer, Weather},
     obstacles::{BillboardBasis, CarCollider, CarPose, PartMount},
-    panels::{PANEL_COUNT, PanelId, PanelSystem, PanelTransform, StrutRole},
+    panels::{PANEL_COUNT, PanelId, PanelSystem, PanelTransform},
     physics::Car,
     props::{Prop, PropTransform},
-    stage_model::{
-        GroundMaterial, HorizonMaterial, SceneryMaterial, StageModel, StageSky,
-    },
+    stage_model::{GroundMaterial, StageModel},
     suspension::{Axles, STEERING_LOCK},
     terrain::Terrain,
     texture_mask::{TextureMask, TexturedVertex},
-    track_to_world,
     vehicle::Package,
 };
 mod car_mesh;

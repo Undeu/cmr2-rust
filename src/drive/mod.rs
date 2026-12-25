@@ -49,7 +49,7 @@ use crate::gfx::{
 };
 use glam::Vec3Swizzles;
 #[cfg(test)]
-use crate::gfx::{Quat, Vec2, vec2};
+use crate::gfx::{Mat3, Quat, Vec2, vec2};
 #[cfg(test)]
 use crate::car_materials;
 use crate::{Result, archive, collision_mesh, decode};

@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::color_u8;
 use crate::drive::damage::ShellLayer;
-use crate::drive::obstacles::PartMount;
-use crate::drive::panels::{PanelId, StrutRole};
+use crate::drive::panels::PanelId;
 use crate::drive::physics::Car;
 use crate::drive::suspension::STEERING_LOCK;
 use crate::gfx::{
-    AlphaMode as Alpha, Image, Mesh, Quat, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, vec2,
-    vec3,
+    AlphaMode as Alpha, FilterMode, Image, Quat, StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE,
+    vec2, vec3,
 };
 use crate::{Result, decode};
 
-use super::car_mesh::{Part, car_image, car_texture};
+use super::car_mesh::{Part, car_image};
 use super::compute_gopro_mounts_from_triangles;
 pub(super) struct CockpitPart {
     pub(super) mesh: StaticMesh,
