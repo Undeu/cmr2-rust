@@ -31,7 +31,9 @@ pub(super) struct ReviewFrameCamera<'a> {
 }
 
 pub(super) struct ReviewHarnesses {
+    #[cfg(not(feature = "demo"))]
     cockpit_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
     cockpit_frame: u32,
     #[cfg(not(feature = "demo"))]
     sky_dir: Option<PathBuf>,
@@ -84,11 +86,15 @@ impl ReviewHarnesses {
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .filter(|&n| n > 0)
         };
-        let cockpit_dir = std::env::var_os("CMR2_COCKPIT_REVIEW").map(PathBuf::from);
-        if let Some(dir) = &cockpit_dir {
-            let _ = std::fs::create_dir_all(dir);
-            request_new_screen_size(1280.0, 720.0);
-        }
+        #[cfg(not(feature = "demo"))]
+        let cockpit_dir = {
+            let dir = std::env::var_os("CMR2_COCKPIT_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
         #[cfg(not(feature = "demo"))]
         let sky_dir = {
             let dir = std::env::var_os("CMR2_SKY_REVIEW").map(PathBuf::from);
@@ -172,7 +178,9 @@ impl ReviewHarnesses {
             }
         }
         Self {
+            #[cfg(not(feature = "demo"))]
             cockpit_dir,
+            #[cfg(not(feature = "demo"))]
             cockpit_frame: 0,
             #[cfg(not(feature = "demo"))]
             sky_dir,
@@ -217,10 +225,11 @@ impl ReviewHarnesses {
     }
 
     pub(super) fn is_active(&self) -> bool {
-        let base = self.cockpit_dir.is_some() || self.perf_bench_frames.is_some();
+        let base = self.perf_bench_frames.is_some();
         #[cfg(not(feature = "demo"))]
         {
-            base || self.sky_dir.is_some()
+            base || self.cockpit_dir.is_some()
+                || self.sky_dir.is_some()
                 || self.smoke_dir.is_some()
                 || self.marks_dir.is_some()
                 || self.lens_dir.is_some()
@@ -249,32 +258,36 @@ impl ReviewHarnesses {
         }
     }
 
+    #[allow(unused_variables)]
     pub(super) fn apply_cockpit_pose(&self, race_camera: &mut usize, render_car: &mut physics::Car) {
-        if self.cockpit_dir.is_none() {
-            return;
-        }
-        match self.cockpit_frame {
-            0..=2 => {
-                *race_camera = 2;
-                render_car.steering = 0.0;
+        #[cfg(not(feature = "demo"))]
+        {
+            if self.cockpit_dir.is_none() {
+                return;
             }
-            3..=4 => {
-                *race_camera = 2;
-                render_car.steering = 0.6 * suspension::STEERING_LOCK;
-            }
-            5..=7 => {
-                if self.cockpit_frame == 5 {
-                    request_new_screen_size(1720.0, 720.0);
+            match self.cockpit_frame {
+                0..=2 => {
+                    *race_camera = 2;
+                    render_car.steering = 0.0;
                 }
-                *race_camera = 2;
-                render_car.steering = 0.0;
-            }
-            _ => {
-                if self.cockpit_frame == 8 {
-                    request_new_screen_size(1280.0, 720.0);
+                3..=4 => {
+                    *race_camera = 2;
+                    render_car.steering = 0.6 * suspension::STEERING_LOCK;
                 }
-                *race_camera = 1;
-                render_car.steering = 0.0;
+                5..=7 => {
+                    if self.cockpit_frame == 5 {
+                        request_new_screen_size(1720.0, 720.0);
+                    }
+                    *race_camera = 2;
+                    render_car.steering = 0.0;
+                }
+                _ => {
+                    if self.cockpit_frame == 8 {
+                        request_new_screen_size(1280.0, 720.0);
+                    }
+                    *race_camera = 1;
+                    render_car.steering = 0.0;
+                }
             }
         }
     }
@@ -907,6 +920,7 @@ impl ReviewHarnesses {
     }
 
     pub(super) fn capture_before_present(&mut self, installed_stage: Option<Stage>) -> bool {
+        #[cfg(not(feature = "demo"))]
         if let Some(dir) = &self.cockpit_dir {
             let capture_name = match self.cockpit_frame {
                 2 => Some("cockpit_straight.png"),

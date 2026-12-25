@@ -103,21 +103,32 @@ fn time_trial_ghost_path_under(root: &Path, stage_id: &str, car_id: &str) -> Pat
         .join(format!("{}-best.cmr2rep.gz", sanitize_component(car_id)))
 }
 
-#[cfg(not(feature = "demo"))]
+pub(crate) const AUTOMATED_REVIEW_ENV_VARS: &[&str] = &[
+    "CMR2_SERVICE_REVIEW",
+    "CMR2_FINISH_REVIEW",
+    "CMR2_GRAPHICS_REVIEW",
+    "CMR2_COCKPIT_REVIEW",
+    "CMR2_SKY_REVIEW",
+    "CMR2_SMOKE_REVIEW",
+    "CMR2_MARKS_REVIEW",
+    "CMR2_LENS_REVIEW",
+    "CMR2_CLOTH_REVIEW",
+    "CMR2_LIGHTS_REVIEW",
+    "CMR2_MAP_REVIEW",
+    "CMR2_RETRO_REVIEW",
+];
+
 pub(crate) fn is_automated_review_env() -> bool {
-    [
-        "CMR2_SERVICE_REVIEW",
-        "CMR2_FINISH_REVIEW",
-        "CMR2_COCKPIT_REVIEW",
-        "CMR2_SKY_REVIEW",
-        "CMR2_SMOKE_REVIEW",
-        "CMR2_MARKS_REVIEW",
-        "CMR2_LENS_REVIEW",
-        "CMR2_MAP_REVIEW",
-        "CMR2_RETRO_REVIEW",
-    ]
-    .iter()
-    .any(|key| env::var_os(key).is_some())
+    #[cfg(feature = "demo")]
+    {
+        false
+    }
+    #[cfg(not(feature = "demo"))]
+    {
+        AUTOMATED_REVIEW_ENV_VARS
+            .iter()
+            .any(|key| env::var_os(key).is_some())
+    }
 }
 
 #[cfg(test)]
@@ -154,5 +165,25 @@ mod tests {
                 .join("Finlande_1")
                 .join("Peugeot_206_WRC-best.cmr2rep.gz")
         );
+    }
+
+    #[test]
+    fn automated_review_env_vars_are_unique_and_well_formed() {
+        let mut seen = std::collections::HashSet::new();
+        for &var in AUTOMATED_REVIEW_ENV_VARS {
+            assert!(
+                var.starts_with("CMR2_") && var.ends_with("_REVIEW"),
+                "unexpected review env var name: {var}"
+            );
+            assert!(seen.insert(var), "duplicate review env var: {var}");
+        }
+        let expected = if cfg!(feature = "demo") {
+            false
+        } else {
+            AUTOMATED_REVIEW_ENV_VARS
+                .iter()
+                .any(|key| env::var_os(key).is_some())
+        };
+        assert_eq!(is_automated_review_env(), expected);
     }
 }

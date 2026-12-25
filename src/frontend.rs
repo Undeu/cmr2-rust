@@ -102,21 +102,12 @@ enum Launch {
     Sdk,
 }
 
-fn is_automated_review() -> bool {
-    std::env::var_os("CMR2_SERVICE_REVIEW").is_some()
-        || std::env::var_os("CMR2_FINISH_REVIEW").is_some()
-        || std::env::var_os("CMR2_GRAPHICS_REVIEW").is_some()
-        || std::env::var_os("CMR2_MAP_REVIEW").is_some()
-        || std::env::var_os("CMR2_COCKPIT_REVIEW").is_some()
-        || std::env::var_os("CMR2_RETRO_REVIEW").is_some()
-}
-
 fn run_window(game: &Path, skip_intro: bool, launch: Launch) -> Result<()> {
     validate_layout(game)?;
     let game = game.to_owned();
     let first_launch = !Settings::path().is_file();
     let mut settings = Settings::load();
-    let automated_review = is_automated_review();
+    let automated_review = crate::storage::is_automated_review_env();
     if automated_review {
         settings.fullscreen = false;
         settings.language = 1;

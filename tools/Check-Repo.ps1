@@ -69,8 +69,8 @@ try {
         if (-not (Test-Path -LiteralPath $phonon -PathType Leaf)) {
             throw "phonon.dll introuvable à côté de $exe"
         }
-        Invoke-Step '6. Validation SDK voitures (--check-car 206, mini, stratos)' {
-            foreach ($car in @('206', 'mini', 'stratos')) {
+        Invoke-Step '6. Validation SDK voitures (--check-car 206, impreza, mini, stratos)' {
+            foreach ($car in @('206', 'impreza', 'mini', 'stratos')) {
                 & $exe --check-car $car
                 if ($LASTEXITCODE -ne 0) {
                     throw "--check-car $car a échoué (code $LASTEXITCODE)"
