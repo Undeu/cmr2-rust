@@ -281,11 +281,11 @@ impl MultitrackMix {
         let mut probe = self.clone();
         probe.reset_oneshots();
         const SR: f32 = 48_000.0;
-        const FRAMES: usize = 4_096;
+        const FRAMES: usize = 24_000;
         let mut sum_sq = [0.0_f64; 2];
         for i in 0..FRAMES {
             if i % CONTROL_BLOCK == 0 {
-                probe.update_control(ref_rpm, 1.0, 15.0, 4.5, CONTROL_BLOCK);
+                probe.update_control(ref_rpm, 1.0, 15.0, 4.0, CONTROL_BLOCK);
             }
             let s = probe.sample(ref_rpm, 1.0, 1.0, SR, true);
             sum_sq[0] += f64::from(s[0]) * f64::from(s[0]);

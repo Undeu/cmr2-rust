@@ -689,6 +689,7 @@ fn spl_coherence_across_all_four_bank_modes_at_5000_rpm_full_load() -> Result<()
     }
 
     for (name, (eng_spl, exh_spl)) in &samples {
+        eprintln!("SPL @ 5000 rpm full load [{name}]: engine={eng_spl:.2} dB, exhaust={exh_spl:.2} dB");
         assert!(
             (*eng_spl - ENGINE_FRONT_SPL_DB).abs() <= 3.0,
             "{name}: engine SPL {eng_spl:.2} dB outside {ENGINE_FRONT_SPL_DB} ± 3 dB"
