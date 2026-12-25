@@ -83,6 +83,7 @@ impl Media {
         Some(sink)
     }
 
+    #[allow(dead_code)]
     pub fn sequence(
         &self,
         samples: impl IntoIterator<Item = Vec<u8>>,
@@ -95,6 +96,7 @@ impl Media {
         Some(sink)
     }
 
+    #[allow(dead_code)]
     pub fn append(&self, sink: &Sink, samples: impl IntoIterator<Item = Vec<u8>>) {
         for bytes in samples {
             if let Ok(sample) = Decoder::new(io::Cursor::new(bytes)) {
