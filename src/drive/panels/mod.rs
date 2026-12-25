@@ -640,14 +640,15 @@ impl PanelSystem {
             return;
         }
 
-        let aabb_dist = |pid: PanelId| -> Option<f32> {
-            let slot = &self.slots[pid.index()];
+        let aabb_dists: [Option<f32>; PANEL_COUNT] = std::array::from_fn(|i| {
+            let slot = &self.slots[i];
             if !slot.geom.present {
                 return None;
             }
             let clamped = local_point.clamp(slot.geom.min, slot.geom.max);
             Some(local_point.distance(clamped))
-        };
+        });
+        let aabb_dist = |pid: PanelId| aabb_dists[pid.index()];
 
         // 2. WRC Rear Wing (independent left & right mounts -> progressive half-broken state!)
         {
