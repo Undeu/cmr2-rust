@@ -11,8 +11,8 @@ use std::{
 use std::os::windows::process::CommandExt;
 
 use crate::gfx::{
-    BLACK, FilterMode, Texture2D, WHITE, clear_background, get_time, next_frame, screen_height,
-    screen_width,
+    BLACK, FilterMode, Rect, Texture2D, WHITE, clear_background, get_time, next_frame,
+    screen_height, screen_width,
 };
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
 

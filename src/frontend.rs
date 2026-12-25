@@ -23,7 +23,7 @@ use menu::{Record, Settings};
 use rally_flow::frontend;
 #[cfg(test)]
 use rally_flow::update_record;
-use view::View;
+use view::{Canvas, View};
 
 pub use assets::{export, validate};
 pub use menu::ViewDistance;

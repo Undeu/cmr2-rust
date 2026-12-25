@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::Path};
 use crate::gfx::{
     BLACK, Color, KeyCode, MouseButton, Rect, Texture2D, WHITE, color_u8, draw_rectangle,
     get_frame_time, get_screen_data, is_key_down, is_key_pressed, is_mouse_button_pressed,
-    is_quit_requested, screen_height, screen_width, set_lens_effects_enabled,
+    is_quit_requested, screen_height, screen_width, set_lens_effects_enabled, vec2,
 };
 use rodio::Sink;
 

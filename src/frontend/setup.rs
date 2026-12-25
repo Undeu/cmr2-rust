@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crate::gfx::{
-    Camera3D, Color, Projection, Rect, Texture2D, WHITE, clear_background, color_u8,
-    get_frame_time,
+    Camera3D, Color, Projection, Quat, Rect, Texture2D, Vec2, Vec3, WHITE, clear_background,
+    color_u8, get_frame_time, vec2, vec3,
 };
 
 use super::{

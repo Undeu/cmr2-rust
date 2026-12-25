@@ -11,27 +11,28 @@ use super::media::{Media, poll_audio};
 use super::menu::{
     self, Action, KEY_CODES, Page, Record, Row, Selection, ServiceSave, Setting, Settings, rows,
 };
-use super::race::{FinishExit, RaceOverlay};
+use super::race::{self, FinishExit, RaceOverlay};
 #[cfg(not(feature = "demo"))]
 use super::review::{finish_review, graphics_review, service_review};
+use super::service;
 use super::setup::{Hit as SetupHit, SetupView};
 use super::view::{CAROUSEL_SCALE, CAROUSEL_SPACING, Canvas, Frame, View};
-use super::{Launch, cancel, confirm, hold, save, skip};
+use super::{Launch, boot, cancel, confirm, hold, save, skip};
 
 pub(super) struct Menu {
-    page: Page,
-    index: usize,
-    path: Vec<(Page, usize)>,
-    rally: Selection,
+    pub(super) page: Page,
+    pub(super) index: usize,
+    pub(super) path: Vec<(Page, usize)>,
+    pub(super) rally: Selection,
     rally_progress: menu::SingleRallyProgress,
     championship: Option<menu::ChampionshipSave>,
-    rally_car: drive::PersistentCarState,
-    repair_selection: [bool; drive::damage::PART_COUNT],
-    service_preview_stage: usize,
+    pub(super) rally_car: drive::PersistentCarState,
+    pub(super) repair_selection: [bool; drive::damage::PART_COUNT],
+    pub(super) service_preview_stage: usize,
     sdk_car: usize,
     name: String,
     bind: Option<usize>,
-    service_zoom: bool,
+    pub(super) service_zoom: bool,
     service_zoom_t: f32,
     setup_draft: Option<drive::CarSetup>,
     changed: f32,
@@ -125,7 +126,7 @@ impl Menu {
         }
     }
 
-    fn finished(&mut self, exit: FinishExit) {
+    pub(super) fn finished(&mut self, exit: FinishExit) {
         match exit {
             FinishExit::Service => {
                 self.service_zoom = false;

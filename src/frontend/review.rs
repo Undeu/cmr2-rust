@@ -6,11 +6,12 @@ use crate::{Result, drive};
 
 use super::assets::{Assets, Strings};
 use super::media::Media;
-use super::menu::{Page, Settings};
-use super::rally_flow::{Menu, frontend_rows};
+use super::menu::{Page, Selection, Settings, rows};
+use super::race::{FinishExit, RaceOverlay};
+use super::rally_flow::{Menu, frontend_rows, update_record};
 use super::service;
 use super::setup::SetupView;
-use super::view::View;
+use super::view::{Canvas, Frame, View};
 
 #[cfg(not(feature = "demo"))]
 pub(super) async fn finish_review(

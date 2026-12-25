@@ -1,0 +1,780 @@
+use super::*;
+
+impl Effects {
+    fn wheel_effects(&mut self, car: &Car, terrain: &Terrain) {
+        let car_speed = car.velocity.length();
+        for i in 0..4 {
+            let contact = car.suspension_contacts[i];
+            let Some(ground) = contact.ground.filter(|_| contact.tire_load > 30.0) else {
+                self.wheels[i] = WheelEmitter::default();
+                continue;
+            };
+            let slip = car.tire_contacts[i].slip_speed.abs();
+            let id = match self.preview {
+                Some(Preview::Water) if i < 2 => [SHALLOW_WATER, DEEP_WATER][i],
+                Some(Preview::Mud) => MUD,
+                Some(Preview::Terrain) => [13, 26, 21, SNOW_BANK][i],
+                _ => ground.surface,
+            };
+            let normal = ground.normal;
+            let position = contact.patch_position + normal * 0.045;
+            let travel = contact.patch_velocity.reject_from_normalized(normal);
+            let speed = travel.length();
+            let forward = travel.try_normalize().unwrap_or(contact.patch_forward);
+            let load = (contact.tire_load / 2400.0).clamp(0.0, 1.4);
+            let wetness = self.weather.wetness();
+            let dry_material = if self.france && matches!(id, 29 | 33 | 34) {
+                Surface::Soil
+            } else {
+                surface(id)
+            };
+            let material = if wetness >= 0.54 && dry_material == Surface::Soil {
+                Surface::Mud
+            } else {
+                dry_material
+            };
+            let mut intensity = ((speed * 0.43 + slip * 1.65 - 0.65) * load).clamp(0.0, 55.0);
+            if let Surface::Water(depth) = material {
+                intensity = ((speed * (1.15 + depth * 6.0) - 0.8) * load).clamp(0.0, 62.0);
+            }
+            if material == Surface::Hard {
+                intensity = if wetness > 0.0 && id != ICE {
+                    (speed * wetness * load * 1.65 - 2.0).clamp(0.0, 55.0)
+                } else if id == ASPHALT {
+                    // Friction-power driven tire smoke (smooth onset above ~1.8 m/s slip).
+                    ((slip - 1.8) * load * 2.1).clamp(0.0, 32.0)
+                } else {
+                    0.0
+                };
+            }
+            let tread_speed = contact.tire.tread_speed;
+            let wheel_side = normal.cross(contact.patch_forward);
+            let longitudinal_speed = travel.dot(contact.patch_forward);
+            let lateral_speed = travel.dot(wheel_side);
+            let longitudinal_slip = (tread_speed - longitudinal_speed).abs();
+            let sidewall_rate =
+                sidewall_spray_rate(longitudinal_speed, lateral_speed, tread_speed, load);
+            let chip_rate = if !matches!(material, Surface::Hard | Surface::Water(_)) || id == ICE {
+                let bite = (0.7 * longitudinal_slip + 0.13 * tread_speed.abs() - 0.8).max(0.0);
+                let yield_scale = match id {
+                    ICE => 0.45,
+                    PACKED_SNOW => 0.80,
+                    SNOW_BANK | SNOW_FIELD | SNOW_SCRUB => 1.20,
+                    _ => 1.0,
+                };
+                2.0 * (bite * load * yield_scale * 8.0).min(115.0)
+            } else {
+                0.0
+            };
+
+            // v² + slip plume energy: strictly zero below ~20 km/h without wheelspin.
+            let plume_energy = match material {
+                Surface::Water(depth) => {
+                    let v_plume = ((speed - 4.0).max(0.0) / 18.0).clamp(0.0, 1.5);
+                    (v_plume * v_plume * (0.65 + depth * 3.0) * load.clamp(0.3, 1.25))
+                        .clamp(0.0, 1.6)
+                }
+                Surface::Hard if wetness > 0.0 && id != ICE => {
+                    let v_plume = ((speed - 4.0).max(0.0) / 18.0).clamp(0.0, 1.5);
+                    (v_plume * v_plume * wetness * load.clamp(0.3, 1.25)).clamp(0.0, 1.6)
+                }
+                Surface::Hard if id == ASPHALT => {
+                    (((slip - 2.0).max(0.0) / 8.0) * load.clamp(0.3, 1.3)).clamp(0.0, 1.5)
+                }
+                Surface::Hard => 0.0,
+                Surface::Grass if wetness > 0.0 => 0.0,
+                Surface::Gravel | Surface::Soil | Surface::Snow | Surface::Mud | Surface::Grass => {
+                    let v_plume = ((speed - 5.5).max(0.0) / 17.5).clamp(0.0, 1.6);
+                    let v2 = v_plume * v_plume;
+                    let slip_plume = ((slip - 2.2).max(0.0) / 8.5).clamp(0.0, 1.3);
+                    ((v2 + slip_plume * 0.65) * load.clamp(0.3, 1.25)).clamp(0.0, 1.6)
+                }
+            };
+            let long_wake = self.gravel_wake || (self.france && matches!(id, 29 | 33 | 34));
+            let spacing_m = if long_wake && matches!(material, Surface::Gravel | Surface::Soil) {
+                0.28 + 0.12 * (speed / 30.0).clamp(0.0, 1.0)
+            } else {
+                0.22 + 0.10 * (speed / 30.0).clamp(0.0, 1.0)
+            };
+
+            let emitter = &mut self.wheels[i];
+            emitter.emission += 2.0 * intensity * STEP;
+            let count = emitter.emission as usize;
+            emitter.emission -= count as f32;
+            let smoke_count = if plume_energy < 0.015 {
+                emitter.smoke_distance = 0.0;
+                0
+            } else {
+                emitter.smoke_distance += (speed + slip * 0.35) * STEP;
+                let c = ((emitter.smoke_distance / spacing_m) as usize).min(2);
+                emitter.smoke_distance = (emitter.smoke_distance - c as f32 * spacing_m).min(spacing_m);
+                c
+            };
+            emitter.chip_emission += 2.0 * chip_rate * STEP;
+            let chip_count = emitter.chip_emission as usize;
+            emitter.chip_emission -= chip_count as f32;
+            emitter.sidewall_emission += 2.0 * sidewall_rate * STEP;
+            let sidewall_count = emitter.sidewall_emission as usize;
+            emitter.sidewall_emission -= sidewall_count as f32;
+
+            let sampled_ground = if !matches!(material, Surface::Hard | Surface::Water(_))
+                || id == ICE
+            {
+                terrain.ground_colors.at(contact.patch_position)
+            } else {
+                None
+            };
+
+            let mark_style = match material {
+                Surface::Water(_) => None,
+                Surface::Hard if id == ICE => Some(MarkStyle::Ice),
+                Surface::Hard => Some(MarkStyle::Asphalt),
+                Surface::Gravel => Some(MarkStyle::Gravel),
+                Surface::Soil => Some(MarkStyle::Soil),
+                Surface::Mud => Some(MarkStyle::Mud),
+                Surface::Snow => Some(MarkStyle::Snow),
+                Surface::Grass => Some(MarkStyle::Grass),
+            };
+            let slip_ratio = slip / speed.max(2.0);
+            let marking = match mark_style {
+                None => false,
+                Some(MarkStyle::Asphalt) => speed > 1.0 && slip > 2.2 && slip_ratio > 0.14,
+                Some(MarkStyle::Gravel) => speed > 1.0 && slip > 1.2 && slip_ratio > 0.09,
+                Some(MarkStyle::Soil) => speed > 1.0 && slip > 1.0 && slip_ratio > 0.08,
+                Some(MarkStyle::Mud) => speed > 0.8 && load > 0.15,
+                Some(MarkStyle::Snow) => speed > 0.8 && load > 0.15,
+                Some(MarkStyle::Grass) => speed > 1.0 && slip > 1.3 && slip_ratio > 0.10,
+                Some(MarkStyle::Ice) => speed > 1.0 && slip > 1.2 && slip_ratio > 0.10,
+            };
+            let base_half_width = if contact.footprint.width_m > 0.0 {
+                0.5 * contact.footprint.width_m.clamp(0.08, 0.45)
+            } else {
+                0.10
+            };
+            let edge = |point: Vec3| {
+                terrain
+                    .ground(point.xz(), point.y)
+                    .map_or(point, |hit| point.with_y(hit.height + 0.012))
+            };
+            if let (true, Some(style)) = (marking, mark_style) {
+                let slip_norm = ((slip - 1.0) / 8.0).clamp(0.0, 1.0);
+                let smear = smootherstep(0.0, 1.0, ((slip - 1.8) / 7.5).clamp(0.0, 1.0));
+                let lateral_bias = (lateral_speed / speed.max(2.5)).clamp(-1.0, 1.0);
+                let (width_scale, target_opacity, color, wetness_gloss) = match style {
+                    MarkStyle::Asphalt => {
+                        let ramp = smootherstep(2.2, 6.2, slip);
+                        let c = if wetness > 0.25 {
+                            Color::new(0.05, 0.055, 0.065, 1.0)
+                        } else {
+                            Color::new(0.06, 0.06, 0.07, 1.0)
+                        };
+                        let op = (0.18 + 0.68 * ramp) * load * (1.0 - wetness * 0.40);
+                        (1.12, op.clamp(0.0, 0.86), c, (0.12 + wetness * 0.78).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Gravel => {
+                        let ramp = smootherstep(1.2, 5.5, slip);
+                        let g = sampled_ground.unwrap_or(Color::new(0.58, 0.50, 0.40, 1.0));
+                        let c = Color::new(g.r * 0.50, g.g * 0.46, g.b * 0.41, 1.0);
+                        let op = (0.16 + 0.42 * ramp) * load * (1.0 + wetness * 0.25);
+                        (1.38, op.clamp(0.0, 0.60), c, (wetness * 0.35).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Soil => {
+                        let ramp = smootherstep(1.0, 5.5, slip);
+                        let g = sampled_ground.unwrap_or(Color::new(0.45, 0.34, 0.24, 1.0));
+                        let c = Color::new(g.r * 0.48, g.g * 0.44, g.b * 0.39, 1.0);
+                        let op = (0.12 + 0.38 * ramp) * load;
+                        (1.32, op.clamp(0.0, 0.54), c, (wetness * 0.45).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Mud => {
+                        let g = sampled_ground.unwrap_or(Color::new(0.32, 0.22, 0.14, 1.0));
+                        let c = Color::new(g.r * 0.40, g.g * 0.35, g.b * 0.28, 1.0);
+                        let op = (0.26 + 0.40 * slip_norm) * load;
+                        (1.30, op.clamp(0.0, 0.68), c, (0.75 + 0.20 * wetness).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Snow => {
+                        let g = sampled_ground.unwrap_or(Color::new(0.86, 0.90, 0.96, 1.0));
+                        let c = Color::new(g.r * 0.66, g.g * 0.72, g.b * 0.82, 1.0);
+                        let op = (0.28 + 0.36 * slip_norm) * load;
+                        (1.28, op.clamp(0.0, 0.64), c, (0.22 + 0.16 * smear).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Grass => {
+                        let ramp = smootherstep(1.3, 6.0, slip);
+                        let g = sampled_ground.unwrap_or(Color::new(0.34, 0.44, 0.20, 1.0));
+                        let darkened = Color::new(g.r * 0.58, g.g * 0.56, g.b * 0.48, 1.0);
+                        let earth = Color::new(0.24, 0.19, 0.12, 1.0);
+                        let c = blend_rgb(darkened, earth, 0.28 + 0.48 * smear);
+                        let op = (0.12 + 0.36 * ramp) * load;
+                        (1.32, op.clamp(0.0, 0.50), c, (wetness * 0.35).clamp(0.0, 1.0))
+                    }
+                    MarkStyle::Ice => {
+                        let ramp = smootherstep(1.2, 5.5, slip);
+                        let c = Color::new(0.82, 0.90, 0.96, 1.0);
+                        let op = (0.10 + 0.26 * ramp) * load;
+                        (1.15, op.clamp(0.0, 0.38), c, 0.65)
+                    }
+                };
+                let side = normal.cross(forward) * (base_half_width * width_scale);
+                let mut mark = Mark {
+                    left: edge(position - side),
+                    right: edge(position + side),
+                    normal,
+                    v: 0.0,
+                    style,
+                    color,
+                    opacity: target_opacity,
+                    smear,
+                    wetness_gloss,
+                    lateral_bias,
+                };
+                let center = (mark.left + mark.right) * 0.5;
+                match emitter.mark {
+                    Some(previous) if previous.style == style => {
+                        let prev_center = (previous.left + previous.right) * 0.5;
+                        let distance = (center - prev_center).length();
+                        if (0.11..=1.8).contains(&distance) {
+                            mark.v = previous.v + distance;
+                            if self.marks.len() == MAX_MARKS {
+                                self.marks.pop_front();
+                            }
+                            self.marks.push_back(MarkSegment {
+                                start: previous,
+                                end: mark,
+                            });
+                            emitter.mark = Some(mark);
+                        } else if distance > 1.8 {
+                            mark.v = 0.0;
+                            mark.opacity = 0.0;
+                            emitter.mark = Some(mark);
+                        }
+                    }
+                    Some(previous) => {
+                        if previous.opacity > 0.02 {
+                            let prev_center = (previous.left + previous.right) * 0.5;
+                            let distance = (center - prev_center).length();
+                            if (0.06..=1.8).contains(&distance) {
+                                let mut close = mark;
+                                close.style = previous.style;
+                                close.color = previous.color;
+                                close.v = previous.v + distance;
+                                close.opacity = 0.0;
+                                if self.marks.len() == MAX_MARKS {
+                                    self.marks.pop_front();
+                                }
+                                self.marks.push_back(MarkSegment {
+                                    start: previous,
+                                    end: close,
+                                });
+                            }
+                        }
+                        mark.v = 0.0;
+                        mark.opacity = 0.0;
+                        emitter.mark = Some(mark);
+                    }
+                    None => {
+                        mark.v = 0.0;
+                        mark.opacity = 0.0;
+                        emitter.mark = Some(mark);
+                    }
+                }
+            } else if let Some(previous) = emitter.mark.take() {
+                if previous.opacity > 0.02 {
+                    let side = normal.cross(forward) * (base_half_width * 1.15);
+                    let left = edge(position - side);
+                    let right = edge(position + side);
+                    let center = (left + right) * 0.5;
+                    let prev_center = (previous.left + previous.right) * 0.5;
+                    let distance = (center - prev_center).length();
+                    if (0.06..=1.8).contains(&distance) {
+                        let close = Mark {
+                            left,
+                            right,
+                            normal,
+                            v: previous.v + distance,
+                            style: previous.style,
+                            color: previous.color,
+                            opacity: 0.0,
+                            smear: previous.smear,
+                            wetness_gloss: previous.wetness_gloss,
+                            lateral_bias: previous.lateral_bias,
+                        };
+                        if self.marks.len() == MAX_MARKS {
+                            self.marks.pop_front();
+                        }
+                        self.marks.push_back(MarkSegment {
+                            start: previous,
+                            end: close,
+                        });
+                    }
+                }
+            }
+
+            // Emit continuous distance-spaced volumetric wheel smoke veils.
+            if smoke_count > 0 {
+                let is_rear = i >= 2;
+                let side_sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let wheel_out = normal.cross(forward) * side_sign;
+                for k in 0..smoke_count {
+                    let sub_frac = if smoke_count > 1 {
+                        k as f32 / smoke_count as f32
+                    } else {
+                        0.0
+                    };
+                    let along_offset = -travel * (STEP * sub_frac)
+                        + forward * rand::gen_range(-0.35 * spacing_m, 0.35 * spacing_m);
+                    self.emit_wheel_smoke(
+                        material,
+                        id,
+                        wetness,
+                        position + along_offset,
+                        normal,
+                        travel,
+                        forward,
+                        contact.patch_forward,
+                        wheel_out,
+                        slip,
+                        longitudinal_slip,
+                        load,
+                        car_speed,
+                        plume_energy,
+                        is_rear,
+                        ground.height,
+                        sampled_ground,
+                    );
+                }
+            }
+
+            // Solid wheel particles (kept intact for Phase 2).
+            let first_particle = self.particles.len();
+            for _ in 0..count {
+                self.project(
+                    material,
+                    id,
+                    wetness,
+                    position,
+                    normal,
+                    travel,
+                    forward,
+                    slip,
+                    WheelProjection::Wake(i),
+                );
+            }
+            if sidewall_count > 0 {
+                let direction = wheel_side * lateral_speed.signum();
+                let outlet = wheel_outlet(terrain, position + direction * 0.24);
+                for _ in 0..sidewall_count {
+                    self.project(
+                        material,
+                        id,
+                        wetness,
+                        outlet,
+                        normal,
+                        travel,
+                        forward,
+                        slip,
+                        WheelProjection::Sidewall(direction),
+                    );
+                }
+            }
+            if chip_count > 0 {
+                let throw_direction =
+                    -tread_speed + longitudinal_speed * (1.0 - tread_speed.abs() / 3.0).max(0.0);
+                let direction =
+                    contact.patch_forward * if throw_direction > 0.0 { 1.0 } else { -1.0 };
+                let throw_speed =
+                    (0.34 * tread_speed.abs() + 0.48 * longitudinal_slip).clamp(0.8, 29.0);
+                let outlet = wheel_outlet(terrain, position + direction * 0.31);
+                for _ in 0..chip_count {
+                    self.throw_chip(material, id, outlet, normal, direction, throw_speed);
+                }
+            }
+            if self.particles.len() > first_particle
+                && let Some(color) = sampled_ground
+            {
+                for particle in &mut self.particles[first_particle..] {
+                    if material == Surface::Grass && (DUST..SNOW_CLOUD).contains(&particle.texture)
+                    {
+                        particle.ground_tint = true;
+                        continue;
+                    }
+                    particle.color = Color {
+                        a: particle.color.a,
+                        ..color
+                    };
+                    particle.ground_tint = true;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_wheel_smoke(
+        &mut self,
+        material: Surface,
+        id: u16,
+        wetness: f32,
+        position: Vec3,
+        normal: Vec3,
+        travel: Vec3,
+        forward: Vec3,
+        patch_forward: Vec3,
+        wheel_out: Vec3,
+        slip: f32,
+        longitudinal_slip: f32,
+        load: f32,
+        car_speed: f32,
+        plume_energy: f32,
+        is_rear: bool,
+        ground_y: f32,
+        sampled_ground: Option<Color>,
+    ) {
+        let v2 = ((car_speed - 5.0).max(0.0) / 22.0).powi(2).clamp(0.0, 1.6);
+        let slip_energy = ((slip - 1.5).max(0.0) / 9.0).clamp(0.0, 1.2);
+        let rear_boost = if is_rear { 1.12 } else { 0.88 };
+        let energy_sqrt = plume_energy.min(1.25).sqrt();
+
+        // Spawn slightly behind the contact patch along the tire exit tangent, hugging the ground.
+        let exit_dir = (-patch_forward * 0.7 - forward * 0.3).normalize_or_zero();
+        let spawn_pos = position
+            + exit_dir * rand::gen_range(0.10, 0.28)
+            + wheel_out * rand::gen_range(-0.08, 0.14)
+            + normal * rand::gen_range(0.04, 0.12);
+
+        // Low, v²-scaled initial lift + mostly horizontal jitter so smoke stays glued to the road.
+        let lift_y = (0.06 + 0.32 * v2.min(1.2) + 0.24 * slip_energy).min(0.75);
+        let jitter_scale = 0.30 + 0.70 * plume_energy.min(1.0);
+        let h_jitter = vec3(
+            rand::gen_range(-0.26, 0.26),
+            rand::gen_range(-0.04, 0.08),
+            rand::gen_range(-0.26, 0.26),
+        ) * jitter_scale;
+        let base_vel = travel * 0.26
+            + exit_dir * (0.9 + longitudinal_slip * 0.18).min(4.8)
+            + wheel_out * rand::gen_range(0.10, 0.70) * jitter_scale
+            + normal * lift_y
+            + h_jitter;
+
+        let turb = (0.12 + 0.60 * v2.min(1.3) + 0.24 * slip_energy).clamp(0.10, 1.20);
+
+        match material {
+            Surface::Water(depth) => {
+                let alpha = (0.09 + (0.16 + depth * 0.22) * plume_energy.min(1.25)).clamp(0.08, 0.28);
+                let extra_lift = (0.18 + v2.min(1.2) * (0.45 + depth * 2.2)).min(1.15);
+                let r_max = ((1.05 + depth * 1.8) * (0.50 + 0.50 * energy_sqrt) * rear_boost)
+                    .clamp(0.90, 1.85);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel + normal * extra_lift,
+                    SmokeKind::WaterMist,
+                    Color::new(0.83, 0.90, 0.96, alpha),
+                    0.20 + depth * 0.45,
+                    r_max,
+                    rand::gen_range(0.60, 1.15),
+                    turb * 1.05,
+                    ground_y,
+                );
+            }
+            Surface::Hard if wetness > 0.0 && id != ICE => {
+                let alpha = (0.07 + 0.18 * wetness * plume_energy.min(1.25)).clamp(0.07, 0.26);
+                let r_max = (1.20 * (0.50 + 0.50 * energy_sqrt) * rear_boost).clamp(0.80, 1.55);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel + normal * (0.18 * v2.min(1.0)),
+                    SmokeKind::WaterMist,
+                    Color::new(0.82, 0.88, 0.94, alpha),
+                    0.18,
+                    r_max,
+                    rand::gen_range(0.55, 1.05),
+                    turb,
+                    ground_y,
+                );
+            }
+            Surface::Hard if id == ASPHALT => {
+                let heat = ((slip - 2.0) / 9.0).clamp(0.12, 1.0) * load.clamp(0.4, 1.3);
+                let alpha = (0.11 + 0.19 * heat).clamp(0.10, 0.30);
+                let r_max = ((1.00 + 0.52 * heat) * rear_boost).clamp(0.85, 1.65);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel * 0.60 + normal * (0.25 + 0.30 * heat),
+                    SmokeKind::TireSmoke,
+                    Color::new(0.86, 0.88, 0.90, alpha),
+                    0.16,
+                    r_max,
+                    rand::gen_range(1.6, 3.0),
+                    turb * 0.85,
+                    ground_y,
+                );
+            }
+            Surface::Hard => {}
+            Surface::Snow => {
+                let snow_base = Color::new(0.94, 0.96, 1.0, 1.0);
+                let rgb = sampled_ground.map_or(snow_base, |g| blend_rgb(g, snow_base, 0.28));
+                let deep_snow = !matches!(id, PACKED_SNOW | GRAINY_SNOW);
+                let alpha = ((if deep_snow { 0.11 } else { 0.09 })
+                    + (if deep_snow { 0.21 } else { 0.19 }) * plume_energy.min(1.25))
+                .clamp(0.08, 0.32);
+                let r_max = (if deep_snow { 2.05 } else { 1.75 })
+                    * (0.50 + 0.50 * energy_sqrt)
+                    * rear_boost;
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel + normal * (0.14 + 0.24 * v2.min(1.2)),
+                    SmokeKind::SnowPlume,
+                    Color { a: alpha, ..rgb },
+                    0.24,
+                    r_max,
+                    rand::gen_range(2.0, 3.4),
+                    turb * 1.05,
+                    ground_y,
+                );
+            }
+            Surface::Mud => {
+                let fallback = Color::new(0.42, 0.29, 0.18, 1.0);
+                let rgb = sampled_ground.unwrap_or(fallback);
+                let alpha = (0.10 + 0.18 * plume_energy.min(1.25)).clamp(0.09, 0.28);
+                let r_max = (1.15 * (0.55 + 0.45 * energy_sqrt) * rear_boost).clamp(0.80, 1.35);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel * 0.80,
+                    SmokeKind::MudMist,
+                    Color { a: alpha, ..rgb },
+                    0.18,
+                    r_max,
+                    rand::gen_range(0.60, 1.10),
+                    turb * 0.75,
+                    ground_y,
+                );
+            }
+            Surface::Grass => {
+                let earth = Color::new(0.56, 0.45, 0.31, 1.0);
+                let rgb = sampled_ground.map_or(earth, |g| blend_rgb(g, earth, 0.55));
+                let alpha = (0.06 + 0.12 * plume_energy.min(1.1)).clamp(0.05, 0.18);
+                let r_max = (1.10 * (0.50 + 0.50 * energy_sqrt) * rear_boost).clamp(0.70, 1.25);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel * 0.72,
+                    SmokeKind::GravelDust,
+                    Color { a: alpha, ..rgb },
+                    0.18,
+                    r_max,
+                    rand::gen_range(1.2, 2.2),
+                    turb * 0.70,
+                    ground_y,
+                );
+            }
+            Surface::Gravel | Surface::Soil => {
+                let fallback = Color::new(0.80, 0.68, 0.54, 1.0);
+                let rgb = sampled_ground.unwrap_or(fallback);
+                let rain_damp = (1.0 - wetness * 0.72).clamp(0.22, 1.0);
+                let long_wake =
+                    self.gravel_wake || (self.france && matches!(id, 29 | 33 | 34));
+                let (life_min, life_max) = if wetness > 0.0 {
+                    (0.8, 1.4)
+                } else if long_wake {
+                    (5.0, 8.0)
+                } else {
+                    (2.4, 4.0)
+                };
+                let alpha = ((0.09 + 0.22 * plume_energy.min(1.25)) * rain_damp).clamp(0.06, 0.31);
+                let r_max = (if long_wake { 2.15 } else { 1.75 })
+                    * (0.50 + 0.50 * energy_sqrt)
+                    * rear_boost
+                    * (0.55 + 0.45 * rain_damp);
+                self.spawn_smoke(
+                    spawn_pos,
+                    base_vel,
+                    SmokeKind::GravelDust,
+                    Color { a: alpha, ..rgb },
+                    0.24,
+                    r_max,
+                    rand::gen_range(life_min, life_max),
+                    turb,
+                    ground_y,
+                );
+            }
+        }
+    }
+
+    fn throw_chip(
+        &mut self,
+        material: Surface,
+        id: u16,
+        position: Vec3,
+        normal: Vec3,
+        direction: Vec3,
+        speed: f32,
+    ) {
+        let (texture, color) = match material {
+            Surface::Hard => (variant(FLAKE, 3), Color::new(0.72, 0.86, 1.0, 1.0)),
+            Surface::Snow if id == PACKED_SNOW => {
+                (variant(FLAKE, 3), Color::new(0.84, 0.94, 1.0, 1.0))
+            }
+            Surface::Snow => (variant(FLAKE, 3), WHITE),
+            Surface::Grass => (variant(GRASS, 4), GRASS_TINT),
+            Surface::Mud => (variant(GRAVEL, 5), MUD_TINT),
+            _ => (variant(GRAVEL, 5), WHITE),
+        };
+        let side = normal.cross(direction);
+        let position = position
+            + direction * rand::gen_range(-0.035, 0.05)
+            + side * rand::gen_range(-0.13, 0.13)
+            + normal * rand::gen_range(0.015, 0.08);
+        let velocity = direction * speed * rand::gen_range(0.7, 1.18)
+            + side * speed * rand::gen_range(-0.27, 0.27)
+            + normal * (rand::gen_range(1.4, 2.9) + speed * rand::gen_range(0.05, 0.15));
+        let size = if rand::gen_range(0, 4) == 0 {
+            rand::gen_range(0.045, 0.073)
+        } else {
+            rand::gen_range(0.019, 0.048)
+        };
+        self.spawn(
+            position,
+            velocity,
+            texture,
+            Motion::Chip,
+            color,
+            size,
+            0.0,
+            1.85,
+        );
+    }
+
+    fn project(
+        &mut self,
+        material: Surface,
+        id: u16,
+        wetness: f32,
+        position: Vec3,
+        normal: Vec3,
+        travel: Vec3,
+        forward: Vec3,
+        slip: f32,
+        projection: WheelProjection,
+    ) {
+        let (side, position, wake) = match projection {
+            WheelProjection::Wake(wheel) => {
+                let side = normal.cross(forward) * if wheel % 2 == 0 { 1.0 } else { -1.0 };
+                let wake = travel * 0.20 + side * 0.5 - forward * (slip * 0.17).min(4.0);
+                (side, position, wake)
+            }
+            WheelProjection::Sidewall(direction) => {
+                let speed = (travel.dot(direction) * 0.72).clamp(3.0, 19.0);
+                if id == ICE {
+                    self.sidewall_fan(
+                        position,
+                        normal,
+                        direction,
+                        speed,
+                        variant(FLAKE, 3),
+                        Color::new(0.72, 0.86, 1.0, 1.0),
+                    );
+                    return;
+                }
+                (
+                    direction,
+                    position,
+                    direction * speed
+                        + normal.cross(direction) * speed * rand::gen_range(-0.25, 0.25),
+                )
+            }
+        };
+        let position = position + jitter(0.08) + normal * 0.08;
+        let depth = match material {
+            Surface::Water(depth) => depth,
+            _ => 0.0,
+        };
+        if depth > 0.0 || (wetness > 0.0 && material == Surface::Hard) {
+            let fast = (travel.length() / 22.0).clamp(0.2, 1.6);
+            let lift = 0.55 + fast * (1.2 + depth * 11.0);
+            let mist = Color::new(0.82, 0.91, 0.96, 0.43 + depth);
+            if depth > 0.0 {
+                if depth > 0.1 {
+                    self.recent_splash = self.recent_splash.max((0.55 + depth * 1.4).min(1.0));
+                }
+                self.spawn(
+                    position,
+                    wake + side * fast + normal * lift,
+                    if depth > 0.1 { SPLASH } else { SPRAY },
+                    Motion::Drift,
+                    mist,
+                    0.12 + depth * 1.45,
+                    1.30 + depth * 3.0,
+                    0.45,
+                );
+            }
+            self.spawn(
+                position,
+                wake + side * (1.0 + depth * 15.0) + normal * lift * 1.7 + jitter(0.8),
+                RAIN,
+                Motion::Drop,
+                mist,
+                0.07,
+                0.0,
+                1.0,
+            );
+            return;
+        }
+        if material == Surface::Hard {
+            return;
+        }
+        let (texture, color) = match material {
+            Surface::Grass if rand::gen_range(0, 4) == 0 => (variant(LEAF, 5), LEAF_TINT),
+            Surface::Grass => (variant(GRASS, 4), GRASS_TINT),
+            Surface::Snow => (SNOW_SPRAY, WHITE),
+            Surface::Mud => (variant(GRAVEL, 5), MUD_TINT),
+            _ => (variant(GRAVEL, 5), WHITE),
+        };
+        if let WheelProjection::Sidewall(direction) = projection {
+            self.sidewall_fan(
+                position,
+                normal,
+                direction,
+                wake.dot(direction),
+                texture,
+                color,
+            );
+            return;
+        }
+        for _ in 0..4 {
+            self.spawn(
+                position + side * rand::gen_range(0.025, 0.14) + jitter(0.065),
+                wake + normal * rand::gen_range(1.2, 3.8) + jitter(1.5),
+                texture,
+                Motion::Bounce,
+                color,
+                rand::gen_range(0.022, 0.061),
+                0.0,
+                1.2,
+            );
+        }
+    }
+
+    fn sidewall_fan(
+        &mut self,
+        outlet: Vec3,
+        normal: Vec3,
+        direction: Vec3,
+        speed: f32,
+        texture: usize,
+        color: Color,
+    ) {
+        let across = normal.cross(direction);
+        for sector in 0..4 {
+            let angle = (-42.0 + (sector as f32 + rand::gen_range(0.1, 0.9)) * 21.0).to_radians();
+            let (sin, cos) = angle.sin_cos();
+            let heading = direction * cos + across * sin;
+            let velocity = heading * speed * rand::gen_range(0.65, 1.22)
+                + normal * (rand::gen_range(2.4, 4.3) + speed * 0.13);
+            self.spawn(
+                outlet + across * rand::gen_range(-0.07, 0.07),
+                velocity,
+                texture,
+                Motion::Bounce,
+                color,
+                rand::gen_range(0.035, 0.078),
+                0.0,
+                1.4,
+            );
+        }
+    }
+
+}
