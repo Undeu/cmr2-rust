@@ -568,10 +568,9 @@ mod tests {
     #[test]
     fn hot_swap_bank_transitions_without_nan_and_retires_old_bank() {
         let initial = synthetic_bank(BankConfig::default());
-        let replacement = synthetic_bank(BankConfig {
-            stem: Some("alt".to_owned()),
-            ..Default::default()
-        });
+        let mut alt_config = BankConfig::default();
+        alt_config.stem = Some("alt".to_owned());
+        let replacement = synthetic_bank(alt_config);
         let target = AudioTarget {
             volume: AtomicU32::new(1.0_f32.to_bits()),
             rpm: AtomicU32::new(4_000.0_f32.to_bits()),
