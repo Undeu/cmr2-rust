@@ -125,7 +125,7 @@ impl ProfileParams {
                 sat_knee: 0.88,
                 sat_asymmetry: 0.02,
                 stereo_width: 1.0,
-                output_trim: 0.88,
+                output_trim: 0.65,
             },
             AudioCameraProfile::Cockpit => Self {
                 hpf_hz: 32.0,
@@ -150,10 +150,10 @@ impl ProfileParams {
                 sat_knee: 0.78,
                 sat_asymmetry: 0.04,
                 stereo_width: 1.0,
-                output_trim: 0.85,
+                output_trim: 0.72,
             },
             AudioCameraProfile::Onboard => Self {
-                hpf_hz: 110.0,
+                hpf_hz: 130.0,
                 lpf_hz: 13_500.0,
                 low_shelf_hz: 160.0,
                 low_shelf_db: 0.0,
@@ -175,7 +175,7 @@ impl ProfileParams {
                 sat_knee: 0.65,
                 sat_asymmetry: 0.06,
                 stereo_width: 1.0,
-                output_trim: 0.82,
+                output_trim: 0.62,
             },
             AudioCameraProfile::ReplayTv => Self {
                 hpf_hz: 165.0,
@@ -199,7 +199,7 @@ impl ProfileParams {
                 sat_drive: 0.72,
                 sat_knee: 0.48,
                 sat_asymmetry: 0.10,
-                stereo_width: 0.50,
+                stereo_width: 0.42,
                 output_trim: 0.72,
             },
         }
