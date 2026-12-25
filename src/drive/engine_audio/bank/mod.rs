@@ -8,7 +8,14 @@ use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 use crate::{Result, archive, decode};
 
 use super::{
-    BASE_FREQUENCY, EngineTransients, LAUNCH_POP_GAIN, OVERRUN_GAIN, ramp, smoothstep,
+    BASE_FREQUENCY, EngineTransients,
+    calibration::{
+        BACKFIRE_OVERRUN_PEAK_SPL_DB, DEFAULT_NOMINAL_RMS, ENGINE_FRONT_SPL_DB,
+        EXHAUST_DAMAGE_MAX_BOOST_DB, EXHAUST_REAR_SPL_DB, LAUNCH_POP_PEAK_SPL_DB,
+        LIMITER_CRACK_PEAK_SPL_DB, SHIFT_POP_PEAK_SPL_DB, TRANSMISSION_WHINE_SPL_DB,
+        TURBO_SPOOL_SPL_DB, db_to_linear, nominal_spl_scale, spl_to_linear,
+    },
+    ramp, smoothstep,
     spatial::CarSound,
     wav::{Pcm, SampleLoop},
 };
@@ -97,10 +104,11 @@ impl EnginePair {
         loop_starts: [usize; 2],
         prelooped: bool,
     ) -> Result<Self> {
-        Ok(Self {
-            front: SampleLoop::load_with_options(entries, front, loop_starts[0], prelooped)?,
-            rear: SampleLoop::load_with_options(entries, rear, loop_starts[1], prelooped)?,
-        })
+        let mut front = SampleLoop::load_with_options(entries, front, loop_starts[0], prelooped)?;
+        let mut rear = SampleLoop::load_with_options(entries, rear, loop_starts[1], prelooped)?;
+        front.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 18.0);
+        rear.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 18.0);
+        Ok(Self { front, rear })
     }
 
     fn sample(&mut self, step: f32) -> [f32; 2] {
@@ -136,6 +144,7 @@ pub(super) struct EngineMixer {
     off_layers: Vec<RpmLayer>,
     interior_mix: Option<MultitrackMix>,
     exterior_mix: Option<MultitrackMix>,
+    multitrack_norm: [f32; 2],
     turbo_spool: Option<TurboSpool>,
     whine: SampleLoop,
     chatter: Pcm,
@@ -193,8 +202,11 @@ impl EngineMixer {
             *sample *= attack * release;
         }
         let prelooped = config.prelooped;
-        let idle = SampleLoop::load_with_options(entries, "detidle.wav", 0, prelooped)?;
+        let mut idle = SampleLoop::load_with_options(entries, "detidle.wav", 0, prelooped)?;
         let has_idle = idle.pcm.samples.iter().any(|sample| sample.abs() > 0.005);
+        if has_idle {
+            idle.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 18.0);
+        }
         let load_turbo_spool =
             |spec: &Option<config::TurboSpoolSpec>| -> Result<Option<TurboSpool>> {
                 match spec {
@@ -310,6 +322,46 @@ impl EngineMixer {
                 )?;
                 (slow, mid, turbo, Vec::new(), Vec::new(), None, None, None)
             };
+        let mut whine = SampleLoop::load(entries, "whine.wav", 0)?;
+        whine.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 18.0);
+        let mut chatter = Pcm::load(entries, "chatter.wav")?;
+        chatter.normalize_peak(1.0, 24.0);
+        let mut backfire = [
+            Pcm::load(entries, "det1.wav")?,
+            det2,
+            Pcm::load(entries, "det3.wav")?,
+            Pcm::load(entries, "det4.wav")?,
+            Pcm {
+                samples: Arc::from(shift_pop),
+                rate: PLAYBACK_HZ,
+            },
+        ];
+        for pcm in &mut backfire {
+            pcm.normalize_peak(1.0, 24.0);
+        }
+        let multitrack_norm = if config.mode == BankMode::Multitrack {
+            let ref_mix = exterior_mix.as_ref().or(interior_mix.as_ref());
+            if let Some(mix) = ref_mix {
+                let ref_rms = mix.measure_reference_rms(5_000.0);
+                let max_gain = db_to_linear(24.0);
+                [
+                    if ref_rms[0] > 1e-4 {
+                        (DEFAULT_NOMINAL_RMS / ref_rms[0]).clamp(0.0, max_gain)
+                    } else {
+                        1.0
+                    },
+                    if ref_rms[1] > 1e-4 {
+                        (DEFAULT_NOMINAL_RMS / ref_rms[1]).clamp(0.0, max_gain)
+                    } else {
+                        1.0
+                    },
+                ]
+            } else {
+                [1.0, 1.0]
+            }
+        } else {
+            [1.0, 1.0]
+        };
         Ok(Self {
             config,
             engine_idle_rpm: IDLE_RPM,
@@ -323,19 +375,11 @@ impl EngineMixer {
             off_layers,
             interior_mix,
             exterior_mix,
+            multitrack_norm,
             turbo_spool,
-            whine: SampleLoop::load(entries, "whine.wav", 0)?,
-            chatter: Pcm::load(entries, "chatter.wav")?,
-            backfire: [
-                Pcm::load(entries, "det1.wav")?,
-                det2,
-                Pcm::load(entries, "det3.wav")?,
-                Pcm::load(entries, "det4.wav")?,
-                Pcm {
-                    samples: Arc::from(shift_pop),
-                    rate: PLAYBACK_HZ,
-                },
-            ],
+            whine,
+            chatter,
+            backfire,
             detonation: 0,
             detonation_cursor: 0.0,
             detonation_pitch: 1.0,
@@ -497,7 +541,8 @@ impl EngineMixer {
         };
         self.load += (load_target - self.load) * smoothing;
         self.exhaust_damage += (self.target_exhaust_damage - self.exhaust_damage) * smoothing;
-        let exhaust_damage_gain = 1.0 + 1.15 * self.exhaust_damage;
+        let exhaust_damage_gain =
+            db_to_linear(EXHAUST_DAMAGE_MAX_BOOST_DB * self.exhaust_damage.clamp(0.0, 1.0));
         // Keep the loaded sample running and gate its amplitude on an ignition cut.
         let firing = if self.limiter & 1 != 0 { 0.18 } else { 1.0 };
         self.firing += (firing - self.firing) * (420.0 / sample_rate).min(1.0);
@@ -510,10 +555,16 @@ impl EngineMixer {
         }
         self.control_remaining = self.control_remaining.saturating_sub(1);
 
+        let spl_trim = db_to_linear(self.config.spl_trim_db.unwrap_or(0.0));
+        let front_scale = nominal_spl_scale(ENGINE_FRONT_SPL_DB) * spl_trim;
+        let rear_scale = nominal_spl_scale(EXHAUST_REAR_SPL_DB) * spl_trim;
+        let whine_scale = nominal_spl_scale(TRANSMISSION_WHINE_SPL_DB);
+        let turbo_scale = nominal_spl_scale(TURBO_SPOOL_SPL_DB);
+
         let whine_step = 11_025.0 * (self.speed.clamp(0.0, 160.0) / 80.0).exp2() / sample_rate;
         let whine =
             self.load * ramp(self.speed, 0.0, 20.0) * (1.0 - ramp(self.speed, 130.0, 160.0));
-        let transmission = self.whine.sample(whine_step) * whine;
+        let transmission = self.whine.sample(whine_step) * whine * whine_scale;
         let pops = if paused {
             0.0
         } else {
@@ -521,7 +572,7 @@ impl EngineMixer {
                 + self.limiter_sample(sample_rate)
                 + self.launch_sample(sample_rate)
         };
-        let gain = 0.65 * self.fade_in;
+        let gain = self.fade_in;
 
         if self.config.mode == BankMode::Multitrack {
             let interior_smooth = 1.0 - (-25.0 / sample_rate).exp();
@@ -557,14 +608,21 @@ impl EngineMixer {
             let turbo_sample = self
                 .turbo_spool
                 .as_mut()
-                .map_or(0.0, |turbo| turbo.sample(sample_rate, true));
+                .map_or(0.0, |turbo| turbo.sample(sample_rate, true) * turbo_scale);
             let exhaust_gain = self.config.exhaust_gain.unwrap_or(1.0);
+            let [norm_e, norm_x] = self.multitrack_norm;
             return CarSound {
                 engine: gain
-                    * (front * self.firing * (1.0 + 0.25 * self.exhaust_damage * int_w)
+                    * (front
+                        * norm_e
+                        * front_scale
+                        * self.firing
+                        * (1.0 + 0.25 * self.exhaust_damage * int_w)
                         + turbo_sample
-                        + 0.14 * transmission),
-                exhaust: gain * exhaust_damage_gain * (rear * exhaust_gain * self.firing + pops),
+                        + transmission),
+                exhaust: gain
+                    * exhaust_damage_gain
+                    * (rear * norm_x * rear_scale * exhaust_gain * self.firing + pops),
                 ..Default::default()
             };
         }
@@ -573,6 +631,9 @@ impl EngineMixer {
             return self.sample_rpm_layers(
                 sample_rate,
                 gain,
+                front_scale,
+                rear_scale,
+                turbo_scale,
                 exhaust_damage_gain,
                 transmission,
                 pops,
@@ -583,19 +644,33 @@ impl EngineMixer {
             return self.sample_rpm_3layer(
                 sample_rate,
                 gain,
+                front_scale,
+                rear_scale,
                 exhaust_damage_gain,
                 transmission,
                 pops,
             );
         }
 
-        self.sample_legacy(sample_rate, gain, exhaust_damage_gain, transmission, pops)
+        self.sample_legacy(
+            sample_rate,
+            gain,
+            front_scale,
+            rear_scale,
+            exhaust_damage_gain,
+            transmission,
+            pops,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_rpm_layers(
         &mut self,
         sample_rate: f32,
         gain: f32,
+        front_scale: f32,
+        rear_scale: f32,
+        turbo_scale: f32,
         exhaust_damage_gain: f32,
         transmission: f32,
         pops: f32,
@@ -654,35 +729,43 @@ impl EngineMixer {
         rear *= rear_gain;
 
         let idle_sample = if self.has_idle {
-            let idle_gain = 0.85 * idle_t.sqrt() * (1.0 - 0.50 * u);
+            let idle_gain = idle_t.sqrt() * (1.0 - 0.50 * u);
             let step = (self.idle.pcm.rate / sample_rate) * (self.rpm / idle_ref).clamp(0.70, 1.50);
             self.idle.sample(step) * idle_gain
         } else {
             0.0
         };
+        let idle_front_scale = nominal_spl_scale(89.0);
+        let idle_rear_scale = nominal_spl_scale(94.0);
 
         let turbo_sample = self
             .turbo_spool
             .as_mut()
-            .map_or(0.0, |turbo| turbo.sample(sample_rate, false));
+            .map_or(0.0, |turbo| turbo.sample(sample_rate, false) * turbo_scale);
 
         CarSound {
             engine: gain
-                * (0.86 * front * self.firing
-                    + 0.25 * idle_sample
+                * (front * front_scale * self.firing
+                    + idle_sample * idle_front_scale
                     + turbo_sample
-                    + 0.14 * transmission),
+                    + transmission),
             exhaust: gain
                 * exhaust_damage_gain
-                * (0.94 * rear * self.firing + 0.72 * idle_sample + 0.15 * turbo_sample + pops),
+                * (rear * rear_scale * self.firing
+                    + idle_sample * idle_rear_scale
+                    + 0.15 * turbo_sample
+                    + pops),
             ..Default::default()
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_rpm_3layer(
         &mut self,
         sample_rate: f32,
         gain: f32,
+        front_scale: f32,
+        rear_scale: f32,
         exhaust_damage_gain: f32,
         transmission: f32,
         pops: f32,
@@ -771,19 +854,27 @@ impl EngineMixer {
         } else {
             0.0
         };
+        let idle_front_scale = nominal_spl_scale(89.0);
+        let idle_rear_scale = nominal_spl_scale(94.0);
         CarSound {
-            engine: gain * (0.82 * front * self.firing + 0.25 * idle_sample + 0.14 * transmission),
+            engine: gain
+                * (front * front_scale * self.firing
+                    + idle_sample * idle_front_scale
+                    + transmission),
             exhaust: gain
                 * exhaust_damage_gain
-                * (0.94 * rear * self.firing + 0.72 * idle_sample + pops),
+                * (rear * rear_scale * self.firing + idle_sample * idle_rear_scale + pops),
             ..Default::default()
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_legacy(
         &mut self,
         sample_rate: f32,
         gain: f32,
+        front_scale: f32,
+        rear_scale: f32,
         exhaust_damage_gain: f32,
         transmission: f32,
         pops: f32,
@@ -807,10 +898,17 @@ impl EngineMixer {
         let turbo_gain = running * boost;
         let front = slow_front * slow_gain + mid_front * mid_gain + turbo_front * turbo_gain;
         let rear = slow_rear * slow_gain + mid_rear * mid_gain + turbo_rear * turbo_gain;
-        let idle = self.idle.sample(BASE_FREQUENCY / sample_rate) * idle * (1.0 - self.load);
+        let idle_sample = self.idle.sample(BASE_FREQUENCY / sample_rate) * idle * (1.0 - self.load);
+        let idle_front_scale = nominal_spl_scale(89.0);
+        let idle_rear_scale = nominal_spl_scale(94.0);
         CarSound {
-            engine: gain * (0.80 * front * self.firing + 0.14 * transmission),
-            exhaust: gain * exhaust_damage_gain * (0.92 * rear * self.firing + 0.65 * idle + pops),
+            engine: gain
+                * (front * front_scale * self.firing
+                    + idle_sample * idle_front_scale
+                    + transmission),
+            exhaust: gain
+                * exhaust_damage_gain
+                * (rear * rear_scale * self.firing + idle_sample * idle_rear_scale + pops),
             ..Default::default()
         }
     }
@@ -819,11 +917,11 @@ impl EngineMixer {
         let step = PLAYBACK_HZ / sample_rate;
         let index = ((self.detonation >> 8 & 7) as usize).min(self.backfire.len() - 1);
         let pcm = &self.backfire[index];
-        // Let the shift one-shot finish on the audio clock, even on a long render frame.
+        // Peak-normalized backfire samples scale directly to physical HDR SPL peaks.
         let gain = if index == SHIFT_POP {
-            4.0
+            spl_to_linear(SHIFT_POP_PEAK_SPL_DB)
         } else {
-            OVERRUN_GAIN * f32::from(self.detonation as u8) / 255.0
+            spl_to_linear(BACKFIRE_OVERRUN_PEAK_SPL_DB) * f32::from(self.detonation as u8) / 255.0
         };
         if index == SHIFT_POP || (self.detonation as u8) > 0 {
             self.detonation_env = 1.0;
@@ -855,7 +953,7 @@ impl EngineMixer {
         } else {
             0.0
         };
-        pop + 0.50 * chatter
+        pop + spl_to_linear(106.0) * chatter
     }
 
     pub(super) fn limiter_sample(&mut self, sample_rate: f32) -> f32 {
@@ -865,7 +963,7 @@ impl EngineMixer {
         }
         self.limiter_cursor += 1.22 * PLAYBACK_HZ / sample_rate;
         let release = (1.0 - ramp(position, 240.0, 680.0)).powi(2);
-        self.backfire[SHIFT_POP].at(position) * (0.8 * release)
+        self.backfire[SHIFT_POP].at(position) * spl_to_linear(LIMITER_CRACK_PEAK_SPL_DB) * release
     }
 
     pub(super) fn launch_sample(&mut self, sample_rate: f32) -> f32 {
@@ -879,7 +977,7 @@ impl EngineMixer {
             *index = (*index + 1) % SHIFT_POP;
             *cursor = 0.0;
         }
-        LAUNCH_POP_GAIN * sample
+        spl_to_linear(LAUNCH_POP_PEAK_SPL_DB) * sample
     }
 }
 

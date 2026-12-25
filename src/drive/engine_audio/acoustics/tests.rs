@@ -432,14 +432,30 @@ fn listener_pans_a_source_on_the_correct_side_of_each_layout() {
 #[test]
 fn distance_curve_keeps_far_sources_audible() {
     let level = distance_gain;
-    assert!(level(10.0) > 0.8);
-    assert!(level(100.0) > 0.24);
-    assert!(level(300.0) > 0.08);
-    assert!(level(1_000.0) > 0.024);
+    // Near-field smooth monotonicity and anchor points.
+    assert!((level(0.0) - 1.0).abs() < 1e-5);
+    assert!(level(1.0) > 0.80 && level(1.0) <= 1.0);
+    assert!(level(2.0) < level(1.0) && level(5.0) < level(2.0));
+    // Physical 1/d far-field levels.
+    let db = |a: f32, b: f32| 20.0 * (level(a) / level(b)).log10();
+    let octave_50_100 = db(100.0, 50.0);
+    let octave_150_300 = db(300.0, 150.0);
+    assert!(
+        (-6.2..-5.8).contains(&octave_50_100),
+        "50->100 m octave={octave_50_100:.3} dB"
+    );
+    assert!(
+        (-6.2..-5.8).contains(&octave_150_300),
+        "150->300 m octave={octave_150_300:.3} dB"
+    );
+    let contrast_2_80 = db(2.0, 80.0);
+    assert!(
+        contrast_2_80 >= 28.0,
+        "2 m vs 80 m contrast={contrast_2_80:.2} dB (expected >= 28 dB)"
+    );
+    // Clean taper past 0.85 * MAX_DELAY * SPEED_OF_SOUND to exact zero.
     assert!(level(1_250.0) < level(1_100.0));
     assert_eq!(distance_gain(1_400.0), 0.0);
-    let octave_db = 20.0 * (level(300.0) / level(150.0)).log10();
-    assert!((-6.1..-5.9).contains(&octave_db));
 }
 
 #[cfg(windows)]

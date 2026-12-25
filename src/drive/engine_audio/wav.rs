@@ -132,6 +132,35 @@ impl Pcm {
         let max_gain = super::calibration::db_to_linear(max_boost_db.max(0.0));
         (target_rms / rms).clamp(0.0, max_gain)
     }
+
+    /// Normalise le signal en place (au chargement uniquement) vers `target_rms`.
+    pub(super) fn normalize_rms(&mut self, target_rms: f32, max_boost_db: f32) {
+        let gain = self.normalization_gain(target_rms, max_boost_db);
+        if (gain - 1.0).abs() <= 1e-5 {
+            return;
+        }
+        let samples = Arc::make_mut(&mut self.samples);
+        for s in samples.iter_mut() {
+            *s *= gain;
+        }
+    }
+
+    /// Normalise le signal en place (au chargement uniquement) sur sa crête absolue.
+    pub(super) fn normalize_peak(&mut self, target_peak: f32, max_boost_db: f32) {
+        let peak = self.peak();
+        if !peak.is_finite() || peak < 1e-4 || !target_peak.is_finite() || target_peak <= 0.0 {
+            return;
+        }
+        let max_gain = super::calibration::db_to_linear(max_boost_db.max(0.0));
+        let gain = (target_peak / peak).clamp(0.0, max_gain);
+        if (gain - 1.0).abs() <= 1e-5 {
+            return;
+        }
+        let samples = Arc::make_mut(&mut self.samples);
+        for s in samples.iter_mut() {
+            *s *= gain;
+        }
+    }
 }
 
 #[derive(Clone)]

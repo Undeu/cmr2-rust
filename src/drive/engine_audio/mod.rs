@@ -34,9 +34,6 @@ use spatial::CarSound;
 use tires::{TireMixer, tire_surface_levels};
 
 const BASE_FREQUENCY: f32 = 22_050.0;
-const THREE_DB_GAIN: f32 = 1.412_537_6;
-const OVERRUN_GAIN: f32 = 2.0 * THREE_DB_GAIN;
-const LAUNCH_POP_GAIN: f32 = OVERRUN_GAIN * THREE_DB_GAIN;
 const VOLUME_SMOOTHING_TC_S: f32 = 0.012;
 
 struct AudioTarget {

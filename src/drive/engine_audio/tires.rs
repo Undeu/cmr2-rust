@@ -2,7 +2,12 @@ use std::{fs, path::Path};
 
 use crate::{Result, archive};
 
-use super::{super::terrain::SurfaceKind, ramp, wav::SampleLoop};
+use super::{
+    super::terrain::SurfaceKind,
+    calibration::{DEFAULT_NOMINAL_RMS, TIRE_SURFACE_MAX_SPL_DB, spl_to_linear},
+    ramp,
+    wav::SampleLoop,
+};
 
 // Exterior samples from the installed surface bank. Winter groups follow the
 // PC surface-class redirects for grainy snow, packed snow, deep snow and rock.
@@ -27,7 +32,10 @@ impl TireMixer {
         let entries = archive(&data)?;
         let [road, gravel, ice, snow, deep_snow, rock] =
             TIRE_SAMPLES.map(|name| SampleLoop::load(&entries, name, 0));
-        let base = [road?, gravel?, ice?, snow?, deep_snow?, rock?];
+        let mut base = [road?, gravel?, ice?, snow?, deep_snow?, rock?];
+        for sample in &mut base {
+            sample.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 24.0);
+        }
         let wheel = |fraction: f32| {
             let mut samples = base.clone();
             // Offset identical recordings so two sliding tires don't produce identical signals.
@@ -48,6 +56,8 @@ impl TireMixer {
         targets: [[f32; TIRE_SAMPLES.len()]; 4],
         smoothing: f32,
     ) -> [f32; 4] {
+        // Loops are normalized to DEFAULT_NOMINAL_RMS while targets are in HDR SPL linear RMS.
+        let norm_scale = 1.0 / DEFAULT_NOMINAL_RMS;
         std::array::from_fn(|wheel| {
             self.levels[wheel]
                 .iter_mut()
@@ -59,7 +69,7 @@ impl TireMixer {
                         *level = 0.0;
                         return 0.0;
                     }
-                    *level * sample.sample(step)
+                    *level * norm_scale * sample.sample(step)
                 })
                 .sum()
         })
@@ -79,24 +89,27 @@ pub(super) fn tire_surface_levels(
         ramp(slip_speed, 0.75, 8.0)
     };
     let gain = gain * ramp(speed, 3.0, 16.0);
+    let max_hard_road = spl_to_linear(94.0).min(spl_to_linear(TIRE_SURFACE_MAX_SPL_DB));
+    let max_loose = spl_to_linear(TIRE_SURFACE_MAX_SPL_DB);
+    let rolling_base = spl_to_linear(78.0);
     let (layer, level) = match kind {
-        SurfaceKind::Asphalt => (5, 0.38 * gain),
-        SurfaceKind::Road => (0, 0.38 * gain),
+        SurfaceKind::Asphalt => (5, max_hard_road * gain),
+        SurfaceKind::Road => (0, max_hard_road * gain),
         SurfaceKind::Ice | SurfaceKind::GrainySnow => {
-            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
-            (2, rolling + (0.49 - rolling) * gain)
+            let rolling = rolling_base * ramp(rolling_speed, 1.5, 25.0);
+            (2, rolling + (max_loose - rolling) * gain)
         }
         SurfaceKind::PackedSnow => {
-            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
-            (3, rolling + (0.49 - rolling) * gain)
+            let rolling = rolling_base * ramp(rolling_speed, 1.5, 25.0);
+            (3, rolling + (max_loose - rolling) * gain)
         }
         SurfaceKind::SnowBank | SurfaceKind::SnowField | SurfaceKind::SnowScrub => {
-            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
-            (4, rolling + (0.49 - rolling) * gain)
+            let rolling = rolling_base * ramp(rolling_speed, 1.5, 25.0);
+            (4, rolling + (max_loose - rolling) * gain)
         }
         SurfaceKind::Rock => {
-            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
-            (5, rolling + (0.49 - rolling) * gain)
+            let rolling = rolling_base * ramp(rolling_speed, 1.5, 25.0);
+            (5, rolling + (max_loose - rolling) * gain)
         }
         SurfaceKind::Gravel
         | SurfaceKind::Soil
@@ -106,8 +119,8 @@ pub(super) fn tire_surface_levels(
         | SurfaceKind::ShallowWater
         | SurfaceKind::DeepWater
         | SurfaceKind::Default => {
-            let rolling = 0.15 * ramp(rolling_speed, 1.5, 25.0);
-            (1, rolling + (0.49 - rolling) * gain)
+            let rolling = rolling_base * ramp(rolling_speed, 1.5, 25.0);
+            (1, rolling + (max_loose - rolling) * gain)
         }
     };
     let mut levels = [0.0; TIRE_SAMPLES.len()];
@@ -163,6 +176,12 @@ mod tests {
             assert!(
                 with_slip[expected_layer] > rolling_only[expected_layer],
                 "{kind:?} should increase on slip"
+            );
+            let max_lin = spl_to_linear(TIRE_SURFACE_MAX_SPL_DB);
+            assert!(
+                with_slip[expected_layer] <= max_lin + 1e-6,
+                "{kind:?} exceeded TIRE_SURFACE_MAX_SPL_DB: {}",
+                with_slip[expected_layer]
             );
         }
     }

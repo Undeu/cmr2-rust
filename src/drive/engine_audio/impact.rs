@@ -4,11 +4,21 @@ use glam::Vec3;
 
 use super::super::physics::Impacts;
 use super::acoustics::{ImpactReflections, ImpactRoute};
+use super::calibration::{
+    IMPACT_DECOR_MAX_SPL_DB, IMPACT_LANDING_MAX_SPL_DB, IMPACT_SCRAPE_MAX_SPL_DB,
+    IMPACT_SIGN_MAX_SPL_DB, spl_to_linear,
+};
 use super::{ramp, wav::Pcm};
 use crate::{Result, archive, decode};
 
 const TRACKS: usize = 4;
 const VOICES_PER_TRACK: usize = 2;
+const TRACK_MAX_SPL_DB: [f32; TRACKS] = [
+    IMPACT_DECOR_MAX_SPL_DB,
+    IMPACT_SCRAPE_MAX_SPL_DB,
+    IMPACT_LANDING_MAX_SPL_DB,
+    IMPACT_SIGN_MAX_SPL_DB,
+];
 const SAMPLES: [[&str; 3]; TRACKS] = [
     ["collis1.wav", "collis3.wav", "collis5.wav"],
     ["swipe1.wav", "swipe2.wav", "swipe4.wav"],
@@ -32,16 +42,18 @@ struct Command {
 impl ImpactCommands {
     pub fn send(&self, hits: Impacts) {
         let mut commands = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        for (command, (hit, minimum, heavy, max_gain)) in commands.iter_mut().zip([
-            (hits.scenery, 0.45, 8.5, 0.85),
-            (hits.scrape, 0.18, 2.7, 0.45),
-            (hits.ground, 0.80, 5.5, 0.73),
-            (hits.sign, 1.20, 18.0, 0.44),
+        for (command, (hit, minimum, heavy)) in commands.iter_mut().zip([
+            (hits.scenery, 0.45, 8.5),
+            (hits.scrape, 0.18, 2.7),
+            (hits.ground, 0.80, 5.5),
+            (hits.sign, 1.20, 18.0),
         ]) {
             if hit.strength > minimum {
                 let strength = ramp(hit.strength, minimum, heavy);
-                // Fade up from silence at the threshold and reach the same peak on hard hits.
-                let gain = (strength * (1.5 - 0.5 * strength) * max_gain * 255.0) as u8;
+                // Fade up from silence at the threshold and reach full normalized fraction on hard hits.
+                let gain = (strength * (1.5 - 0.5 * strength) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
                 if gain == 0 || (command.pending && gain < command.gain) {
                     continue;
                 }
@@ -91,11 +103,15 @@ impl ImpactMixer {
         let samples = SAMPLES
             .into_iter()
             .map(|[light, medium, heavy]| {
-                Ok([
+                let mut variants = [
                     Pcm::load(&entries, light)?,
                     Pcm::load(&entries, medium)?,
                     Pcm::load(&entries, heavy)?,
-                ])
+                ];
+                for pcm in &mut variants {
+                    pcm.normalize_peak(1.0, 24.0);
+                }
+                Ok(variants)
             })
             .collect::<Result<_>>()?;
         Ok(Self {
@@ -114,18 +130,20 @@ impl ImpactMixer {
             command.pending = false;
         }
         drop(commands);
-        for (((pool, track_seq), samples), command) in self
+        for ((((pool, track_seq), samples), command), max_spl_db) in self
             .voices
             .iter_mut()
             .zip(&mut self.track_commands)
             .zip(&self.samples)
             .zip(snapshot)
+            .zip(TRACK_MAX_SPL_DB)
         {
             if command.sequence == *track_seq {
                 continue;
             }
             *track_seq = command.sequence;
-            let gain = f32::from(command.gain) / 255.0;
+            let norm_gain = f32::from(command.gain) / 255.0;
+            let gain = norm_gain * spl_to_linear(max_spl_db);
             if gain == 0.0 {
                 for voice in pool.iter_mut() {
                     voice.gain = 0.0;
@@ -263,7 +281,7 @@ mod tests {
 
         commands.send(signal(8.5, 2.7, 5.5, 18.0));
         let heavy = snapshot();
-        assert_eq!(heavy, [216, 114, 186, 112]);
+        assert_eq!(heavy, [255, 255, 255, 255]);
         for (light, heavy) in light.into_iter().zip(heavy) {
             assert!(light > 0 && f32::from(light) < 0.08 * f32::from(heavy));
         }
@@ -315,7 +333,7 @@ mod tests {
         heavy.scenery.record(8.5, 0.0, Vec3::ZERO);
         commands.send(heavy);
         let peak = commands.0.lock().unwrap()[0].gain;
-        assert_eq!(peak, 216);
+        assert_eq!(peak, 255);
 
         let mut light = Impacts::default();
         light.scenery.record(1.0, 0.0, Vec3::ZERO);
@@ -333,6 +351,10 @@ mod tests {
             voices: Default::default(),
         };
         mixer.receive(&commands, |_| 0.0);
+        assert!(
+            (mixer.voices[0][0].gain - spl_to_linear(IMPACT_DECOR_MAX_SPL_DB)).abs() < 1e-3,
+            "scenery impact voice should scale to IMPACT_DECOR_MAX_SPL_DB"
+        );
         commands.send(light);
         assert!(commands.0.lock().unwrap()[0].gain < peak);
     }

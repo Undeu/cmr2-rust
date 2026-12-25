@@ -6,6 +6,7 @@ use super::{
     EnginePair,
     config::{CurvePoint, EmitterBus, MultitrackMixSpec, TurboSpoolSpec},
     super::{
+        calibration::DEFAULT_NOMINAL_RMS,
         smoothstep,
         wav::{Pcm, SampleLoop},
     },
@@ -41,8 +42,10 @@ impl TurboSpool {
         entries: &BTreeMap<&str, &[u8]>,
         prelooped: bool,
     ) -> Result<Self> {
+        let mut loop_sample = SampleLoop::load_with_options(entries, &spec.file, 0, prelooped)?;
+        loop_sample.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 18.0);
         Ok(Self {
-            loop_sample: SampleLoop::load_with_options(entries, &spec.file, 0, prelooped)?,
+            loop_sample,
             gain: spec.gain,
             min_pitch: spec.min_pitch,
             max_pitch: spec.max_pitch,
@@ -108,6 +111,7 @@ impl TurboSpool {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct MultitrackClip {
     loop_sample: SampleLoop,
     start_rpm: f32,
@@ -122,6 +126,7 @@ pub(super) struct MultitrackClip {
     primed: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct ThrottleOneshot {
     pub(super) pcm: Pcm,
     threshold: f32,
@@ -141,6 +146,7 @@ impl ThrottleOneshot {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct MultitrackTrack {
     bus: EmitterBus,
     gain_db: f32,
@@ -156,6 +162,7 @@ pub(super) struct MultitrackTrack {
     primed: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct MultitrackMix {
     master_db: f32,
     pub(super) tracks: Vec<MultitrackTrack>,
@@ -266,6 +273,28 @@ impl MultitrackMix {
             master_db: spec.master_db,
             tracks,
         })
+    }
+
+    /// Mesure offline le niveau RMS de référence `(engine, exhaust)` à pleine charge
+    /// (5 000 tr/min, throttle = 1.0) sur un clone sans altérer la lecture ni les courbes FMOD.
+    pub(super) fn measure_reference_rms(&self, ref_rpm: f32) -> [f32; 2] {
+        let mut probe = self.clone();
+        probe.reset_oneshots();
+        const SR: f32 = 48_000.0;
+        const FRAMES: usize = 4_096;
+        let mut sum_sq = [0.0_f64; 2];
+        for i in 0..FRAMES {
+            if i % CONTROL_BLOCK == 0 {
+                probe.update_control(ref_rpm, 1.0, 15.0, 4.5, CONTROL_BLOCK);
+            }
+            let s = probe.sample(ref_rpm, 1.0, 1.0, SR, true);
+            sum_sq[0] += f64::from(s[0]) * f64::from(s[0]);
+            sum_sq[1] += f64::from(s[1]) * f64::from(s[1]);
+        }
+        [
+            (sum_sq[0] / FRAMES as f64).sqrt() as f32,
+            (sum_sq[1] / FRAMES as f64).sqrt() as f32,
+        ]
     }
 
     pub(super) fn reset_oneshots(&mut self) {

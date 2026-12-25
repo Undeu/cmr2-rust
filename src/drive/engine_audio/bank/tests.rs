@@ -8,8 +8,20 @@ use crate::drive::{
 
 use super::{
     AudioSource, EngineMixer,
-    config::{BankConfig, BankMode},
-    super::{EngineTransients, limit_peak, wav::synthetic_wav},
+    config::{
+        BankConfig, BankMode, EmitterBus, MultitrackClipSpec, MultitrackMixSpec,
+        MultitrackTrackSpec, RpmLayerSpec,
+    },
+    super::{
+        EngineTransients,
+        calibration::{
+            BACKFIRE_OVERRUN_PEAK_SPL_DB, ENGINE_FRONT_SPL_DB, EXHAUST_REAR_SPL_DB,
+            LAUNCH_POP_PEAK_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB, SHIFT_POP_PEAK_SPL_DB,
+            TIRE_SURFACE_MAX_SPL_DB, linear_to_spl, spl_to_linear,
+        },
+        limit_peak,
+        wav::synthetic_wav,
+    },
 };
 
 pub(in crate::drive::engine_audio) fn synthetic_bank(config: BankConfig) -> EngineMixer {
@@ -68,10 +80,13 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
             .enumerate()
             .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
             .unwrap();
-        assert!(peak.abs() > 0.10, "{car} : {peak}");
+        assert!((peak.abs() - 1.0).abs() < 1e-3, "{car} : {peak}");
         mixer.set_exhaust(1 << 11 | (SHIFT_POP as u32) << 8, 0);
         mixer.detonation_cursor = index as f32;
-        assert_eq!(mixer.exhaust_sample(48_000.0), 4.0 * peak);
+        assert!(
+            (mixer.exhaust_sample(48_000.0) - spl_to_linear(SHIFT_POP_PEAK_SPL_DB) * peak).abs()
+                < 1e-3
+        );
         assert_eq!(mixer.limiter_sample(48_000.0), 0.0);
         for cut in [3, 5] {
             mixer.set_limiter(cut);
@@ -79,7 +94,8 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
                 .map(|_| mixer.limiter_sample(48_000.0).abs())
                 .fold(0.0, f32::max);
             assert!(
-                crack_peak > 0.08 && crack_peak <= 0.8 * peak.abs(),
+                crack_peak > 0.5 * spl_to_linear(LIMITER_CRACK_PEAK_SPL_DB)
+                    && crack_peak <= spl_to_linear(LIMITER_CRACK_PEAK_SPL_DB) * 1.01,
                 "{car}: {crack_peak}"
             );
             assert_eq!(mixer.limiter_sample(48_000.0), 0.0);
@@ -93,22 +109,22 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
 fn overrun_and_launch_play_the_boosted_rapid_pops() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
     let mut mixer = AudioSource::Installed("206").load(&game)?;
-    let overrun_gain = 2.0 * 10.0_f32.powf(3.0 / 20.0);
+    let overrun_gain = spl_to_linear(BACKFIRE_OVERRUN_PEAK_SPL_DB);
     mixer.set_exhaust(1 << 11 | 255, 0);
     for index in 0..mixer.backfire[0].samples.len() {
         let expected = mixer.backfire[0].samples[index] * overrun_gain;
-        assert!((mixer.exhaust_sample(PLAYBACK_HZ) - expected).abs() < 1e-6);
+        assert!((mixer.exhaust_sample(PLAYBACK_HZ) - expected).abs() < 1e-4);
     }
 
-    let launch_gain = 2.0 * 10.0_f32.powf(6.0 / 20.0);
+    let launch_gain = spl_to_linear(LAUNCH_POP_PEAK_SPL_DB);
     let expected: Vec<_> = mixer.backfire[..SHIFT_POP]
         .iter()
         .flat_map(|pcm| pcm.samples.iter().map(|sample| sample * launch_gain))
         .collect();
-    assert!(expected.iter().any(|sample| sample.abs() > 0.10));
+    assert!(expected.iter().any(|sample| sample.abs() > 1.0));
     mixer.set_launch(true);
     for sample in expected.iter().cycle().take(expected.len() * 2) {
-        assert!((mixer.launch_sample(PLAYBACK_HZ) - sample).abs() < 1e-6);
+        assert!((mixer.launch_sample(PLAYBACK_HZ) - sample).abs() < 1e-4);
     }
     mixer.set_launch(false);
     assert_eq!(mixer.launch_sample(PLAYBACK_HZ), 0.0);
@@ -210,9 +226,10 @@ fn impreza_sound_bank_blends_on_off_layers_and_turbo_to_redline() -> Result<()> 
                     sum_sq += f64::from(mono * mono);
                 }
                 let rms = (sum_sq / frames as f64).sqrt() as f32;
+                let spl = linear_to_spl(rms);
                 assert!(
-                    (0.04..=0.55).contains(&rms),
-                    "RMS hors plage ({label} load={load} rpm={rpm}) : {rms}"
+                    (78.0..=126.0).contains(&spl),
+                    "SPL hors plage ({label} load={load} rpm={rpm}) : {spl:.2} dB SPL (rms={rms})"
                 );
             }
         }
@@ -537,4 +554,185 @@ fn synthetic_engine_mixer_legacy_and_3layer_and_pause_muting() {
     three_layer.set_exhaust((1 << 11) | 255, 1);
     let s = three_layer.sample(5_200.0, 90.0, 0.0, 48_000.0, 1.0, true);
     assert!(s.engine.is_finite() && s.exhaust.is_finite());
+}
+
+fn measure_bank_spl(mixer: &mut EngineMixer, rpm: f32, load: f32, frames: usize) -> (f32, f32) {
+    mixer.rpm = rpm;
+    mixer.load = load;
+    mixer.target_load = load;
+    mixer.under_load = load >= 0.05;
+    mixer.fade_in = 1.0;
+    mixer.control_remaining = 0;
+    let mut eng_sq = 0.0_f64;
+    let mut exh_sq = 0.0_f64;
+    for _ in 0..frames {
+        let s = mixer.sample(rpm, 90.0, 0.5 * load, 48_000.0, 1.0, false);
+        assert!(s.engine.is_finite() && s.exhaust.is_finite());
+        eng_sq += f64::from(s.engine) * f64::from(s.engine);
+        exh_sq += f64::from(s.exhaust) * f64::from(s.exhaust);
+    }
+    let eng_rms = (eng_sq / frames as f64).sqrt() as f32;
+    let exh_rms = (exh_sq / frames as f64).sqrt() as f32;
+    (linear_to_spl(eng_rms), linear_to_spl(exh_rms))
+}
+
+#[test]
+fn spl_coherence_across_all_four_bank_modes_at_5000_rpm_full_load() -> Result<()> {
+    let mut legacy = synthetic_bank(BankConfig::default());
+    let mut three_layer = synthetic_bank(BankConfig {
+        mode: BankMode::Rpm3Layer,
+        prelooped: true,
+        slow_rpm: Some(2_800.0),
+        mid_rpm: Some(4_600.0),
+        top_rpm: Some(6_500.0),
+        ..Default::default()
+    });
+    let mut rpm_layers = synthetic_bank(BankConfig {
+        mode: BankMode::RpmLayers,
+        prelooped: true,
+        on_layers: vec![
+            RpmLayerSpec {
+                rpm: 3_000.0,
+                front: "fs-test.wav".to_owned(),
+                rear: "rs-test.wav".to_owned(),
+                gain: 1.0,
+            },
+            RpmLayerSpec {
+                rpm: 6_000.0,
+                front: "fm-test.wav".to_owned(),
+                rear: "rm-test.wav".to_owned(),
+                gain: 1.0,
+            },
+        ],
+        ..Default::default()
+    });
+    let mut multitrack = synthetic_bank(BankConfig {
+        mode: BankMode::Multitrack,
+        prelooped: true,
+        exterior_mix: Some(MultitrackMixSpec {
+            master_db: 0.0,
+            tracks: vec![
+                MultitrackTrackSpec {
+                    bus: EmitterBus::Engine,
+                    gain_db: 0.0,
+                    rpm_db: Vec::new(),
+                    throttle_db: Vec::new(),
+                    cone_db: Vec::new(),
+                    distance_db: Vec::new(),
+                    clips: vec![MultitrackClipSpec {
+                        file: "fm-test.wav".to_owned(),
+                        start_rpm: 1_000.0,
+                        end_rpm: 9_000.0,
+                        ref_rpm: 5_000.0,
+                        gain_db: 0.0,
+                        fade_in: None,
+                        fade_in_shape: 0.0,
+                        fade_out: None,
+                        fade_out_shape: 0.0,
+                    }],
+                    oneshots: Vec::new(),
+                },
+                MultitrackTrackSpec {
+                    bus: EmitterBus::Exhaust,
+                    gain_db: 0.0,
+                    rpm_db: Vec::new(),
+                    throttle_db: Vec::new(),
+                    cone_db: Vec::new(),
+                    distance_db: Vec::new(),
+                    clips: vec![MultitrackClipSpec {
+                        file: "rm-test.wav".to_owned(),
+                        start_rpm: 1_000.0,
+                        end_rpm: 9_000.0,
+                        ref_rpm: 5_000.0,
+                        gain_db: 0.0,
+                        fade_in: None,
+                        fade_in_shape: 0.0,
+                        fade_out: None,
+                        fade_out_shape: 0.0,
+                    }],
+                    oneshots: Vec::new(),
+                },
+            ],
+        }),
+        ..Default::default()
+    });
+
+    let mut samples = vec![
+        ("legacy_synth", measure_bank_spl(&mut legacy, 5_000.0, 1.0, 4_096)),
+        (
+            "3layer_synth",
+            measure_bank_spl(&mut three_layer, 5_000.0, 1.0, 4_096),
+        ),
+        (
+            "layers_synth",
+            measure_bank_spl(&mut rpm_layers, 5_000.0, 1.0, 4_096),
+        ),
+        (
+            "multitrack_synth",
+            measure_bank_spl(&mut multitrack, 5_000.0, 1.0, 4_096),
+        ),
+    ];
+
+    let impreza_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/impreza/sound");
+    if impreza_dir.is_dir() {
+        let mut impreza = AudioSource::Folder(&impreza_dir).load(Path::new("nonexistent"))?;
+        impreza.engine_idle_rpm = 1_100.0;
+        impreza.engine_redline_rpm = 7_500.0;
+        samples.push(("impreza", measure_bank_spl(&mut impreza, 5_000.0, 1.0, 4_096)));
+    }
+    let stratos_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/stratos/sound");
+    if stratos_dir.is_dir() {
+        let mut stratos = AudioSource::Folder(&stratos_dir).load(Path::new("nonexistent"))?;
+        stratos.engine_idle_rpm = 1_050.0;
+        stratos.engine_redline_rpm = 8_300.0;
+        samples.push(("stratos", measure_bank_spl(&mut stratos, 5_000.0, 1.0, 4_096)));
+    }
+
+    for (name, (eng_spl, exh_spl)) in &samples {
+        assert!(
+            (*eng_spl - ENGINE_FRONT_SPL_DB).abs() <= 3.0,
+            "{name}: engine SPL {eng_spl:.2} dB outside {ENGINE_FRONT_SPL_DB} ± 3 dB"
+        );
+        assert!(
+            (*exh_spl - EXHAUST_REAR_SPL_DB).abs() <= 3.0,
+            "{name}: exhaust SPL {exh_spl:.2} dB outside {EXHAUST_REAR_SPL_DB} ± 3 dB"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn physical_spl_hierarchy_and_unclipped_pop_headroom() {
+    let mut mixer = synthetic_bank(BankConfig::default());
+    let (eng_spl, exh_spl) = measure_bank_spl(&mut mixer, 5_000.0, 1.0, 4_096);
+    assert!(
+        exh_spl > eng_spl && eng_spl > TIRE_SURFACE_MAX_SPL_DB,
+        "expected exhaust ({exh_spl:.1}) > engine ({eng_spl:.1}) > tires ({TIRE_SURFACE_MAX_SPL_DB:.1})"
+    );
+
+    // Shift pop peak must exceed continuous exhaust RMS by >= 10 dB without premature clipping.
+    mixer.set_exhaust((1 << 11) | ((SHIFT_POP as u32) << 8), 0);
+    let shift_peak = (0..2_400)
+        .map(|_| mixer.sample(5_000.0, 90.0, 0.5, 48_000.0, 1.0, false).exhaust.abs())
+        .fold(0.0_f32, f32::max);
+    let shift_peak_spl = linear_to_spl(shift_peak);
+    assert!(
+        shift_peak_spl >= exh_spl + 10.0,
+        "shift pop peak {shift_peak_spl:.1} dB SPL should be >= +10 dB above exhaust {exh_spl:.1}"
+    );
+    assert!(
+        shift_peak > 10.0,
+        "shift pop must not be prematurely clipped in EngineMixer: peak={shift_peak}"
+    );
+
+    // Launch pop peak must also exceed continuous exhaust RMS by >= 10 dB.
+    mixer.set_launch(true);
+    let launch_peak = (0..2_400)
+        .map(|_| mixer.sample(5_000.0, 90.0, 0.5, 48_000.0, 1.0, false).exhaust.abs())
+        .fold(0.0_f32, f32::max);
+    let launch_peak_spl = linear_to_spl(launch_peak);
+    assert!(
+        launch_peak_spl >= exh_spl + 10.0,
+        "launch pop peak {launch_peak_spl:.1} dB SPL should be >= +10 dB above exhaust {exh_spl:.1}"
+    );
 }

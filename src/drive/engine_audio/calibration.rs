@@ -63,6 +63,13 @@ pub(super) const IMPACT_SCRAPE_MAX_SPL_DB: f32 = 110.0;
 /// Crête maximale d'impact panneau léger (~108 dB SPL à 1 m).
 pub(super) const IMPACT_SIGN_MAX_SPL_DB: f32 = 108.0;
 
+/// Facteur d'échelle linéaire pour qu'une boucle normalisée à
+/// [`DEFAULT_NOMINAL_RMS`] émette exactement `target_spl_db` (RMS) à 1 m.
+#[inline]
+pub(super) fn nominal_spl_scale(target_spl_db: f32) -> f32 {
+    spl_to_linear(target_spl_db) / DEFAULT_NOMINAL_RMS
+}
+
 /// Convertit un gain en décibels vers une amplitude linéaire.
 ///
 /// Renvoie `0.0` pour toute valeur non finie ou `<= -120 dB`.

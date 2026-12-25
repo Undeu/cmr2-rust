@@ -124,17 +124,20 @@ pub(super) fn point(v: Vec3) -> steam::Point {
 }
 
 pub(super) fn distance_gain(distance: f32) -> f32 {
-    // A smooth near-field transition with inverse-distance spreading in the far field.
-    let spread = REFERENCE_DISTANCE / distance.hypot(REFERENCE_DISTANCE);
-    let limit = (MAX_DELAY * SPEED_OF_SOUND - distance) / (0.15 * MAX_DELAY * SPEED_OF_SOUND);
+    // Monotone C∞ near-field transition normalized to 1.0 at d = 0 m (~-1.5 dB at 1 m),
+    // converging to exact 1/d (-6 dB per doubling) for d >= 4 m, then tapering cleanly to 0.
+    let d = distance.max(0.0);
+    let spread = (1.0 + d.powi(4)).powf(-0.25);
+    let limit = (MAX_DELAY * SPEED_OF_SOUND - d) / (0.15 * MAX_DELAY * SPEED_OF_SOUND);
     spread * limit.clamp(0.0, 1.0)
 }
 
 pub(super) fn diffuse_gain(distance: f32) -> f32 {
-    // Keep the close chase mix focused. At distance, the diffuse field takes
-    // a larger share of the mix while still fading with propagation distance.
-    let beyond_chase = (distance - 6.0).max(0.0);
-    distance_gain(distance) * (0.18 + 0.85 * beyond_chase / (beyond_chase + 32.0))
+    // Keep the direct field dominant up close (< 5 m). At distance (20–150 m),
+    // the diffuse field takes a larger share while still attenuating with 1/d.
+    let d = distance.max(0.0);
+    let beyond_near = (d - REFERENCE_DISTANCE * 2.5).max(0.0);
+    distance_gain(d) * (0.14 + 0.96 * beyond_near / (beyond_near + 28.0))
 }
 
 pub(super) fn direct_gains(output: steam::DirectEffectParams, distance: f32) -> [f32; 3] {

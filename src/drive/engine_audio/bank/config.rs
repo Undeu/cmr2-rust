@@ -195,6 +195,8 @@ pub(in crate::drive::engine_audio) struct BankConfig {
     pub(super) rear_gain: Option<f32>,
     #[serde(default)]
     pub(super) exhaust_gain: Option<f32>,
+    #[serde(default)]
+    pub(super) spl_trim_db: Option<f32>,
 }
 
 fn validate_curve(label: &str, curve: &[CurvePoint]) -> Result<()> {
@@ -298,6 +300,11 @@ impl BankConfig {
             {
                 return Err(format!("{label} invalide dans bank.json").into());
             }
+        }
+        if let Some(trim) = self.spl_trim_db
+            && (!trim.is_finite() || !(-24.0..=24.0).contains(&trim))
+        {
+            return Err("spl_trim_db invalide dans bank.json".into());
         }
         if let Some(idle) = self.idle_rpm
             && (!idle.is_finite() || idle <= 0.0)
