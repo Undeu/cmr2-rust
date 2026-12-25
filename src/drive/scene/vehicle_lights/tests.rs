@@ -1,6 +1,9 @@
 use super::controller::*;
 use super::optics::*;
 use super::*;
+use crate::drive::{
+    atmosphere::TimeOfDay, damage::ShellDeformation, effects::Weather, obstacles::CarPose,
+};
 
 
     #[test]

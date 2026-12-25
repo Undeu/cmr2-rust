@@ -133,11 +133,11 @@ fn image_pixel_rgb(img: &Image, x: usize, y: usize) -> [f32; 3] {
     ]
 }
 
-struct OpticField {
-    intensity: Vec<f32>,
+pub(super) struct OpticField {
+    pub(super) intensity: Vec<f32>,
 }
 
-fn compute_optic_field(
+pub(super) fn compute_optic_field(
     img: &Image,
     seed_uv: Vec2,
     px_per_m: f32,
