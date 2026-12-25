@@ -145,7 +145,7 @@ pub(super) const ALPHA_FLAG_CUTOUT: u32 = super::material::AlphaMode::FLAG_CUTOU
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct PassUniforms {
+pub(super) struct PassUniforms {
     view_proj: [[f32; 4]; 4],
     light_vp_0: [[f32; 4]; 4],
     light_vp_1: [[f32; 4]; 4],
@@ -186,7 +186,7 @@ struct PassUniforms {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct DrawUniforms {
+pub(super) struct DrawUniforms {
     model: [[f32; 4]; 4],
     normal_mat_0: [f32; 4],
     normal_mat_1: [f32; 4],
@@ -235,7 +235,7 @@ struct GpuRenderTarget {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetKind {
+pub(super) enum TargetKind {
     Main,
     RenderTarget(usize),
 }
@@ -296,7 +296,7 @@ enum DrawCmd {
     },
 }
 
-struct RecordedPass {
+pub(super) struct RecordedPass {
     target: TargetKind,
     kind: PassKind,
     clear_color_srgb: Option<Color>,
@@ -333,7 +333,7 @@ struct AdaptMip {
     _down_ub: wgpu::Buffer,
 }
 
-struct OutputTarget {
+pub(super) struct OutputTarget {
     width: u32,
     height: u32,
     output_color: wgpu::Texture,
@@ -341,7 +341,7 @@ struct OutputTarget {
     output_blit_bg: wgpu::BindGroup,
 }
 
-struct Offscreen3dTargets {
+pub(super) struct Offscreen3dTargets {
     msaa_hdr_view: Option<wgpu::TextureView>,
     #[allow(dead_code)]
     resolved_hdr: wgpu::Texture,
