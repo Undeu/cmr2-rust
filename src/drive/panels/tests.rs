@@ -797,7 +797,7 @@ use super::*;
         });
         sys.slots[b].status = PanelStatus::Detached;
         sys.slots[b].flying = Some(FlyingPanel {
-            position: vec3(0.0, 0.5, 0.1),
+            position: vec3(0.0, 0.5, 0.65),
             rotation: Quat::IDENTITY,
             velocity: vec3(0.0, 0.0, -5.0),
             spin: Vec3::ZERO,
