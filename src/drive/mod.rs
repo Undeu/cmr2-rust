@@ -119,10 +119,16 @@ async fn drive(
     }
     let mut car = spawn;
     let previous_car = spawn;
+    let diff = match race.difficulty {
+        0 => damage::Difficulty::Novice,
+        1 => damage::Difficulty::Intermediate,
+        _ => damage::Difficulty::Expert,
+    };
     let mut damage = initial_car
         .as_ref()
         .map(|s| s.damage.clone())
-        .unwrap_or_else(|| damage::DamageState::new(damage::Difficulty::Intermediate));
+        .unwrap_or_else(|| damage::DamageState::new(diff));
+    damage.difficulty = diff;
     damage.set_damage_spec(scene.damage_spec());
     let initial_shell_offsets = scene.shell().offsets();
     if let Some(state) = &initial_car {

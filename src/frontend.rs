@@ -496,10 +496,23 @@ fn change(config: &mut Settings, menu: &mut Menu, setting: Setting, count: usize
             menu.rally.transmission = menu.index;
             if menu.rally.is_championship() {
                 let pilot = config.pilot().unwrap_or("Driver").to_owned();
-                let car_label = menu.rally.vehicle_package().unwrap_or("Peugeot 206 WRC");
+                let car_label = text
+                    .menu
+                    .get(
+                        menu::CARS[menu.rally.car]
+                            .2
+                            .get(menu.rally.livery)
+                            .copied()
+                            .unwrap_or(menu::CARS[menu.rally.car].2[0]),
+                    )
+                    .map(String::as_str)
+                    .unwrap_or("Peugeot 206 WRC");
                 let setup = config
                     .saved_setup(menu.rally.vehicle_package(), drive::Stage::Sweden)
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| {
+                        drive::Stage::Sweden
+                            .default_car_setup(menu.rally.vehicle_package(), Default::default())
+                    });
                 let champ =
                     menu::ChampionshipSave::new(menu.rally.clone(), setup, &pilot, car_label);
                 menu.rally = champ.rally.clone();
@@ -881,7 +894,7 @@ async fn frontend(
             sdk_cars.as_deref(),
             setup_view.as_ref(),
         );
-        menu.index = menu.index.min(list.len() - 1);
+        menu.index = menu.index.min(list.len().saturating_sub(1));
         let active_setup = || {
             config
                 .saved_setup(car, setup_stage)
@@ -1092,18 +1105,24 @@ async fn frontend(
                         menu.open(Page::Weather);
                     }
                     Some(Action::RandomStage) => {
+                        let playable: Vec<usize> = (0..menu::COUNTRIES[menu.rally.country].1)
+                            .filter(|&s| menu.rally.drive_stage(s).is_some())
+                            .collect();
                         let rally_code = menu::COUNTRIES[menu.rally.country].0;
                         let seed = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map_or(0, |d| d.as_nanos() as u64);
-                        if let Some(entry) =
+                        let picked =
                             crate::drive::championship_calendar::ChampionshipCalendar::wrc_2000()
                                 .pick_random_stage(rally_code, seed)
-                        {
-                            menu.rally.stage = usize::from(entry.stage.number.saturating_sub(1));
-                        } else {
-                            menu.rally.stage = 0;
-                        }
+                                .map(|entry| usize::from(entry.stage.number.saturating_sub(1)))
+                                .filter(|s| playable.contains(s));
+                        menu.rally.stage = picked
+                            .or_else(|| {
+                                (!playable.is_empty())
+                                    .then(|| playable[(seed as usize) % playable.len()])
+                            })
+                            .unwrap_or(0);
                         menu.open(Page::Weather);
                     }
                     Some(Action::SaveService) => {
@@ -1125,6 +1144,7 @@ async fn frontend(
                                     champ.rally = menu.rally.clone();
                                     champ.setup = setup;
                                     champ.rally_stage_times = menu.rally_progress.stages.clone();
+                                    champ.car_state = menu.rally_car.clone();
                                     let previous = config.championship_save.replace(champ.clone());
                                     if let Err(error) = config.save() {
                                         config.championship_save = previous;
@@ -1135,6 +1155,7 @@ async fn frontend(
                                     let previous = config.service_save.replace(ServiceSave {
                                         rally: menu.rally.clone(),
                                         setup,
+                                        car_state: menu.rally_car.clone(),
                                     });
                                     if let Err(error) = config.save() {
                                         config.service_save = previous;
@@ -1163,7 +1184,10 @@ async fn frontend(
                         {
                             menu.rally = saved.rally.clone();
                             menu.rally_progress.stages = saved.rally_stage_times.clone();
+                            menu.rally_car = saved.car_state.clone();
+                            menu.repair_selection = [false; drive::damage::PART_COUNT];
                             menu.service_preview_stage = menu.rally.stage;
+                            setup_view = None;
                             if let Some(stage) = menu.rally.drive_stage(menu.rally.stage) {
                                 config.set_setup(menu.rally.vehicle_package(), stage, saved.setup);
                                 save(&config);
@@ -1179,6 +1203,11 @@ async fn frontend(
                             .filter(|saved| saved.rally.resumable())
                         {
                             menu.rally = saved.rally.clone();
+                            menu.rally_car = saved.car_state.clone();
+                            menu.repair_selection = [false; drive::damage::PART_COUNT];
+                            menu.rally_progress.clear();
+                            menu.service_preview_stage = menu.rally.stage;
+                            setup_view = None;
                             let stage = menu
                                 .rally
                                 .drive_stage(menu.rally.stage)
@@ -1312,7 +1341,7 @@ async fn frontend(
                         // Each completed run returns exactly once, including a restart.
                         // Persist its record before creating the next overlay and best-time snapshot.
                         let rolled_setup = config.saved_setup(car, stage);
-                        if !sdk && menu.rally.is_single_rally() {
+                        if !sdk && menu.rally.is_multi_stage() {
                             for part in drive::damage::PartId::ALL {
                                 if menu.repair_selection[part.index()] {
                                     menu.rally_car.repair_part(part);
@@ -1328,7 +1357,7 @@ async fn frontend(
                                     .drive_stage(menu.rally.stage)
                                     .expect("playable stage")
                             };
-                            let initial_car = (!sdk && menu.rally.is_single_rally())
+                            let initial_car = (!sdk && menu.rally.is_multi_stage())
                                 .then(|| menu.rally_car.clone());
                             let best_record = if sdk {
                                 None
@@ -1461,6 +1490,7 @@ async fn frontend(
                                                         if champ.advance_round() {
                                                             menu.rally = champ.rally.clone();
                                                             menu.service_preview_stage = 0;
+                                                            setup_view = None;
                                                             config.championship_save =
                                                                 Some(champ.clone());
                                                             save(&config);
@@ -1555,7 +1585,7 @@ async fn frontend(
             sdk_cars.as_deref(),
             setup_view.as_ref(),
         );
-        menu.index = menu.index.min(list.len() - 1);
+        menu.index = menu.index.min(list.len().saturating_sub(1));
         let now = get_time() as f32;
         let age = now - menu.changed;
         let zoom_step = get_frame_time().min(0.05) / 0.35;

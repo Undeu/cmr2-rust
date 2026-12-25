@@ -17,11 +17,30 @@ use setup::{CarSetup, Tires};
 use stage_model::StageModel;
 use terrain::{Terrain, start_pose};
 
-#[derive(Clone, Debug, Default)]
+mod serde_vec3_list {
+    use glam::Vec3;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(values: &[Vec3], serializer: S) -> Result<S::Ok, S::Error> {
+        let arrays: Vec<[f32; 3]> = values.iter().map(|v| v.to_array()).collect();
+        arrays.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Vec3>, D::Error> {
+        let arrays = Vec::<[f32; 3]>::deserialize(deserializer)?;
+        Ok(arrays.into_iter().map(Vec3::from_array).collect())
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PersistentCarState {
+    #[serde(default)]
     pub damage: damage::DamageState,
+    #[serde(default, with = "serde_vec3_list")]
     pub shell_offsets: Vec<Vec3>,
+    #[serde(default)]
     pub broken_windows: [bool; 4],
+    #[serde(default)]
     pub detached_panels: [bool; panels::PANEL_COUNT],
 }
 

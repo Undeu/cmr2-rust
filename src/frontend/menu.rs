@@ -586,6 +586,8 @@ pub struct ChampionshipSave {
     pub standings: Vec<ChampionshipStanding>,
     #[serde(default)]
     pub finished: bool,
+    #[serde(default)]
+    pub car_state: crate::drive::PersistentCarState,
 }
 
 impl ChampionshipSave {
@@ -607,6 +609,7 @@ impl ChampionshipSave {
             rally_stage_times: Vec::new(),
             standings,
             finished: false,
+            car_state: crate::drive::PersistentCarState::default(),
         }
     }
 
@@ -1141,6 +1144,8 @@ pub struct Selection {
 pub struct ServiceSave {
     pub rally: Selection,
     pub setup: CarSetup,
+    #[serde(default)]
+    pub car_state: crate::drive::PersistentCarState,
 }
 
 impl Default for Selection {

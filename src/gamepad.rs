@@ -96,7 +96,14 @@ pub fn compute_ffb_torque(
     }
     let speed_scale = (speed_mps.abs() / 4.0).clamp(0.15, 1.0);
     let base = (road_torque * 0.06 + aligning_moment * 0.012) * speed_scale;
-    let shock = (impact_energy_j / 15_000.0).clamp(0.0, 0.5) * road_torque.signum();
+    let shock_dir = if road_torque.abs() > 1e-3 {
+        road_torque.signum()
+    } else if aligning_moment.abs() > 1e-3 {
+        aligning_moment.signum()
+    } else {
+        0.0
+    };
+    let shock = (impact_energy_j / 15_000.0).clamp(0.0, 0.5) * shock_dir;
     ((base + shock) * gain).clamp(-1.0, 1.0)
 }
 
@@ -171,7 +178,7 @@ impl PadInput {
         let digital_steer =
             f32::from(pad.button(Button::DPadLeft)) - f32::from(pad.button(Button::DPadRight));
         let analog_steer = analog_steering(pad.axis(Axis::LeftX));
-        self.steering_assist |= pad.has_axis(Axis::LeftX);
+        self.steering_assist |= analog_steer != 0.0;
         if digital_steer != 0.0 {
             if !self.digital_steering {
                 self.steer = digital_steer;
@@ -638,7 +645,7 @@ mod tests {
         pad.set_virtual_axis(Axis::LeftX as u32, 4_000).unwrap();
         let neutral = devices.poll(true);
         assert_eq!(neutral.steer, 0.0);
-        assert!(neutral.steering_assist);
+        assert!(!neutral.steering_assist);
         // SDL packs the enabled virtual buttons in enum order.
         let right = BUTTONS
             .iter()
@@ -650,7 +657,9 @@ mod tests {
         assert!(!digital.steering_assist);
         pad.set_virtual_button(right, false).unwrap();
         pad.set_virtual_axis(Axis::LeftX as u32, -8_192).unwrap();
-        assert!((0.117..0.119).contains(&devices.poll(true).steer));
+        let analog_left = devices.poll(true);
+        assert!((0.117..0.119).contains(&analog_left.steer));
+        assert!(analog_left.steering_assist);
         pad.set_virtual_axis(Axis::LeftX as u32, 8_192).unwrap();
         assert!((-0.119..-0.117).contains(&devices.poll(true).steer));
         pad.set_virtual_axis(Axis::LeftX as u32, i16::MIN)
@@ -706,6 +715,7 @@ mod tests {
         assert!(lo_hit <= 1.0 && hi_hit <= 1.0);
 
         assert_eq!(compute_ffb_torque(5.0, 10.0, 0.0, 20.0, 0.0), 0.0);
+        assert_eq!(compute_ffb_torque(0.0, 0.0, 10_000.0, 20.0, 1.0), 0.0);
         let left = compute_ffb_torque(8.0, 15.0, 0.0, 25.0, 0.8);
         let right = compute_ffb_torque(-8.0, -15.0, 0.0, 25.0, 0.8);
         assert!(left > 0.0 && left <= 1.0);

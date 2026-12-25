@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     billboard_basis,
+    engine::RPM_PER_RADIAN,
     engine_audio::CarAudio,
     exhaust::ExhaustSound,
     obstacles::{CarPose, Obstacles},
@@ -144,7 +145,16 @@ impl ReplayCarSample {
             wheel_offsets: std::array::from_fn(|i| pose.wheels[i].offset.to_array()),
             wheel_rotations: std::array::from_fn(|i| pose.wheels[i].rotation.to_array()),
             wheel_travel: std::array::from_fn(|i| self.wheel_travel[i].lerp(next.wheel_travel[i], t)),
-            wheel_spin: std::array::from_fn(|i| self.wheel_spin[i].lerp(next.wheel_spin[i], t)),
+            wheel_spin: std::array::from_fn(|i| {
+                let tau = std::f32::consts::TAU;
+                let delta = (next.wheel_spin[i] - self.wheel_spin[i]).rem_euclid(tau);
+                let shortest = if delta > std::f32::consts::PI {
+                    delta - tau
+                } else {
+                    delta
+                };
+                (self.wheel_spin[i] + shortest * t).rem_euclid(tau)
+            }),
             wheel_spin_rate: std::array::from_fn(|i| {
                 self.wheel_spin_rate[i].lerp(next.wheel_spin_rate[i], t)
             }),
@@ -179,6 +189,8 @@ impl ReplayCarSample {
             shifter: self.cockpit[4],
         };
         car.surface = self.surface;
+        car.powertrain.engine.spin = self.rpm / RPM_PER_RADIAN;
+        car.powertrain.selected_gear = self.gear;
         car.powertrain.set_service_brake_pedal(self.service_brake);
         car
     }
@@ -676,5 +688,51 @@ mod tests {
         assert_eq!(loaded.samples.len(), saved.samples.len());
         let mid = loaded.sample_at(4.0 * STEP).unwrap();
         assert!((mid.position[2] - 8.0).abs() < 0.1, "mid.z={}", mid.position[2]);
+    }
+
+    #[test]
+    fn replay_sample_restores_rpm_gear_and_wraps_wheel_spin_shortest_arc() {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-20.0, 0.0, -20.0),
+                vec3(0.0, 0.0, 20.0),
+                vec3(20.0, 0.0, -20.0),
+            ],
+            [(ASPHALT, vec![[0, 1, 2]])],
+        );
+        let axles = Axles::new(
+            [
+                vec3(0.76, -0.323, 1.16),
+                vec3(-0.76, -0.323, 1.16),
+                vec3(0.76, -0.323, -1.29),
+                vec3(-0.76, -0.323, -1.29),
+            ],
+            [0.327; 4],
+        );
+        let base = Car::at_start(
+            Vec3::ZERO,
+            0.0,
+            terrain.ground(Vec2::ZERO, 0.0).unwrap(),
+            axles,
+        );
+        let mut a = ReplayCarSample::from_car(&base);
+        let mut b = a;
+        a.wheel_spin = [std::f32::consts::TAU - 0.2; 4];
+        b.wheel_spin = [0.2; 4];
+        a.rpm = 4200.0;
+        a.gear = -1;
+        b.rpm = 4200.0;
+        b.gear = -1;
+
+        let mid = a.interpolate(b, 0.5);
+        for spin in mid.wheel_spin {
+            assert!(
+                spin < 0.05 || spin > std::f32::consts::TAU - 0.05,
+                "wheel_spin should wrap across 2π without jumping backwards, got {spin}"
+            );
+        }
+        let restored = mid.apply_to_car(&base);
+        assert!((restored.powertrain.engine.rpm() - 4200.0).abs() < 1.0);
+        assert_eq!(restored.powertrain.selected_gear, -1);
     }
 }

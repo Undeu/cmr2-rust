@@ -599,7 +599,7 @@ impl<'a> RaceOverlay<'a> {
         if is_key_pressed(self.keys[6])
             || is_key_pressed(KeyCode::Escape)
             || is_mouse_button_pressed(MouseButton::Right)
-            || pad.pressed(Button::Start)
+            || pad.pressed(self.pad_buttons[5])
             || cancel
         {
             self.pause = if paused {

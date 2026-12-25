@@ -827,3 +827,32 @@ use super::*;
             }
         }
     }
+
+    #[test]
+    fn championship_save_roundtrips_car_state_and_defaults_legacy_json() {
+        let mut champ = ChampionshipSave::new(
+            Selection::default(),
+            CarSetup::default(),
+            "Driver",
+            "Peugeot 206 WRC",
+        );
+        champ.car_state.broken_windows = [true, false, true, false];
+        champ.car_state.shell_offsets = vec![glam::vec3(0.1, -0.2, 0.3)];
+        champ.car_state.damage.levels[crate::drive::damage::PartId::Body.index()] = 0.45;
+        let json = serde_json::to_string(&champ).unwrap();
+        let restored: ChampionshipSave = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.car_state.broken_windows, [true, false, true, false]);
+        assert_eq!(restored.car_state.shell_offsets.len(), 1);
+        assert!((restored.car_state.shell_offsets[0].x - 0.1).abs() < 1e-6);
+        assert!(
+            (restored.car_state.damage.levels[crate::drive::damage::PartId::Body.index()] - 0.45)
+                .abs()
+                < 1e-6
+        );
+
+        let mut legacy_val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("car_state");
+        let legacy: ChampionshipSave = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy.car_state.broken_windows, [false; 4]);
+        assert!(legacy.car_state.shell_offsets.is_empty());
+    }
