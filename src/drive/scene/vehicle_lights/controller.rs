@@ -11,6 +11,7 @@ const HIGH_BEAM_OFF_SUN_DEG: f32 = 5.0;
 const AUTO_DWELL_SECONDS: f32 = 3.0;
 
 
+#[derive(Clone, Debug, Default)]
 pub(super) struct AutoHeadlightController {
     initialized: bool,
     headlights_on: bool,

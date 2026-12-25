@@ -460,7 +460,22 @@ fn play_effect(media: &Media, effects: &[Vec<u8>; 4], id: usize, volume: usize) 
 }
 
 
-async fn run_direct_drive_loop<F, Fut>(
+enum DirectDriveTarget<'a> {
+    Stage {
+        car: Option<&'a str>,
+        manual: bool,
+        stage: drive::Stage,
+    },
+    Map {
+        folder: &'a Path,
+        timed: bool,
+        spawn: drive::map_sdk::MapSpawn,
+        car: Option<&'a str>,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_direct_drive_loop(
     game: &Path,
     assets: &mut Assets,
     view: &View,
@@ -468,22 +483,47 @@ async fn run_direct_drive_loop<F, Fut>(
     config: &mut Settings,
     media: &Media,
     pads: &mut Gamepads,
-    manual: bool,
-    stage: Option<drive::Stage>,
-    mut run_once: F,
-) -> Result<()>
-where
-    for<'a> F: FnMut(&'a mut RaceOverlay, &'a Settings, &'a mut Gamepads) -> Fut,
-    Fut: std::future::Future<Output = Result<Option<super::RaceResult>>>,
-{
+    target: DirectDriveTarget<'_>,
+) -> Result<()> {
     loop {
         let (result, pause_snap) = {
             let mut overlay = RaceOverlay::new(game, assets, view, text, config, media, None)?;
-            overlay.manual = manual;
-            if let Some(stage) = stage {
-                overlay.stage = stage;
-            }
-            let result = run_once(&mut overlay, config, pads).await?;
+            let result = match target {
+                DirectDriveTarget::Stage { car, manual, stage } => {
+                    overlay.manual = manual;
+                    overlay.stage = stage;
+                    drive::run_frontend(
+                        game,
+                        &mut overlay,
+                        config.saved_setup(car, stage),
+                        pads,
+                        false,
+                        car,
+                        stage,
+                        None,
+                    )
+                    .await?
+                }
+                DirectDriveTarget::Map {
+                    folder,
+                    timed,
+                    spawn,
+                    car,
+                } => {
+                    overlay.manual = true;
+                    drive::run_map(
+                        game,
+                        &mut overlay,
+                        |stage| config.saved_setup(car, stage),
+                        pads,
+                        car,
+                        folder,
+                        timed,
+                        spawn,
+                    )
+                    .await?
+                }
+            };
             (result, overlay.pause_settings_snapshot())
         };
         if pause_snap.apply_to(config) {
@@ -561,20 +601,10 @@ pub(super) async fn frontend(
                 &mut config,
                 &media,
                 &mut pads,
-                manual,
-                Some(stage),
-                |overlay, cfg, pads| async move {
-                    drive::run_frontend(
-                        game,
-                        overlay,
-                        cfg.saved_setup(id.as_deref(), stage),
-                        pads,
-                        false,
-                        id.as_deref(),
-                        stage,
-                        None,
-                    )
-                    .await
+                DirectDriveTarget::Stage {
+                    car: id.as_deref(),
+                    manual,
+                    stage,
                 },
             )
             .await?;
@@ -594,20 +624,11 @@ pub(super) async fn frontend(
                 &mut config,
                 &media,
                 &mut pads,
-                true,
-                None,
-                |overlay, cfg, pads| async move {
-                    drive::run_map(
-                        game,
-                        overlay,
-                        |stage| cfg.saved_setup(car.as_deref(), stage),
-                        pads,
-                        car.as_deref(),
-                        &folder,
-                        timed,
-                        spawn,
-                    )
-                    .await
+                DirectDriveTarget::Map {
+                    folder: &folder,
+                    timed,
+                    spawn,
+                    car: car.as_deref(),
                 },
             )
             .await?;

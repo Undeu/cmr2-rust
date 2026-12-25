@@ -17,9 +17,8 @@ use crate::gfx::*;
 
 use crate::gamepad::{Button, Gamepads, PadInput};
 use crate::{Result, drive};
-use assets::{Assets, EUROPE, Strings};
 use media::Media;
-use menu::{Record, Settings};
+use menu::Settings;
 use rally_flow::frontend;
 #[cfg(test)]
 use rally_flow::update_record;

@@ -250,7 +250,7 @@ impl Effects {
                 };
                 let tip = pose.position - car_vel * (STEP * sub_frac)
                     + pose.rotation * self.exhaust_local;
-                let jet_speed = 2.4 * (rpm / super::engine::REDLINE_RPM).clamp(0.15, 1.2);
+                let jet_speed = 2.4 * (rpm / crate::drive::engine::REDLINE_RPM).clamp(0.15, 1.2);
                 let (color, r0, r_max, life) = if dense {
                     (Color::new(0.46, 0.48, 0.52, 0.11), 0.065, 0.44, 0.85)
                 } else {

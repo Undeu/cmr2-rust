@@ -377,5 +377,3 @@ pub(super) fn parse_cin_lights(
 
     Ok(CarLightRig::from_emitters(emitters, fallback_center, fallback_half))
 }
-
-#[derive(Clone, Debug, Default)]
