@@ -560,6 +560,7 @@ fn measure_bank_spl(mixer: &mut EngineMixer, rpm: f32, load: f32, frames: usize)
     mixer.rpm = rpm;
     mixer.load = load;
     mixer.target_load = load;
+    mixer.prev_throttle_for_oneshot = load;
     mixer.under_load = load >= 0.05;
     mixer.fade_in = 1.0;
     mixer.control_remaining = 0;
