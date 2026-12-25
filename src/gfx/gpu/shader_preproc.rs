@@ -76,4 +76,46 @@ mod tests {
     fn preprocess_panics_on_unknown_include() {
         let _ = preprocess_wgsl("// #include \"does_not_exist.wgsl\"\n");
     }
+
+    #[test]
+    fn all_wgsl_shaders_parse_and_validate_with_naga() {
+        let shader_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gfx/shaders");
+        let mut entries: Vec<_> = std::fs::read_dir(&shader_dir)
+            .expect("read src/gfx/shaders")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "wgsl"))
+            .collect();
+        entries.sort();
+
+        let mut validated = 0usize;
+        for path in entries {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("utf-8 shader filename");
+            // Skip partial include snippets (validated indirectly through every shader that includes them).
+            if name.starts_with("common_") {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&path).expect("read wgsl source");
+            let expanded = preprocess_wgsl(&raw);
+            let module = wgpu::naga::front::wgsl::parse_str(&expanded)
+                .unwrap_or_else(|err| panic!("Naga WGSL parse failed for {name}:\n{}", err.emit_to_string(&expanded)));
+            let caps = if name == "scene3d_rt.wgsl" {
+                wgpu::naga::valid::Capabilities::all()
+            } else {
+                wgpu::naga::valid::Capabilities::empty()
+            };
+            let mut validator = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                caps,
+            );
+            validator
+                .validate(&module)
+                .unwrap_or_else(|err| panic!("Naga validation failed for {name}: {err:?}"));
+            validated += 1;
+        }
+        assert!(validated >= 16, "expected at least 16 main shaders, validated {validated}");
+    }
 }
