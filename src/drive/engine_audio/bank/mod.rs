@@ -1,7 +1,7 @@
 pub(super) mod config;
 mod multitrack;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
