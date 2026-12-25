@@ -14,7 +14,7 @@ const WET_GAIN: f32 = 0.18;
 
 /// Subtle M/S phase decorrelation term derived from `ap_l - ap_r` and `refl_l - refl_r`.
 /// Strictly linear and cancels identically in mono `(L + R) * 0.5`.
-const HEADSET_WIDTH_GAIN: f32 = 2.25;
+const HEADSET_WIDTH_GAIN: f32 = 2.85;
 
 /// Linear safety ceiling (never reached in normal operation thanks to headroom trim).
 const SAFETY_CLAMP: f32 = 0.99;
@@ -291,7 +291,7 @@ impl CopilotHeadsetDsp {
 
         // Zero-mono-loss M/S phase decorrelation inside the headset cavity.
         // Lean on the foam-damped earcup reflections so sharp transients stay well under headroom.
-        let side = (0.30 * (ap_l - ap_r) + 1.10 * (refl_l - refl_r)) * HEADSET_WIDTH_GAIN;
+        let side = (0.75 * (ap_l - ap_r) + 0.45 * (refl_l - refl_r)) * HEADSET_WIDTH_GAIN;
 
         let wet_l = (0.55 * refl_l + 0.45 * ap_l + side) * WET_GAIN;
         let wet_r = (0.55 * refl_r + 0.45 * ap_r - side) * WET_GAIN;
