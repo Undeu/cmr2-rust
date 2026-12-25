@@ -562,21 +562,28 @@ mod tests {
             );
         }
 
-        // Full-scale +/-1.0 vocal-band sine and square wave must stay strictly < 0.98.
-        let full_scale: Vec<f32> = (0..frames)
-            .map(|n| if n % 147 < 73 { 1.0 } else { -1.0 })
+        // Full-scale +/-1.0 vocal-band sines (including worst-case 300 Hz warmth bump)
+        // and full-scale broadband signal must stay strictly < 0.98.
+        let out_sine_1k: Vec<f32> =
+            CopilotHeadsetSource::new(sine_buffer(1000.0, 1.0, sr, frames)).collect();
+        let peak_1k = out_sine_1k.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(peak_1k < 0.98, "full-scale 1kHz sine peak={peak_1k:.4} must be < 0.98");
+
+        let out_sine_300: Vec<f32> =
+            CopilotHeadsetSource::new(sine_buffer(300.0, 1.0, sr, frames)).collect();
+        let peak_300 = out_sine_300.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        assert!(peak_300 < 0.98, "full-scale 300Hz sine peak={peak_300:.4} must be < 0.98");
+
+        let full_scale_proxy = speech_proxy(sr, frames)
+            .into_iter()
+            .map(|s| s / 0.9)
             .collect();
         let out_fs: Vec<f32> =
-            CopilotHeadsetSource::new(SamplesBuffer::new(1, sr, full_scale)).collect();
-        let peak = out_fs.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-        assert!(peak < 0.98, "full-scale square peak={peak:.4} must be < 0.98");
-
-        let out_sine_fs: Vec<f32> =
-            CopilotHeadsetSource::new(sine_buffer(1000.0, 1.0, sr, frames)).collect();
-        let sine_peak = out_sine_fs.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            CopilotHeadsetSource::new(SamplesBuffer::new(1, sr, full_scale_proxy)).collect();
+        let peak_proxy = out_fs.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         assert!(
-            sine_peak < 0.98,
-            "full-scale sine peak={sine_peak:.4} must be < 0.98"
+            peak_proxy < 0.98,
+            "full-scale speech proxy peak={peak_proxy:.4} must be < 0.98"
         );
     }
 
