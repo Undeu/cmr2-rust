@@ -5,6 +5,8 @@ mod camera_dsp;
 mod impact;
 mod spatial;
 mod tires;
+#[cfg(all(test, not(feature = "demo")))]
+mod audit;
 #[cfg(windows)]
 mod wasapi;
 mod wav;
