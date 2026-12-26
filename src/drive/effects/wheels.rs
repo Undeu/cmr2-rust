@@ -717,6 +717,7 @@ impl Effects {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn throw_chip(
         &mut self,
         material: Surface,
@@ -761,6 +762,7 @@ impl Effects {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn project(
         &mut self,
         material: Surface,
@@ -871,6 +873,7 @@ impl Effects {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn sidewall_fan(
         &mut self,
         outlet: Vec3,
