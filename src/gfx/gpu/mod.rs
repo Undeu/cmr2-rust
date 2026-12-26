@@ -303,6 +303,7 @@ enum DrawCmd {
         tex: Arc<GpuTexture>,
         first_index: u32,
         index_count: u32,
+        scissor: Option<[u32; 4]>,
     },
     GpuParticles {
         pass_offset: u32,
@@ -525,6 +526,7 @@ pub(super) struct ActivePassState {
     pub(super) active_camera_z_far: f32,
     pub(super) active_viewport: Option<[f32; 4]>,
     pub(super) active_scissor: Option<[u32; 4]>,
+    pub(super) ui_scissor_stack: Vec<[u32; 4]>,
     pub(super) active_material: Option<Material>,
     pub(super) active_lighting: LightingParams,
     pub(super) active_lens_params: LensFrameParams,

@@ -4,7 +4,7 @@ use std::time::Instant;
 use crate::gfx::*;
 
 use super::{
-    Stage, atmosphere, camera, effects, scene::Scene, obstacles, physics, props::Prop,
+    Stage, atmosphere, camera, effects, live_tuning, obstacles, physics, props::Prop, scene::Scene,
     suspension, terrain::Terrain,
 };
 
@@ -75,6 +75,10 @@ pub(super) struct ReviewHarnesses {
     retro_dir: Option<PathBuf>,
     #[cfg(not(feature = "demo"))]
     retro_step: u32,
+    #[cfg(not(feature = "demo"))]
+    setup_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    setup_step: u32,
     perf_bench_frames: Option<u32>,
     perf_bench_idx: u32,
     perf_frame_ms: Vec<f64>,
@@ -175,6 +179,15 @@ impl ReviewHarnesses {
             }
             dir
         };
+        #[cfg(not(feature = "demo"))]
+        let setup_dir = {
+            let dir = std::env::var_os("CMR2_SETUP_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
         let perf_bench_cam = std::env::var("CMR2_BENCH_CAMERA")
             .ok()
             .map(|s| s.trim().to_ascii_lowercase());
@@ -237,6 +250,10 @@ impl ReviewHarnesses {
             retro_dir,
             #[cfg(not(feature = "demo"))]
             retro_step: 0,
+            #[cfg(not(feature = "demo"))]
+            setup_dir,
+            #[cfg(not(feature = "demo"))]
+            setup_step: 0,
             perf_bench_frames,
             perf_bench_idx: 0,
             perf_frame_ms: Vec::new(),
@@ -260,6 +277,7 @@ impl ReviewHarnesses {
                 || self.cloth_dir.is_some()
                 || self.lights_dir.is_some()
                 || self.retro_dir.is_some()
+                || self.setup_dir.is_some()
         }
         #[cfg(feature = "demo")]
         {
@@ -328,10 +346,130 @@ impl ReviewHarnesses {
         car: &mut physics::Car,
         previous_car: &mut physics::Car,
         render_car: &mut physics::Car,
+        live_tuning: &mut live_tuning::LiveTuningState,
         cam: &mut ReviewFrameCamera<'_>,
     ) -> ReviewFrameOverrides {
         #[allow(unused_mut)]
         let mut overrides = ReviewFrameOverrides::default();
+        let _ = &live_tuning;
+        #[cfg(not(feature = "demo"))]
+        if self.setup_dir.is_some() {
+            let shot = self.setup_step / 2;
+            if self.setup_step == 0 {
+                live_tuning.apply_review_showcase();
+                live_tuning.working.apply_to(car, previous_car, &mut scene.axles, Some(terrain), true);
+                // Seed realistic active telemetry so curves & bargraphs are visibly alive.
+                car.powertrain.engine.spin = 4650.0 / super::engine::RPM_PER_RADIAN;
+                car.powertrain.engine.boost = 0.72;
+                car.powertrain.selected_gear = 3;
+                car.powertrain.centre_pressure = 0.58;
+                car.powertrain.diff_torque = [95.0, 62.0, 84.0];
+                car.velocity = vec3(0.0, 0.0, 26.5);
+                car.aero_loads = [78.0, 142.0];
+                car.wheels[0].travel = 0.052;
+                car.wheels[1].travel = -0.028;
+                car.wheels[2].travel = 0.036;
+                car.wheels[3].travel = -0.018;
+                car.suspension_contacts[0].damper_speed = 0.42;
+                car.suspension_contacts[0].damper_shaft_force = 1180.0;
+                car.suspension_contacts[1].damper_speed = -0.24;
+                car.suspension_contacts[1].damper_shaft_force = -1020.0;
+                car.suspension_contacts[2].damper_speed = 0.28;
+                car.suspension_contacts[2].damper_shaft_force = 780.0;
+                car.suspension_contacts[3].damper_speed = -0.18;
+                car.suspension_contacts[3].damper_shaft_force = -640.0;
+                car.steering = 0.16;
+                car.update_wheel_poses(scene.axles);
+                *previous_car = *car;
+            }
+            *render_car = *car;
+            let cfg = match shot {
+                0..=5 => live_tuning::ReviewSetupConfig {
+                    tab: live_tuning::TuningTab::from_index(shot as usize),
+                    expert_mode: false,
+                    dock: live_tuning::DockMode::Left,
+                    comparing_stock: false,
+                    staged_pending: false,
+                    preset_drawer_open: false,
+                },
+                6..=11 => live_tuning::ReviewSetupConfig {
+                    tab: live_tuning::TuningTab::from_index((shot - 6) as usize),
+                    expert_mode: true,
+                    dock: live_tuning::DockMode::Left,
+                    comparing_stock: false,
+                    staged_pending: false,
+                    preset_drawer_open: false,
+                },
+                12 => live_tuning::ReviewSetupConfig {
+                    tab: live_tuning::TuningTab::EngineTurbo,
+                    expert_mode: false,
+                    dock: live_tuning::DockMode::Right,
+                    comparing_stock: true,
+                    staged_pending: false,
+                    preset_drawer_open: false,
+                },
+                13 => live_tuning::ReviewSetupConfig {
+                    tab: live_tuning::TuningTab::Suspensions,
+                    expert_mode: false,
+                    dock: live_tuning::DockMode::Compact,
+                    comparing_stock: false,
+                    staged_pending: true,
+                    preset_drawer_open: false,
+                },
+                14 => {
+                    if self.setup_step % 2 == 0 {
+                        request_new_screen_size(1720.0, 720.0);
+                    }
+                    live_tuning::ReviewSetupConfig {
+                        tab: live_tuning::TuningTab::TransmissionDiffs,
+                        expert_mode: true,
+                        dock: live_tuning::DockMode::Left,
+                        comparing_stock: false,
+                        staged_pending: false,
+                        preset_drawer_open: false,
+                    }
+                }
+                _ => {
+                    if self.setup_step % 2 == 0 {
+                        request_new_screen_size(480.0, 800.0);
+                    }
+                    live_tuning::ReviewSetupConfig {
+                        tab: live_tuning::TuningTab::ChassisAero,
+                        expert_mode: false,
+                        dock: live_tuning::DockMode::Left,
+                        comparing_stock: false,
+                        staged_pending: false,
+                        preset_drawer_open: false,
+                    }
+                }
+            };
+            live_tuning.set_review_override(Some(cfg));
+            if cfg.staged_pending {
+                live_tuning.applied = live_tuning.stock;
+            } else {
+                live_tuning.applied = live_tuning.working;
+            }
+            // Frame the rally car nicely on the open side opposite the Pitwall panel!
+            scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
+            particles.set_weather(effects::Weather::Clear);
+            *cam.cockpit_view = false;
+            *cam.mirrors_enabled = false;
+            let pose = render_car.pose();
+            let shift_x = if cfg.dock == live_tuning::DockMode::Right {
+                1.4
+            } else {
+                -1.4
+            };
+            *cam.camera_eye = pose.position + pose.rotation * vec3(3.4, 1.45, 4.4);
+            if let Some(g) = terrain.ground(cam.camera_eye.xz(), cam.camera_eye.y + 3.0) {
+                cam.camera_eye.y = cam.camera_eye.y.max(g.height + 0.85);
+            }
+            *cam.target = pose.position + pose.rotation * vec3(shift_x, 0.55, 0.2);
+            *cam.up = Vec3::Y;
+            *cam.fovy = 48.0_f32.to_radians();
+            *cam.z_near = 0.12;
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+        }
         #[cfg(not(feature = "demo"))]
         if self.cloth_dir.is_some() {
             let f9_pos = vec3(-354.1291, 9.509617, 1017.35944);
@@ -1327,6 +1465,37 @@ impl ReviewHarnesses {
                 }
             }
             self.retro_step += 1;
+            return false;
+        }
+        #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.setup_dir {
+            if self.setup_step % 2 == 1 {
+                let shot = self.setup_step / 2;
+                let name = match shot {
+                    0 => "01_suspensions_std.png",
+                    1 => "02_geometry_tires_std.png",
+                    2 => "03_transmission_diffs_std.png",
+                    3 => "04_engine_turbo_std.png",
+                    4 => "05_brakes_steering_std.png",
+                    5 => "06_chassis_aero_std.png",
+                    6 => "07_suspensions_exp.png",
+                    7 => "08_geometry_tires_exp.png",
+                    8 => "09_transmission_diffs_exp.png",
+                    9 => "10_engine_turbo_exp.png",
+                    10 => "11_brakes_steering_exp.png",
+                    11 => "12_chassis_aero_exp.png",
+                    12 => "13_right_dock_ab_stock.png",
+                    13 => "14_compact_staged.png",
+                    14 => "15_ultrawide.png",
+                    _ => "16_portrait.png",
+                };
+                get_screen_data().export_png(&dir.join(name).to_string_lossy());
+                eprintln!("[SETUP_REVIEW] captured {name} (shot={shot})");
+                if shot >= 15 {
+                    return true;
+                }
+            }
+            self.setup_step += 1;
             return false;
         }
         let _ = installed_stage;

@@ -123,6 +123,10 @@ pub(super) fn step_race_physics(
                         session.sim.spawn.footprint_profile = profile;
                     }
                     session.scene.axles = axles;
+                    session
+                        .sim
+                        .live_tuning
+                        .recapture_stock(&session.sim.spawn, &session.scene.axles);
                     reset = true;
                     eprintln!("Configuration véhicule rechargée (car.json + suspension.json).");
                 }
@@ -140,6 +144,10 @@ pub(super) fn step_race_physics(
                         .spawn
                         .update_spawn_suspension(session.scene.axles, axles);
                     session.scene.axles = axles;
+                    session
+                        .sim
+                        .live_tuning
+                        .recapture_stock(&session.sim.spawn, &session.scene.axles);
                     reset = true;
                     eprintln!("Profil de suspension rechargé.");
                 }
@@ -151,8 +159,13 @@ pub(super) fn step_race_physics(
     if f9_pressed && let Some(log) = &mut session.dev.suspension_log {
         log.mark();
     }
-    let mut manual_recover = is_key_pressed(KeyCode::Backspace);
-    let mut input = bound_controls(race.keys());
+    let mut manual_recover =
+        !session.sim.live_tuning.is_capturing_text() && is_key_pressed(KeyCode::Backspace);
+    let mut input = if session.sim.live_tuning.is_capturing_text() {
+        Controls::default()
+    } else {
+        bound_controls(race.keys())
+    };
     input.accelerate = input.accelerate.max(pad.throttle);
     input.brake = input.brake.max(pad.brake);
     input.handbrake |= pad.held(race.pad_buttons()[0]);
@@ -857,6 +870,7 @@ pub(super) fn render_race_frame(
         &mut session.sim.car,
         &mut session.sim.previous_car,
         &mut render_car,
+        &mut session.sim.live_tuning,
         &mut review::ReviewFrameCamera {
             camera_eye: &mut camera_eye,
             target: &mut target,
@@ -1014,6 +1028,7 @@ pub(super) fn render_race_frame(
             && session.replay.finish.is_none()
             && camera_mode.is_chase()
             && !crate::gfx::lens_ui::is_open()
+            && !session.sim.live_tuning.is_open()
         {
             session
                 .scene
@@ -1077,6 +1092,14 @@ pub(super) fn render_race_frame(
             });
         }
         let _ = crate::gfx::lens_ui::tick_and_draw();
+        let _ = session.sim.live_tuning.tick_and_draw(
+            &mut session.sim.spawn,
+            &mut session.sim.car,
+            &mut session.sim.previous_car,
+            &mut session.scene.axles,
+            &session.terrain,
+            paused,
+        );
         if let Some(snaps) = &mut session.dev.f9_snaps {
             let proj = session
                 .replay

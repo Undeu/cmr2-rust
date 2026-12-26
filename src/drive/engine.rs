@@ -177,7 +177,7 @@ impl Engine {
     }
 }
 
-fn torque_at(curve: &[[f32; 2]], rpm: f32) -> f32 {
+pub(super) fn torque_at(curve: &[[f32; 2]], rpm: f32) -> f32 {
     for pair in curve.windows(2) {
         let [[start, low], [end, high]] = [pair[0], pair[1]];
         if rpm < end {

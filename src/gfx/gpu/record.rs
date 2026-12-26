@@ -805,7 +805,8 @@ impl GpuState {
             .extend(indices.iter().map(|&i| base_vertex + i));
         let index_count = indices.len() as u32;
 
-        // Try to merge with previous 2D draw if same texture & consecutive indices.
+        // Try to merge with previous 2D draw if same texture, same scissor & consecutive indices.
+        let current_scissor = self.active.ui_scissor_stack.last().copied();
         let can_merge = self
             .staging
             .passes
@@ -817,8 +818,13 @@ impl GpuState {
                     tex: prev_tex,
                     first_index: prev_first,
                     index_count: prev_count,
+                    scissor: prev_scissor,
                     ..
-                } => Arc::ptr_eq(prev_tex, &tex) && prev_first + prev_count == first_index,
+                } => {
+                    Arc::ptr_eq(prev_tex, &tex)
+                        && *prev_scissor == current_scissor
+                        && prev_first + prev_count == first_index
+                }
                 _ => false,
             });
         if can_merge {
@@ -845,7 +851,369 @@ impl GpuState {
             tex,
             first_index,
             index_count,
+            scissor: current_scissor,
         });
+    }
+
+    pub fn push_2d_scissor(&mut self, dpi: f32, x: f32, y: f32, w: f32, h: f32) {
+        let tw = self.surface.output_target.width.max(1);
+        let th = self.surface.output_target.height.max(1);
+        let x0 = ((x * dpi).floor().max(0.0) as u32).min(tw.saturating_sub(1));
+        let y0 = ((y * dpi).floor().max(0.0) as u32).min(th.saturating_sub(1));
+        let x1 = (((x + w) * dpi).ceil().max(0.0) as u32).clamp(x0 + 1, tw);
+        let y1 = (((y + h) * dpi).ceil().max(0.0) as u32).clamp(y0 + 1, th);
+        let rect = if let Some([px, py, pw, ph]) = self.active.ui_scissor_stack.last().copied() {
+            let ix0 = x0.max(px);
+            let iy0 = y0.max(py);
+            let ix1 = x1.min(px + pw).max(ix0 + 1).min(tw);
+            let iy1 = y1.min(py + ph).max(iy0 + 1).min(th);
+            [ix0, iy0, (ix1 - ix0).max(1), (iy1 - iy0).max(1)]
+        } else {
+            [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)]
+        };
+        self.active.ui_scissor_stack.push(rect);
+    }
+
+    pub fn pop_2d_scissor(&mut self) {
+        self.active.ui_scissor_stack.pop();
+    }
+
+    fn draw_sdf_rounded_quad(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        pad: f32,
+        radius: f32,
+        mode: f32,
+        c_tl: Color,
+        c_tr: Color,
+        c_br: Color,
+        c_bl: Color,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+        let r = radius.max(0.25).min(hw.min(hh));
+        let px0 = x - pad;
+        let py0 = y - pad;
+        let px1 = x + w + pad;
+        let py1 = y + h + pad;
+        let ux = hw + pad;
+        let uy = hh + pad;
+        let aux = [hw, hh, r, mode];
+        let verts = [
+            GpuVertex { position: [px0, py0, 0.0], uv: [-ux, -uy], color: c_tl.to_u8_array(), aux, normal: [0.0; 3] },
+            GpuVertex { position: [px1, py0, 0.0], uv: [ux, -uy], color: c_tr.to_u8_array(), aux, normal: [0.0; 3] },
+            GpuVertex { position: [px1, py1, 0.0], uv: [ux, uy], color: c_br.to_u8_array(), aux, normal: [0.0; 3] },
+            GpuVertex { position: [px0, py1, 0.0], uv: [-ux, uy], color: c_bl.to_u8_array(), aux, normal: [0.0; 3] },
+        ];
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
+    }
+
+    pub fn draw_rounded_rect(&mut self, sw: f32, sh: f32, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+        self.draw_sdf_rounded_quad(sw, sh, x, y, w, h, 1.5, radius, 0.0, color, color, color, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rounded_rect_gradient(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        c_tl: Color,
+        c_tr: Color,
+        c_br: Color,
+        c_bl: Color,
+    ) {
+        self.draw_sdf_rounded_quad(sw, sh, x, y, w, h, 1.5, radius, 0.0, c_tl, c_tr, c_br, c_bl);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rounded_rect_lines(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        thickness: f32,
+        color: Color,
+    ) {
+        let t = thickness.clamp(0.5, 48.0);
+        self.draw_sdf_rounded_quad(sw, sh, x, y, w, h, 1.5, radius, t, color, color, color, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rounded_shadow(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        blur: f32,
+        color: Color,
+    ) {
+        let b = blur.clamp(2.0, 48.0);
+        self.draw_sdf_rounded_quad(sw, sh, x, y, w, h, b, radius, -b, color, color, color, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_carbon_panel(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        top_color: Color,
+        bottom_color: Color,
+        weave_strength: f32,
+    ) {
+        let mode = 100.0 + weave_strength.clamp(0.0, 1.0);
+        self.draw_sdf_rounded_quad(
+            sw,
+            sh,
+            x,
+            y,
+            w,
+            h,
+            1.5,
+            radius,
+            mode,
+            top_color,
+            top_color,
+            bottom_color,
+            bottom_color,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_quad_gradient(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        c_tl: Color,
+        c_tr: Color,
+        c_br: Color,
+        c_bl: Color,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let verts = [
+            GpuVertex { position: [x, y, 0.0], uv: [0.0, 0.0], color: c_tl.to_u8_array(), aux: [0.0; 4], normal: [0.0; 3] },
+            GpuVertex { position: [x + w, y, 0.0], uv: [1.0, 0.0], color: c_tr.to_u8_array(), aux: [0.0; 4], normal: [0.0; 3] },
+            GpuVertex { position: [x + w, y + h, 0.0], uv: [1.0, 1.0], color: c_br.to_u8_array(), aux: [0.0; 4], normal: [0.0; 3] },
+            GpuVertex { position: [x, y + h, 0.0], uv: [0.0, 1.0], color: c_bl.to_u8_array(), aux: [0.0; 4], normal: [0.0; 3] },
+        ];
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
+    }
+
+    pub fn draw_aa_polyline(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        points: &[Vec2],
+        thickness: f32,
+        color: Color,
+    ) {
+        if points.len() < 2 {
+            return;
+        }
+        let half = (thickness * 0.5).max(0.35);
+        let feather = 0.85_f32;
+        let core = color.to_u8_array();
+        let edge = [core[0], core[1], core[2], 0];
+        let mut verts = Vec::with_capacity(points.len() * 8);
+        let mut indices = Vec::with_capacity(points.len() * 18);
+        for seg in points.windows(2) {
+            let (p0, p1) = (seg[0], seg[1]);
+            let d = p1 - p0;
+            let len = d.length();
+            if len < 1e-4 {
+                continue;
+            }
+            let n = vec2(-d.y / len, d.x / len);
+            let outer = n * (half + feather);
+            let inner = n * (half - 0.15).max(0.15);
+            let b = verts.len() as u32;
+            let v = |p: Vec2, c: [u8; 4]| GpuVertex {
+                position: [p.x, p.y, 0.0],
+                uv: [0.5, 0.5],
+                color: c,
+                aux: [0.0; 4],
+                normal: [0.0; 3],
+            };
+            verts.push(v(p0 - outer, edge)); // 0
+            verts.push(v(p0 - inner, core)); // 1
+            verts.push(v(p0 + inner, core)); // 2
+            verts.push(v(p0 + outer, edge)); // 3
+            verts.push(v(p1 - outer, edge)); // 4
+            verts.push(v(p1 - inner, core)); // 5
+            verts.push(v(p1 + inner, core)); // 6
+            verts.push(v(p1 + outer, edge)); // 7
+            indices.extend_from_slice(&[
+                b, b + 4, b + 5, b, b + 5, b + 1,
+                b + 1, b + 5, b + 6, b + 1, b + 6, b + 2,
+                b + 2, b + 6, b + 7, b + 2, b + 7, b + 3,
+            ]);
+        }
+        if !indices.is_empty() {
+            self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &indices);
+        }
+    }
+
+    pub fn draw_curve_area(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        points: &[Vec2],
+        baseline_y: f32,
+        top_color: Color,
+        bottom_color: Color,
+    ) {
+        if points.len() < 2 {
+            return;
+        }
+        let ct = top_color.to_u8_array();
+        let cb = bottom_color.to_u8_array();
+        let mut verts = Vec::with_capacity(points.len() * 2);
+        let mut indices = Vec::with_capacity((points.len() - 1) * 6);
+        for (i, p) in points.iter().enumerate() {
+            verts.push(GpuVertex {
+                position: [p.x, p.y, 0.0],
+                uv: [0.5, 0.0],
+                color: ct,
+                aux: [0.0; 4],
+                normal: [0.0; 3],
+            });
+            verts.push(GpuVertex {
+                position: [p.x, baseline_y, 0.0],
+                uv: [0.5, 1.0],
+                color: cb,
+                aux: [0.0; 4],
+                normal: [0.0; 3],
+            });
+            if i + 1 < points.len() {
+                let b = (i * 2) as u32;
+                indices.extend_from_slice(&[b, b + 2, b + 3, b, b + 3, b + 1]);
+            }
+        }
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &indices);
+    }
+
+    pub fn draw_filled_polygon(&mut self, sw: f32, sh: f32, points: &[Vec2], color: Color) {
+        if points.len() < 3 {
+            return;
+        }
+        let c = color.to_u8_array();
+        let verts: Vec<GpuVertex> = points
+            .iter()
+            .map(|p| GpuVertex {
+                position: [p.x, p.y, 0.0],
+                uv: [0.5, 0.5],
+                color: c,
+                aux: [0.0; 4],
+                normal: [0.0; 3],
+            })
+            .collect();
+        let mut indices = Vec::with_capacity((points.len() - 2) * 3);
+        for i in 1..(points.len() - 1) {
+            indices.extend_from_slice(&[0, i as u32, (i + 1) as u32]);
+        }
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &indices);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_ring_arc(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        cx: f32,
+        cy: f32,
+        r_inner: f32,
+        r_outer: f32,
+        start_rad: f32,
+        end_rad: f32,
+        color: Color,
+    ) {
+        let span = (end_rad - start_rad).abs();
+        if span < 1e-4 || r_outer <= r_inner {
+            return;
+        }
+        let segs = ((span / std::f32::consts::TAU) * 48.0).ceil().clamp(6.0, 64.0) as usize;
+        let c = color.to_u8_array();
+        let mut verts = Vec::with_capacity((segs + 1) * 2);
+        let mut indices = Vec::with_capacity(segs * 6);
+        for i in 0..=segs {
+            let t = i as f32 / segs as f32;
+            let a = start_rad + (end_rad - start_rad) * t;
+            let (s, co) = a.sin_cos();
+            verts.push(GpuVertex {
+                position: [cx + co * r_inner, cy + s * r_inner, 0.0],
+                uv: [0.5, 0.5],
+                color: c,
+                aux: [0.0; 4],
+                normal: [0.0; 3],
+            });
+            verts.push(GpuVertex {
+                position: [cx + co * r_outer, cy + s * r_outer, 0.0],
+                uv: [0.5, 0.5],
+                color: c,
+                aux: [0.0; 4],
+                normal: [0.0; 3],
+            });
+            if i < segs {
+                let b = (i * 2) as u32;
+                indices.extend_from_slice(&[b, b + 1, b + 3, b, b + 3, b + 2]);
+            }
+        }
+        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &indices);
+    }
+
+    pub fn draw_circle_outline(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        thickness: f32,
+        color: Color,
+    ) {
+        let half = (thickness * 0.5).max(0.4);
+        self.draw_ring_arc(
+            sw,
+            sh,
+            cx,
+            cy,
+            (r - half).max(0.0),
+            r + half,
+            0.0,
+            std::f32::consts::TAU,
+            color,
+        );
     }
 
     pub fn draw_rectangle(&mut self, sw: f32, sh: f32, x: f32, y: f32, w: f32, h: f32, color: Color) {

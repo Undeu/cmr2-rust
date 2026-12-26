@@ -412,6 +412,175 @@ pub fn draw_circle(x: f32, y: f32, r: f32, color: Color) {
     });
 }
 
+pub fn push_2d_scissor(x: f32, y: f32, w: f32, h: f32) {
+    with_state_mut(|s| {
+        let dpi = s.scale_factor;
+        s.gpu.push_2d_scissor(dpi, x, y, w, h);
+    });
+}
+
+pub fn pop_2d_scissor() {
+    with_state_mut(|s| {
+        s.gpu.pop_2d_scissor();
+    });
+}
+
+pub fn draw_rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu.draw_rounded_rect(sw, sh, x, y, w, h, radius, color);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_rounded_rect_gradient(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    c_tl: Color,
+    c_tr: Color,
+    c_br: Color,
+    c_bl: Color,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_rounded_rect_gradient(sw, sh, x, y, w, h, radius, c_tl, c_tr, c_br, c_bl);
+    });
+}
+
+pub fn draw_rounded_rect_lines(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    thickness: f32,
+    color: Color,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_rounded_rect_lines(sw, sh, x, y, w, h, radius, thickness, color);
+    });
+}
+
+pub fn draw_rounded_shadow(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    blur: f32,
+    color: Color,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_rounded_shadow(sw, sh, x, y, w, h, radius, blur, color);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_carbon_panel(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    top_color: Color,
+    bottom_color: Color,
+    weave_strength: f32,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu.draw_carbon_panel(
+            sw,
+            sh,
+            x,
+            y,
+            w,
+            h,
+            radius,
+            top_color,
+            bottom_color,
+            weave_strength,
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_quad_gradient(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    c_tl: Color,
+    c_tr: Color,
+    c_br: Color,
+    c_bl: Color,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_quad_gradient(sw, sh, x, y, w, h, c_tl, c_tr, c_br, c_bl);
+    });
+}
+
+pub fn draw_aa_polyline(points: &[Vec2], thickness: f32, color: Color) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu.draw_aa_polyline(sw, sh, points, thickness, color);
+    });
+}
+
+pub fn draw_curve_area(
+    points: &[Vec2],
+    baseline_y: f32,
+    top_color: Color,
+    bottom_color: Color,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_curve_area(sw, sh, points, baseline_y, top_color, bottom_color);
+    });
+}
+
+pub fn draw_filled_polygon(points: &[Vec2], color: Color) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu.draw_filled_polygon(sw, sh, points, color);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ring_arc(
+    cx: f32,
+    cy: f32,
+    r_inner: f32,
+    r_outer: f32,
+    start_rad: f32,
+    end_rad: f32,
+    color: Color,
+) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_ring_arc(sw, sh, cx, cy, r_inner, r_outer, start_rad, end_rad, color);
+    });
+}
+
+pub fn draw_circle_outline(cx: f32, cy: f32, r: f32, thickness: f32, color: Color) {
+    with_state_mut(|s| {
+        let (sw, sh) = (s.logical_width(), s.logical_height());
+        s.gpu
+            .draw_circle_outline(sw, sh, cx, cy, r, thickness, color);
+    });
+}
+
 pub fn draw_texture_ex(
     texture: &Texture2D,
     x: f32,

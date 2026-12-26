@@ -21,6 +21,7 @@ use crate::{Result, archive, decode};
 pub enum RaceInput {
     Run,
     Pause,
+    LiveTuning,
     Restart,
     Return,
 }
@@ -680,7 +681,12 @@ impl<'a> RaceOverlay<'a> {
         is_key_down(self.keys[7])
     }
 
-    pub fn input(&mut self, pad: &PadInput) -> RaceInput {
+    pub fn input_with_overlay(
+        &mut self,
+        pad: &PadInput,
+        overlay_open: bool,
+        capturing_text: bool,
+    ) -> RaceInput {
         let paused = self.pause.is_some();
         if is_quit_requested() {
             return RaceInput::Return;
@@ -695,12 +701,18 @@ impl<'a> RaceOverlay<'a> {
             self.effect();
             return RaceInput::Pause;
         }
-        if is_key_pressed(self.keys[6])
-            || is_key_pressed(KeyCode::Escape)
-            || is_mouse_button_pressed(MouseButton::Right)
-            || pad.pressed(self.pad_buttons[5])
-            || cancel
-        {
+        let toggle_pause = if overlay_open && !paused {
+            // While the Pitwall overlay is open in live mode, right-click resets sliders
+            // and keyboard text entry owns Escape/letters; only explicit pause key or pad Start pauses.
+            !capturing_text && (is_key_pressed(self.keys[6]) || pad.pressed(self.pad_buttons[5]))
+        } else {
+            is_key_pressed(self.keys[6])
+                || is_key_pressed(KeyCode::Escape)
+                || is_mouse_button_pressed(MouseButton::Right)
+                || pad.pressed(self.pad_buttons[5])
+                || cancel
+        };
+        if toggle_pause {
             self.pause = if paused {
                 None
             } else {
@@ -736,7 +748,7 @@ impl<'a> RaceOverlay<'a> {
                     || pad.navigate(Button::DPadLeft),
             );
             let count = match page {
-                PauseMenu::Main => 6,
+                PauseMenu::Main => 7,
                 PauseMenu::Graphics => 9,
                 PauseMenu::Sound => 3,
                 PauseMenu::Controls => 1,
@@ -775,8 +787,12 @@ impl<'a> RaceOverlay<'a> {
                     (PauseMenu::Main, 1) => self.pause = Some((PauseMenu::Graphics, 0)),
                     (PauseMenu::Main, 2) => self.pause = Some((PauseMenu::Sound, 0)),
                     (PauseMenu::Main, 3) => self.pause = Some((PauseMenu::Controls, 0)),
-                    (PauseMenu::Main, 4) => self.pause = Some((PauseMenu::Restart, 0)),
-                    (PauseMenu::Main, 5) => self.pause = Some((PauseMenu::Quit, 0)),
+                    (PauseMenu::Main, 4) => {
+                        self.pause = None;
+                        return RaceInput::LiveTuning;
+                    }
+                    (PauseMenu::Main, 5) => self.pause = Some((PauseMenu::Restart, 0)),
+                    (PauseMenu::Main, 6) => self.pause = Some((PauseMenu::Quit, 0)),
                     (PauseMenu::Graphics, 0) => self.dash = (self.dash + 1) % 3,
                     (PauseMenu::Graphics, 1) => self.miles = !self.miles,
                     (PauseMenu::Graphics, 2) => {
@@ -814,6 +830,9 @@ impl<'a> RaceOverlay<'a> {
                 }
             }
             return RaceInput::Pause;
+        }
+        if capturing_text {
+            return RaceInput::Run;
         }
         if is_key_pressed(self.keys[5]) || pad.pressed(self.pad_buttons[1]) {
             self.camera = (self.camera + 1) % 5;
@@ -1736,6 +1755,13 @@ impl<'a> RaceOverlay<'a> {
         );
         let game = &self.text.race;
         let menu = &self.text.menu;
+        let pitwall_label = self.tr([
+            "pitwall setup (f6)",
+            "atelier réglages (f6)",
+            "taller ajustes (f6)",
+            "assetto pitwall (f6)",
+            "setup-werkstatt (f6)",
+        ]);
         let (title, labels, values): (String, Vec<&str>, Vec<String>) = match page {
             PauseMenu::Main => (
                 format!("{} {}", game[0x17], game[0x18]),
@@ -1744,6 +1770,7 @@ impl<'a> RaceOverlay<'a> {
                     game[0x09].as_str(),
                     game[0x0b].as_str(),
                     game[0x0d].as_str(),
+                    pitwall_label,
                     game[0x0f].as_str(),
                     game[0x11].as_str(),
                 ],
@@ -1818,9 +1845,24 @@ impl<'a> RaceOverlay<'a> {
             }
             c.rect(Rect::new(99.0, top + row_step - 1.0, 302.0, 0.8), tint);
         }
+        let pitwall_help = self.tr([
+            "LIVE VEHICLE TUNING WORKSHOP (F6)",
+            "ATELIER DE RÉGLAGE VÉHICULE EN TEMPS RÉEL (F6)",
+            "TALLER DE AJUSTE EN TIEMPO REAL (F6)",
+            "OFFICINA ASSETTO IN TEMPO REALE (F6)",
+            "LIVE-FAHRZEUG-SETUP-WERKSTATT (F6)",
+        ]);
         let help = match page {
-            PauseMenu::Main => &game[[0x14, 0x0a, 0x0c, 0x0e, 0x10, 0x12][row]],
-            _ => &menu[0xf9],
+            PauseMenu::Main => match row {
+                0 => game[0x14].as_str(),
+                1 => game[0x0a].as_str(),
+                2 => game[0x0c].as_str(),
+                3 => game[0x0e].as_str(),
+                4 => pitwall_help,
+                5 => game[0x10].as_str(),
+                _ => game[0x12].as_str(),
+            },
+            _ => menu[0xf9].as_str(),
         };
         for (i, line) in help.split('^').take(2).enumerate() {
             let size = (299.0 / self.view.small.width(line).max(1.0)).min(0.66);

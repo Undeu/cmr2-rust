@@ -13,6 +13,7 @@ mod exhaust;
 mod footprint;
 mod frame_log;
 mod ground_color;
+mod live_tuning;
 pub(crate) mod map_sdk;
 mod mirrors;
 mod obstacles;
@@ -45,7 +46,8 @@ use std::{path::Path, time::Instant};
 use crate::frontend::{RaceInput, RaceOverlay, RaceResult};
 use crate::gamepad::Gamepads;
 use crate::gfx::{
-    Vec3, get_frame_time, last_gpu_profile_stats, next_frame, prevent_quit, vec3,
+    KeyCode, Vec3, get_frame_time, is_key_pressed, last_gpu_profile_stats, next_frame,
+    prevent_quit, vec3,
 };
 use glam::Vec3Swizzles;
 #[cfg(test)]
@@ -315,6 +317,12 @@ async fn drive(
         );
     }
     pads.set_wheel_config(race.wheel_config());
+    let live_tuning = live_tuning::LiveTuningState::new(
+        vehicle_id,
+        &race.vehicle_label,
+        &spawn,
+        &scene.axles,
+    );
     let mut session = Box::new(DriveSession {
         terrain,
         obstacles,
@@ -332,6 +340,7 @@ async fn drive(
             initial_car,
             stage_label,
             setup,
+            live_tuning,
             installed_stage,
             automated_review,
         },
@@ -396,17 +405,34 @@ async fn drive(
             next_frame().await;
             continue;
         }
-        let signal = race.input(&pad);
+        if !session.sim.automated_review && !session.sim.live_tuning.is_capturing_text() {
+            if is_key_pressed(KeyCode::F6) {
+                session.sim.live_tuning.toggle_open();
+            } else if session.sim.live_tuning.is_open()
+                && !session.sim.live_tuning.ui.preset_drawer_open
+                && is_key_pressed(KeyCode::Escape)
+            {
+                session.sim.live_tuning.toggle_open();
+            }
+        }
+        let overlay_open = session.sim.live_tuning.is_open();
+        let capturing_text = session.sim.live_tuning.is_capturing_text();
+        let signal = race.input_with_overlay(&pad, overlay_open, capturing_text);
         if matches!(signal, RaceInput::Return) {
             pads.stop_rumble();
             pads.stop_ffb();
             return None;
         }
+        if matches!(signal, RaceInput::LiveTuning) {
+            session.sim.live_tuning.open_from_pause();
+        }
         let frame_start = Instant::now();
         let real_frame_time = get_frame_time();
         let frame_time = real_frame_time.min(0.1);
         let reset = matches!(signal, RaceInput::Restart);
-        let paused = matches!(signal, RaceInput::Pause) || session.camera.free_camera.is_active();
+        let paused = matches!(signal, RaceInput::Pause)
+            || session.camera.free_camera.is_active()
+            || (session.sim.live_tuning.is_open() && session.sim.live_tuning.paused_by_workshop);
         let step_out = race_loop::step_race_physics(
             &mut session,
             race,

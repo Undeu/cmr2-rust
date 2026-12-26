@@ -6,7 +6,8 @@ use glam::Vec3Swizzles;
 
 use super::{
     PersistentCarState, Stage, camera, damage, development, effects, engine_audio, exhaust,
-    frame_log, map_sdk, obstacles, physics, props, replay, review, route, scene, setup, terrain,
+    frame_log, live_tuning, map_sdk, obstacles, physics, props, replay, review, route, scene,
+    setup, terrain,
 };
 use engine_audio::{CarAudio, EngineAudio};
 use exhaust::Exhaust;
@@ -134,6 +135,7 @@ pub(super) struct SimState {
     pub(super) initial_car: Option<PersistentCarState>,
     pub(super) stage_label: String,
     pub(super) setup: CarSetup,
+    pub(super) live_tuning: live_tuning::LiveTuningState,
     pub(super) installed_stage: Option<Stage>,
     pub(super) automated_review: bool,
 }
@@ -214,6 +216,12 @@ impl DriveSession {
         self.sim.sim_clock_s = 0.0;
         self.sim.car = self.sim.spawn;
         self.sim.previous_car = self.sim.spawn;
+        self.sim.live_tuning.on_stage_reset(
+            &mut self.sim.spawn,
+            &mut self.sim.car,
+            &mut self.sim.previous_car,
+            &mut self.scene.axles,
+        );
         self.props.iter_mut().for_each(Prop::reset);
         self.camera.eye = chase_camera(&self.sim.car, &self.terrain);
         self.sim.elapsed = 0.0;

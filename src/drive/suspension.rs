@@ -32,24 +32,24 @@ pub(super) struct Setup {
     pub unsprung_mass: f32,
     pub bump: f32,
     pub droop: f32,
-    spring: f32,
-    bump_damping: f32,
-    rebound_damping: f32,
-    damper: DamperSetup,
-    camber: f32,
+    pub spring: f32,
+    pub bump_damping: f32,
+    pub rebound_damping: f32,
+    pub damper: DamperSetup,
+    pub camber: f32,
 }
 
 #[derive(Clone, Copy)]
-struct DamperSetup {
-    compression_knee: f32,
-    rebound_knee: f32,
-    hydraulic_window: f32,
-    hydraulic_rate: f32,
-    hydraulic_knee: f32,
-    rubber_window: f32,
-    rubber_rate: f32,
-    top_out_window: f32,
-    top_out_rate: f32,
+pub(super) struct DamperSetup {
+    pub compression_knee: f32,
+    pub rebound_knee: f32,
+    pub hydraulic_window: f32,
+    pub hydraulic_rate: f32,
+    pub hydraulic_knee: f32,
+    pub rubber_window: f32,
+    pub rubber_rate: f32,
+    pub top_out_window: f32,
+    pub top_out_rate: f32,
 }
 
 impl From<DamperData> for DamperSetup {
@@ -186,7 +186,7 @@ pub(super) struct Axles {
     pub underbody: [Vec3; 3],
     base_setup: [Setup; 4],
     base_toe_in: [f32; 4],
-    bar_stiffness: [f32; 2],
+    pub bar_stiffness: [f32; 2],
     base_bar_stiffness: [f32; 2],
     bar_stiffness_scale: [f32; 2],
     bar_material: [(f32, f32); 2],
@@ -194,8 +194,8 @@ pub(super) struct Axles {
     pub axle_z: [f32; 2],
     pub half_track: f32,
     pub ride_height: f32,
-    original_ride_height: f32,
-    ride_height_offset: f32,
+    pub original_ride_height: f32,
+    pub ride_height_offset: f32,
     pub sprung_centers: [Vec3; 2],
     pub center_of_mass: Vec3,
 }
@@ -277,6 +277,49 @@ impl Axles {
             .sum::<f32>()
             * 0.25;
         ride_height + self.ride_height_offset
+    }
+
+    pub fn has_anti_roll(&self, axle: usize) -> bool {
+        let i = 2 * axle;
+        self.wheels[i].bar.is_some() && self.wheels[i + 1].bar.is_some()
+    }
+
+    pub fn recompute_mass_and_equilibrium(&mut self) {
+        let chassis = self.chassis;
+        let [front_height, rear_height] = chassis.center_height_m.axle_heights_m();
+        let front_center = vec3(0.0, front_height - self.original_ride_height, self.axle_z[0]);
+        let rear_center = vec3(0.0, rear_height - self.original_ride_height, self.axle_z[1]);
+        let sprung = chassis.sprung_mass().max(50.0);
+        let front_sprung_share = ((chassis.mass_kg * chassis.front_weight_share
+            - 2.0 * chassis.unsprung_kg[0])
+            / sprung)
+            .clamp(0.05, 0.95);
+        self.sprung_centers = [front_center, rear_center];
+        self.center_of_mass = rear_center + (front_center - rear_center) * front_sprung_share;
+        let ref_load = chassis.tire_reference_load();
+        for (i, strut) in self.wheels.iter_mut().enumerate() {
+            let axle = i / 2;
+            let share = if axle == 0 {
+                chassis.front_weight_share
+            } else {
+                1.0 - chassis.front_weight_share
+            };
+            strut.setup.unsprung_mass = chassis.unsprung_kg[axle];
+            strut.static_load = (chassis.mass_kg * GRAVITY * share * 0.5).max(200.0);
+            strut.tire_reference_load = ref_load;
+            strut.recompute_static_equilibrium(self.ride_height_offset);
+        }
+        let prev_rh = self.ride_height;
+        self.ride_height = self
+            .wheels
+            .iter()
+            .map(|wheel| wheel.static_radius() - wheel.hub.y)
+            .sum::<f32>()
+            * 0.25;
+        let rh_delta = self.ride_height - prev_rh;
+        for pt in &mut self.underbody {
+            pt.y -= rh_delta;
+        }
     }
 
     #[cfg(test)]
@@ -628,9 +671,9 @@ pub(super) struct Strut {
     pub tire_reference_load: f32,
     pub free_radius: f32,
     pub static_travel: f32,
-    side: f32,
-    rack_travel: f32,
-    toe_in: f32,
+    pub side: f32,
+    pub rack_travel: f32,
+    pub toe_in: f32,
     arm_pivots: [Vec3; 2],
     bar: Option<BarEnd>,
     arm_center: Vec3,
@@ -1306,27 +1349,37 @@ impl Strut {
         if height_offset == 0.0 {
             return;
         }
+        self.recompute_static_equilibrium(height_offset);
+    }
+
+    pub fn recompute_static_equilibrium(&mut self, height_offset: f32) {
         // Moving the spring seat shifts the equilibrium on the existing
         // linkage. Keep the physical travel limits attached to the chassis.
         let mut low = -self.setup.droop;
         let mut high = self.setup.bump;
-        for _ in 0..20 {
-            let travel = (low + high) * 0.5;
-            if self.pose(travel, 0.0).offset.y < -height_offset {
-                low = travel;
-            } else {
-                high = travel;
+        if height_offset == 0.0 {
+            self.static_travel = 0.0_f32.clamp(low, high);
+        } else {
+            for _ in 0..20 {
+                let travel = (low + high) * 0.5;
+                if self.pose(travel, 0.0).offset.y < -height_offset {
+                    low = travel;
+                } else {
+                    high = travel;
+                }
             }
+            self.static_travel = ((low + high) * 0.5).clamp(-self.setup.droop, self.setup.bump);
         }
-        self.static_travel = (low + high) * 0.5;
         let motion = self.damper_motion(Wheel {
             travel: self.static_travel,
             ..Wheel::default()
         });
-        let sprung_load = self.static_load - self.setup.unsprung_mass * GRAVITY;
+        let sprung_load = (self.static_load - self.setup.unsprung_mass * GRAVITY).max(50.0);
         let spring = self.spring_motion(self.static_travel, motion);
-        self.preload = sprung_load * self.hub_vertical_ratio(self.static_travel) / spring.ratio
-            - self.spring_increment(spring.compression);
+        let ratio = spring.ratio.max(0.05);
+        self.preload = (sprung_load * self.hub_vertical_ratio(self.static_travel) / ratio
+            - self.spring_increment(spring.compression))
+        .max(10.0);
     }
 
     pub fn suspension_force(self, wheel: Wheel, anti_roll: f32) -> SuspensionForce {

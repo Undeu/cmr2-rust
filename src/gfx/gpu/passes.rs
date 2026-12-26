@@ -332,6 +332,9 @@ impl GpuState {
                     let mut vb_bound = false;
                     let mut last_u_offset: Option<u32> = None;
                     let mut last_tex_ptr: Option<*const GpuTexture> = None;
+                    let mut last_scissor: Option<[u32; 4]> = None;
+                    let full_w = self.surface.output_target.width.max(1);
+                    let full_h = self.surface.output_target.height.max(1);
 
                     for cmd in &pass.draws {
                         let DrawCmd::Dynamic2D {
@@ -339,6 +342,7 @@ impl GpuState {
                             tex,
                             first_index,
                             index_count,
+                            scissor,
                         } = cmd
                         else {
                             continue;
@@ -350,6 +354,18 @@ impl GpuState {
                                 &self.pipelines.pipeline_ui2d_sdr
                             });
                             pipeline_bound = true;
+                        }
+                        if last_scissor != *scissor {
+                            if let Some([sx, sy, sw, sh]) = *scissor {
+                                let x0 = sx.min(full_w.saturating_sub(1));
+                                let y0 = sy.min(full_h.saturating_sub(1));
+                                let w = sw.max(1).min(full_w - x0);
+                                let h = sh.max(1).min(full_h - y0);
+                                rpass.set_scissor_rect(x0, y0, w, h);
+                            } else {
+                                rpass.set_scissor_rect(0, 0, full_w, full_h);
+                            }
+                            last_scissor = *scissor;
                         }
                         if last_u_offset != Some(*uniform_offset) {
                             rpass.set_bind_group(0, &self.staging.ui_uniform_bg, &[*uniform_offset]);
@@ -792,6 +808,7 @@ impl GpuState {
         self.staging.passes = passes;
         self.staging.cpu_vertices.clear();
         self.staging.cpu_indices.clear();
+        self.active.ui_scissor_stack.clear();
         self.staging.cpu_uniforms.clear();
         self.staging.last_pass_uniform = None;
         self.staging.last_draw_uniform = None;

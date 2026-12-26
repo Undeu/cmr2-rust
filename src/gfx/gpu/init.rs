@@ -1009,6 +1009,7 @@ impl GpuState {
                 active_camera_z_far: 1000.0,
                 active_viewport: None,
                 active_scissor: None,
+                ui_scissor_stack: Vec::new(),
                 active_material: None,
                 active_lighting: LightingParams::default(),
                 active_lens_params: LensFrameParams::default(),

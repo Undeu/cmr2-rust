@@ -337,6 +337,70 @@ impl Powertrain {
         self.spec
     }
 
+    pub(super) fn live_spec(&self) -> TransmissionSpec {
+        let mut s = self.spec;
+        s.final_drive *= self.final_drive_scale;
+        s
+    }
+
+    pub(super) fn live_front_power_share(&self) -> f32 {
+        self.front_power_share
+    }
+
+    pub(super) fn live_service_brake_torque_nm(&self) -> f32 {
+        self.service_brake_torque_nm * self.brake_scale
+    }
+
+    pub(super) fn live_front_brake_share(&self) -> f32 {
+        (self.brake_shares[0] * 2.0).clamp(0.0, 1.0)
+    }
+
+    pub(super) fn live_handbrake_torque_nm(&self) -> f32 {
+        self.handbrake_torque_nm
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_live_tuning(
+        &mut self,
+        engine_spec: EngineSpec,
+        transmission_spec: TransmissionSpec,
+        front_power_share: f32,
+        service_brake_torque_nm: f32,
+        front_brake_share: f32,
+        handbrake_torque_nm: f32,
+    ) {
+        let prev_layout = self.spec.layout;
+        self.engine.spec = engine_spec;
+        if !engine_spec.turbo {
+            self.engine.boost = 0.0;
+        }
+        let max_spin = (engine_spec.redline_rpm + 400.0) / RPM_PER_RADIAN;
+        if self.engine.spin > max_spin {
+            self.engine.spin = max_spin;
+        }
+        self.spec = transmission_spec;
+        self.final_drive_scale = 1.0;
+        self.front_power_share = front_power_share.clamp(0.05, 0.95);
+        self.service_brake_torque_nm = service_brake_torque_nm.max(100.0);
+        self.brake_scale = 1.0;
+        let share = front_brake_share.clamp(0.05, 0.95);
+        self.brake_shares = [share * 0.5, share * 0.5, (1.0 - share) * 0.5, (1.0 - share) * 0.5];
+        self.handbrake_torque_nm = handbrake_torque_nm.max(0.0);
+        if self.selected_gear > self.spec.gear_count {
+            self.selected_gear = self.spec.gear_count;
+        }
+        if prev_layout != self.spec.layout {
+            self.rear_connected = true;
+            self.reconnect_remaining = 0.0;
+            for i in 0..4 {
+                if !self.driven(i) {
+                    self.shaft_twist[i] = 0.0;
+                    self.shaft_torque[i] = 0.0;
+                }
+            }
+        }
+    }
+
     pub fn front_setup_shares(&self) -> [f32; 2] {
         [self.carrier_weights()[0] * 2.0, self.brake_shares[0] * 2.0]
     }

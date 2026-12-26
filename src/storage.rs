@@ -64,6 +64,12 @@ pub(crate) fn lens_tuning_path() -> PathBuf {
     config_dir().join("lens-tuning.json")
 }
 
+pub(crate) fn live_setups_dir(car_id: &str) -> PathBuf {
+    config_dir()
+        .join("live-setups")
+        .join(sanitize_component(car_id))
+}
+
 pub(crate) fn sanitize_component(value: &str) -> String {
     let sanitized: String = value
         .chars()
@@ -107,6 +113,7 @@ pub(crate) const AUTOMATED_REVIEW_ENV_VARS: &[&str] = &[
     "CMR2_LIGHTS_REVIEW",
     "CMR2_MAP_REVIEW",
     "CMR2_RETRO_REVIEW",
+    "CMR2_SETUP_REVIEW",
 ];
 
 pub(crate) fn is_automated_review_env() -> bool {
