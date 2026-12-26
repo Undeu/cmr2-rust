@@ -435,21 +435,21 @@ impl Effects {
                 }
             } else {
                 // 1. Longitudinal rear jet (under mudflap / tangent to tire).
-                let roll_rate = ((speed - 4.0).max(0.0) * 11.0 * load).clamp(0.0, 260.0);
-                let spin_rate = ((longitudinal_slip - 0.5).max(0.0) * 45.0 * load).clamp(0.0, 520.0);
+                let roll_rate = ((speed - 3.5).max(0.0) * 28.0 * load).clamp(0.0, 560.0);
+                let spin_rate = ((longitudinal_slip - 0.4).max(0.0) * 95.0 * load).clamp(0.0, 900.0);
                 let yield_mul = match id {
                     ICE => 0.45,
-                    PACKED_SNOW => 0.80,
+                    PACKED_SNOW => 0.85,
                     SNOW_BANK | SNOW_FIELD | SNOW_SCRUB => 1.40,
-                    _ => 0.78 + surf_props.soil_yield * 0.65,
+                    _ => 0.82 + surf_props.soil_yield * 0.65,
                 };
-                let rear_mul = if is_rear { 1.35 } else { 0.65 };
+                let rear_mul = if is_rear { 1.40 } else { 0.65 };
                 let brake_mul = if hard_brake { 1.45 } else { 1.0 };
                 let jet_rate = ((roll_rate + spin_rate) * yield_mul * rear_mul * brake_mul)
-                    .clamp(0.0, 650.0);
+                    .clamp(0.0, 1400.0);
                 let emitter = &mut self.wheels[i];
                 emitter.gpu_jet_emission += jet_rate * STEP;
-                let jet_count = (emitter.gpu_jet_emission as u32).min(30);
+                let jet_count = (emitter.gpu_jet_emission as u32).min(48);
                 emitter.gpu_jet_emission -= jet_count as f32;
                 if jet_count > 0 {
                     let throw_sign = if -tread_speed
@@ -462,16 +462,16 @@ impl Effects {
                     };
                     let throw_dir = contact.patch_forward * throw_sign;
                     let rear_jet_speed =
-                        (0.15 * speed + 0.46 * longitudinal_slip).clamp(1.6, 13.0);
-                    let lift_y = (0.85 + 0.10 * rear_jet_speed + 0.10 * longitudinal_slip)
-                        .clamp(0.75, 2.50);
+                        (0.18 * speed + 0.50 * longitudinal_slip).clamp(2.2, 15.0);
+                    let lift_y = (1.45 + 0.14 * rear_jet_speed + 0.12 * longitudinal_slip)
+                        .clamp(1.25, 3.20);
                     let outlet = wheel_outlet(
                         terrain,
                         position + throw_dir * 0.38 + wheel_out * 0.08 + normal * 0.10,
                     );
                     let vel = travel * 0.18
                         + throw_dir * rear_jet_speed
-                        + wheel_out * 0.38
+                        + wheel_out * 0.42
                         + normal * lift_y;
                     self.gpu_ring.push_surface_burst(
                         &mut self.pending_gpu_emitters,
@@ -479,30 +479,30 @@ impl Effects {
                         wetness,
                         outlet,
                         vel,
-                        (1.15 + rear_jet_speed * 0.15).min(2.8),
+                        (1.45 + rear_jet_speed * 0.17).min(3.4),
                         throw_dir,
-                        0.11,
+                        0.12,
                         grain_color,
                         jet_count,
                         0.016,
                         gravel_size_scale,
                     );
                 }
-                let u_contrib = ((jet_rate / 480.0) * 0.28 * load).clamp(0.0, 0.35);
+                let u_contrib = ((jet_rate / 900.0) * 0.28 * load).clamp(0.0, 0.35);
                 self.underbody_accum += u_contrib;
                 self.underbody_wet_accum += u_contrib
                     * if material == Surface::Mud { 1.0 } else { wetness };
 
                 // 2. Lateral plowing wave (threshold lowered to ~12° slip angle).
                 let emitter = &mut self.wheels[i];
-                emitter.gpu_sidewall_emission += (sidewall_rate * 2.5).min(380.0) * STEP;
-                let sw_count = (emitter.gpu_sidewall_emission as u32).min(24);
+                emitter.gpu_sidewall_emission += (sidewall_rate * 4.5).min(720.0) * STEP;
+                let sw_count = (emitter.gpu_sidewall_emission as u32).min(36);
                 emitter.gpu_sidewall_emission -= sw_count as f32;
                 if sw_count > 0 {
                     let lat_dir = wheel_side * lateral_speed.signum();
-                    let lat_speed = (lateral_speed.abs() * 0.60).clamp(2.0, 12.5);
+                    let lat_speed = (lateral_speed.abs() * 0.64).clamp(2.2, 13.5);
                     let outlet = wheel_outlet(terrain, position + lat_dir * 0.24);
-                    let vel = travel * 0.20 + lat_dir * lat_speed + normal * (1.15 + lat_speed * 0.12);
+                    let vel = travel * 0.20 + lat_dir * lat_speed + normal * (1.65 + lat_speed * 0.14);
                     self.gpu_ring.push_surface_burst(
                         &mut self.pending_gpu_emitters,
                         effective_kind,

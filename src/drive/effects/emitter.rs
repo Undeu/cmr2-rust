@@ -380,7 +380,7 @@ impl EmitterRing {
 
         if fine_count > 0 {
             let fine_alpha = if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER {
-                0.58
+                0.68
             } else {
                 prof.gloss
             };
