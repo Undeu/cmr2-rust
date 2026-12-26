@@ -102,7 +102,7 @@ pub(super) fn step_replay_frame(
     }
     while session.sim.elapsed >= STEP {
         session.sim.elapsed -= STEP;
-        let (mut recorded, previous_pose, flashes) = if holding {
+        let (recorded, previous_pose, flashes) = if holding {
             // The timing gate stops the clock and recording. The scene
             // keeps running with locked wheels in the arrival shot.
             let previous = session.sim.car;
