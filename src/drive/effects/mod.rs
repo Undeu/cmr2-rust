@@ -111,7 +111,6 @@ mod wake;
 mod weather;
 mod wheels;
 
-pub(in crate::drive) use emitter::agglomeration_profile;
 pub(in crate::drive) use renderer::EffectsRenderer;
 pub(in crate::drive) use smoke::SmokeKind;
 pub(in crate::drive) use weather::{Preview, Weather};

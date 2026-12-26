@@ -823,7 +823,7 @@ impl ReviewHarnesses {
                 }
             }
             if is_uk {
-                scene.set_time_of_day(atmosphere::TimeOfDay::Cloudy);
+                scene.set_time_of_day(atmosphere::TimeOfDay::Midday);
                 particles.set_weather(effects::Weather::Rain(0.90));
             } else if is_sweden {
                 scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
@@ -835,7 +835,7 @@ impl ReviewHarnesses {
                         particles.set_weather(effects::Weather::Clear);
                     }
                     1 => {
-                        scene.set_time_of_day(atmosphere::TimeOfDay::Cloudy);
+                        scene.set_time_of_day(atmosphere::TimeOfDay::Midday);
                         particles.set_weather(effects::Weather::Rain(0.85));
                     }
                     2 => {

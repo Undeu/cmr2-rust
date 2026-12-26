@@ -368,6 +368,7 @@ fn build_target(profile: AudioCameraProfile) -> Arc<AudioTarget> {
         listener_distance_m: AtomicU32::new(4.0_f32.to_bits()),
         camera_profile: AtomicU32::new(profile as u32),
         audio_cut: AtomicU32::new(1),
+        underbody_spray: AtomicU32::new(0),
         transients: AtomicEngineTransients::default(),
         tires: Default::default(),
         impacts: Default::default(),

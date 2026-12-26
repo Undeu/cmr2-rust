@@ -794,6 +794,7 @@ mod tests {
             acoustics: None,
             acoustic_pose: None,
             camera_dsp: camera_dsp::CameraDsp::new(48_000.0),
+            underbody: UnderbodyCrackle::default(),
             last_audio_cut: 0,
         };
         let mut out = Vec::new();
@@ -828,6 +829,7 @@ mod tests {
             acoustics: None,
             acoustic_pose: None,
             camera_dsp: camera_dsp::CameraDsp::new(48_000.0),
+            underbody: UnderbodyCrackle::default(),
             last_audio_cut: 0,
         };
         let mut high = make_renderer(1.0);

@@ -1,8 +1,8 @@
-use glam::{IVec2, Vec2, Vec3, vec2};
+use glam::{IVec2, Vec2, Vec3, Vec3Swizzles, vec2};
 
 use crate::gfx::{HEIGHT_RING_DIM, HEIGHT_RING_SPAN_M, HeightRingRect};
 
-use super::terrain::Terrain;
+use super::super::terrain::Terrain;
 
 const DIM: i32 = HEIGHT_RING_DIM as i32;
 pub(super) const CELL_SIZE_M: f32 = HEIGHT_RING_SPAN_M / HEIGHT_RING_DIM as f32;
