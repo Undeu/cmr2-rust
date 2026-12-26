@@ -146,8 +146,8 @@ fn vs_opaque(
     let dist = max(length(center - u_pass.camera_pos.xyz), 0.25);
     let near_fade = smoothstep(0.65, 1.55, dist);
     let vp_h = max(f32(u_render.params.w), 360.0);
-    // Anti-shimmer minimum screen size (~0.48 px radius) so airborne gravel stays crisp, never dotty.
-    let min_world_r = dist * (0.48 / vp_h);
+    // Anti-shimmer minimum screen size (~0.85 px radius) so airborne gravel stays crisp, never dotty.
+    let min_world_r = dist * (0.85 / vp_h);
     let draw_r = max(base_r, min_world_r) * near_fade;
     let subpx_fade = clamp(base_r / max(min_world_r, 1e-5), 0.35, 1.0);
 
@@ -262,7 +262,7 @@ fn vs_translucent(
     let dist = max(length(to_cam), 0.25);
     let cam_dir = to_cam / dist;
     let vp_h = max(f32(u_render.params.w), 360.0);
-    let min_r = dist * (select(0.60, 0.85, kind == KIND_SPARK) / vp_h);
+    let min_r = dist * (select(0.90, 0.95, kind == KIND_SPARK) / vp_h);
     let r_w = max(base_r, min_r);
     let near_fade = select(smoothstep(0.60, 1.50, dist), 1.0, kind == KIND_SPARK);
 
@@ -280,8 +280,8 @@ fn vs_translucent(
         if (vp_len > 0.5) {
             axis_v = v_perp / vp_len;
             axis_u = safe_normalize(cross(axis_v, cam_dir));
-            let stretch_s = select(0.011, 0.020, kind == KIND_SPARK);
-            stretch = clamp(1.0 + vp_len * stretch_s / max(r_w, 0.012), 1.0, select(2.6, 6.0, kind == KIND_SPARK));
+            let stretch_s = select(0.014, 0.020, kind == KIND_SPARK);
+            stretch = clamp(1.0 + vp_len * stretch_s / max(r_w, 0.012), 1.0, select(3.2, 6.0, kind == KIND_SPARK));
         }
     } else if (kind == KIND_SNOW_POWDER) {
         let s_ang = sin(p.meta_rot.y);

@@ -319,7 +319,7 @@ impl EmitterRing {
             } else {
                 [0.58, 0.68, 0.76]
             };
-            let s = (base_size * prof.size_scale * size_scale_override).max(0.005);
+            let s = (base_size * prof.size_scale * size_scale_override).max(0.007);
             if let Some(em) = self.make_emitter(
                 origin,
                 base_vel,
@@ -327,11 +327,11 @@ impl EmitterRing {
                 axis,
                 pos_radius,
                 water_rgb,
-                (0.26 + 0.22 * prof.water_fraction).clamp(0.24, 0.48),
-                s * 0.55,
-                s * 1.25,
-                0.25,
-                0.72,
+                (0.32 + 0.26 * prof.water_fraction).clamp(0.28, 0.56),
+                s * 0.65,
+                s * 1.45,
+                0.30,
+                0.78,
                 PARTICLE_KIND_WATER_DROP,
                 0.0,
                 prof.wake_coupling,
@@ -344,16 +344,16 @@ impl EmitterRing {
         }
 
         // Split off secondary water/mud-water curtain proportional to wetness.
-        let water_count = ((total_count as f32) * prof.water_fraction * 0.40).round() as u32;
+        let water_count = ((total_count as f32) * prof.water_fraction * 0.45).round() as u32;
         let solid_total = total_count.saturating_sub(water_count / 2);
         let coarse_count = ((solid_total as f32) * 0.20).round().max(if solid_total >= 3 { 1.0 } else { 0.0 }) as u32;
         let fine_count = solid_total.saturating_sub(coarse_count);
 
         let scale = prof.size_scale * size_scale_override;
-        let coarse_min = base_size * 1.05 * scale;
-        let coarse_max = base_size * 1.75 * scale;
-        let fine_min = base_size * 0.42 * scale;
-        let fine_max = base_size * 0.80 * scale;
+        let coarse_min = base_size * 1.10 * scale;
+        let coarse_max = base_size * 1.85 * scale;
+        let fine_min = base_size * 0.48 * scale;
+        let fine_max = base_size * 0.88 * scale;
 
         if coarse_count > 0
             && let Some(em) = self.make_emitter(
@@ -366,8 +366,8 @@ impl EmitterRing {
                 prof.gloss,
                 coarse_min,
                 coarse_max,
-                0.55,
-                1.15,
+                0.75,
+                1.50,
                 prof.coarse_kind,
                 prof.restitution,
                 (prof.wake_coupling * 0.55).clamp(0.02, 1.5),
@@ -380,12 +380,12 @@ impl EmitterRing {
 
         if fine_count > 0 {
             let fine_alpha = if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER {
-                0.36
+                0.58
             } else {
                 prof.gloss
             };
             let (f_min, f_max) = if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER {
-                (fine_min * 1.25, fine_max * 1.55)
+                (fine_min * 1.45, fine_max * 1.85)
             } else {
                 (fine_min, fine_max)
             };
@@ -399,8 +399,8 @@ impl EmitterRing {
                 fine_alpha,
                 f_min,
                 f_max,
-                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 0.55 } else { 0.40 },
-                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 1.35 } else { 0.90 },
+                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 0.65 } else { 0.55 },
+                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 1.65 } else { 1.15 },
                 prof.fine_kind,
                 prof.restitution,
                 prof.wake_coupling,
@@ -415,9 +415,9 @@ impl EmitterRing {
             let is_mud_drop = prof.water_kind == PARTICLE_KIND_MUD_WATER_DROP;
             let drop_rgb = if is_mud_drop {
                 [
-                    (lin_rgb[0] * 0.75 + 0.02).min(0.16),
-                    (lin_rgb[1] * 0.75 + 0.02).min(0.16),
-                    (lin_rgb[2] * 0.75 + 0.02).min(0.16),
+                    (lin_rgb[0] * 0.80 + 0.02).min(0.18),
+                    (lin_rgb[1] * 0.80 + 0.02).min(0.18),
+                    (lin_rgb[2] * 0.80 + 0.02).min(0.18),
                 ]
             } else {
                 [0.54, 0.64, 0.72]
@@ -429,11 +429,11 @@ impl EmitterRing {
                 axis,
                 pos_radius * 1.2,
                 drop_rgb,
-                if is_mud_drop { 0.24 } else { 0.28 },
-                0.005,
-                0.013,
-                0.24,
-                0.58,
+                if is_mud_drop { 0.34 } else { 0.36 },
+                0.007,
+                0.017,
+                0.30,
+                0.70,
                 prof.water_kind,
                 0.0,
                 0.78,

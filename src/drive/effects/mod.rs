@@ -25,7 +25,7 @@ const MAX_PARTICLES: usize = 2000;
 const MAX_SMOKE: usize = 2600;
 const MAX_WAKE_NODES: usize = 64;
 const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.50;
-const GPU_FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.85;
+const GPU_FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.90;
 // The shared draw buffer allows 12,000 indices in one submission.
 const QUADS_PER_BATCH: usize = 2000;
 const MAX_MARKS: usize = 4096;
