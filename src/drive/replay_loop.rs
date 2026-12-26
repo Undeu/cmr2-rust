@@ -102,7 +102,7 @@ pub(super) fn step_replay_frame(
     }
     while session.sim.elapsed >= STEP {
         session.sim.elapsed -= STEP;
-        let (recorded, previous_pose, flashes) = if holding {
+        let (mut recorded, previous_pose, flashes) = if holding {
             // The timing gate stops the clock and recording. The scene
             // keeps running with locked wheels in the arrival shot.
             let previous = session.sim.car;
@@ -152,7 +152,9 @@ pub(super) fn step_replay_frame(
                     .restore_offsets(&session.sim.initial_shell_offsets);
             }
             replay_props(&mut session.props, tick.strikes, &session.terrain);
-            (tick.car, tick.previous_car, tick.flashes)
+            let mut car = tick.car;
+            car.populate_replay_contacts(tick.previous_car, &session.terrain, session.scene.axles);
+            (car, tick.previous_car, tick.flashes)
         };
         if !holding {
             apply_step_impacts(

@@ -261,8 +261,11 @@ fn cs_particle_spawn(
 
     // Velocity spread biased slightly around the emitter axis.
     let raw_jitter = rand_unit(&rng);
-    let v_jit = (basis[0] * raw_jitter.x + basis[1] * (raw_jitter.y * 0.65) + basis[2] * raw_jitter.z)
+    var v_jit = (basis[0] * raw_jitter.x + basis[1] * (raw_jitter.y * 0.65) + basis[2] * raw_jitter.z)
         * (vel_spread * (0.25 + 0.75 * rand01(&rng)));
+    if (kind != KIND_SPARK && kind != KIND_GLASS_SHARD && kind != KIND_PAINT_CHIP) {
+        v_jit.y *= 0.45;
+    }
     let vel = base_vel + v_jit;
 
     let size = rand_range(&rng, em.params_a.x, em.params_a.y);
@@ -597,7 +600,7 @@ fn cs_particle_sim(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 2. Analytic vehicle SDF + 4 wheels + 4 mudflap planes (skip right after tire spawn).
-    if (age > 0.08) {
+    if (age > 0.05) {
         let p_local = (u_sim.car_inv_mat * vec4<f32>(pos, 1.0)).xyz;
         if (abs(p_local.x) < 1.5 && abs(p_local.y) < 1.4 && abs(p_local.z) < 2.6) {
             let sd = sd_vehicle_local(p_local);

@@ -1060,6 +1060,97 @@ impl Car {
         }
         over_terrain || self.body_contact.penetration > 0.0
     }
+
+    pub(in crate::drive) fn populate_replay_contacts(
+        &mut self,
+        previous_pose: CarPose,
+        terrain: &Terrain,
+        axles: Axles,
+    ) {
+        let body_rot = self.rotation();
+        let center = self.position + body_rot * axles.center_of_mass;
+        let delta_rot = body_rot * previous_pose.rotation.conjugate();
+        let (axis, raw_angle) = delta_rot.to_axis_angle();
+        let angle = if raw_angle > std::f32::consts::PI {
+            raw_angle - std::f32::consts::TAU
+        } else {
+            raw_angle
+        };
+        let omega = if angle.abs() > 1e-5 && axis.is_finite() {
+            axis * (angle / STEP)
+        } else {
+            Vec3::ZERO
+        };
+
+        for i in 0..4 {
+            self.suspension_contacts[i] = SuspensionContact::default();
+            self.tire_contacts[i] = TireContact::default();
+            let strut = axles.wheels[i];
+            let wheel_pose = self.wheel_poses[i];
+            let hub = self.position + body_rot * (strut.hub + wheel_pose.offset);
+            let wheel_rot = body_rot * wheel_pose.rotation;
+            let axle = wheel_rot * Vec3::X;
+            let radius = strut.free_radius;
+            let Some(ground) = terrain.ground(hub.xz(), hub.y - radius) else {
+                continue;
+            };
+            let normal = ground.normal;
+            let axial = normal.dot(axle).clamp(-1.0, 1.0);
+            let radial = (normal - axle * axial).normalize_or_zero();
+            let radial_alignment = radial.dot(normal);
+            if radial_alignment <= 0.1 {
+                continue;
+            }
+            let distance = (hub.y - ground.height) * normal.y;
+            let raw_gap = distance / radial_alignment - radius;
+            if raw_gap > 0.035 {
+                continue;
+            }
+            let compression = (-raw_gap).clamp(0.0, radius);
+            let loaded_radius = (radius - compression).max(0.05 * radius);
+            let left = (axle - normal * axial).normalize_or_zero();
+            let patch_forward = left.cross(normal).normalize_or_zero();
+            let patch_position = (hub - radial * loaded_radius).with_y(ground.height);
+            let patch_velocity = self.velocity + omega.cross(patch_position - center);
+            let tread_speed = self.wheels[i].spin_rate * loaded_radius;
+            let travel = patch_velocity.reject_from_normalized(normal);
+            let v_long = travel.dot(patch_forward);
+            let v_lat = travel.dot(left);
+            let slip_speed = (tread_speed - v_long).hypot(v_lat);
+            let static_share = if i < 2 {
+                axles.chassis.front_weight_share * 0.5
+            } else {
+                (1.0 - axles.chassis.front_weight_share) * 0.5
+            };
+            let static_load = axles.chassis.mass_kg * GRAVITY * static_share;
+            let load_scale = if compression > 0.0 {
+                (0.65 + (compression / 0.025) * 0.55).clamp(0.65, 1.8)
+            } else {
+                (1.0 - raw_gap / 0.035).clamp(0.25, 0.65)
+            };
+            let tire_load = static_load * load_scale;
+            let mut tire = TireForces::default();
+            tire.tread_speed = tread_speed;
+            let mut footprint = Footprint::default();
+            footprint.width_m = axles.wheel_widths[i];
+            self.suspension_contacts[i] = SuspensionContact {
+                ground: Some(ground),
+                patch_position,
+                patch_velocity,
+                patch_forward,
+                tire_load,
+                tire_compression: compression,
+                tire,
+                footprint,
+                ..SuspensionContact::default()
+            };
+            self.tire_contacts[i] = TireContact {
+                slip_speed,
+                rolling_speed: v_long.abs() * (tire_load / 1_800.0).min(1.0),
+                surface: ground.surface,
+            };
+        }
+    }
 }
 
 #[cfg(test)]

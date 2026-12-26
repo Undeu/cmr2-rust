@@ -144,10 +144,11 @@ fn vs_opaque(
     let center = p.pos_age.xyz;
     let base_r = max(p.meta_rot.x, 0.002) * shrink;
     let dist = max(length(center - u_pass.camera_pos.xyz), 0.25);
+    let near_fade = smoothstep(0.65, 1.55, dist);
     let vp_h = max(f32(u_render.params.w), 360.0);
-    // Anti-shimmer minimum screen size (~1.25 px) so airborne gravel stays crisp, never blocky.
-    let min_world_r = dist * (1.25 / vp_h);
-    let draw_r = max(base_r, min_world_r);
+    // Anti-shimmer minimum screen size (~0.48 px radius) so airborne gravel stays crisp, never dotty.
+    let min_world_r = dist * (0.48 / vp_h);
+    let draw_r = max(base_r, min_world_r) * near_fade;
     let subpx_fade = clamp(base_r / max(min_world_r, 1e-5), 0.35, 1.0);
 
     let rot_axis = safe_normalize(vec3<f32>(
@@ -165,7 +166,10 @@ fn vs_opaque(
     let local_v = rotate_axis_angle(deform_grain(octa_corner(vid), kind, seed), rot_axis, angle);
     let w_pos = center + local_v * draw_r;
 
-    let clip = u_pass.view_proj * vec4<f32>(w_pos, 1.0);
+    var clip = u_pass.view_proj * vec4<f32>(w_pos, 1.0);
+    if (near_fade <= 0.01) {
+        clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
+    }
     var out: OpaqueOut;
     out.clip_position = clip;
     out.world_pos = w_pos;
@@ -191,8 +195,8 @@ fn fs_opaque(v_in: OpaqueOut) -> @location(0) vec4<f32> {
         sample_shadow_fast(v_in.world_pos, N, 0.04),
         dist < 160.0,
     );
-    let ndotl = clamp((dot(N, L) + 0.18) / 1.18, 0.0, 1.0);
-    let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.5 + 0.5 * N.y);
+    let ndotl = clamp((dot(N, L) + 0.42) / 1.42, 0.0, 1.0);
+    let ambient = mix(u_pass.ground_ambient.rgb, u_pass.sky_ambient.rgb, 0.62 + 0.38 * N.y);
     let car_lights = eval_fx_car_lights(
         v_in.world_pos, N, V, 0.25, false, 0.15, 0.035, 7.5, 8.5, 0.55, 0.85, 0.65, 1.10,
     );
@@ -258,8 +262,9 @@ fn vs_translucent(
     let dist = max(length(to_cam), 0.25);
     let cam_dir = to_cam / dist;
     let vp_h = max(f32(u_render.params.w), 360.0);
-    let min_r = dist * (select(1.4, 1.05, kind == KIND_SPARK) / vp_h);
+    let min_r = dist * (select(0.60, 0.85, kind == KIND_SPARK) / vp_h);
     let r_w = max(base_r, min_r);
+    let near_fade = select(smoothstep(0.60, 1.50, dist), 1.0, kind == KIND_SPARK);
 
     // Velocity-stretched billboard oriented along motion vector with energy conservation.
     var axis_u = safe_normalize(cross(vec3<f32>(0.0, 1.0, 0.0), cam_dir));
@@ -275,8 +280,8 @@ fn vs_translucent(
         if (vp_len > 0.5) {
             axis_v = v_perp / vp_len;
             axis_u = safe_normalize(cross(axis_v, cam_dir));
-            let stretch_s = select(0.025, 0.020, kind == KIND_SPARK);
-            stretch = clamp(1.0 + vp_len * stretch_s / max(r_w, 0.012), 1.0, select(6.0, 6.5, kind == KIND_SPARK));
+            let stretch_s = select(0.011, 0.020, kind == KIND_SPARK);
+            stretch = clamp(1.0 + vp_len * stretch_s / max(r_w, 0.012), 1.0, select(2.6, 6.0, kind == KIND_SPARK));
         }
     } else if (kind == KIND_SNOW_POWDER) {
         let s_ang = sin(p.meta_rot.y);
@@ -298,7 +303,7 @@ fn vs_translucent(
     out.world_pos = w_pos;
     var c_alpha = p.color_temp;
     if (kind != KIND_SPARK) {
-        c_alpha.a = clamp(p.color_temp.w * life_frac * energy_keep, 0.0, 0.92);
+        c_alpha.a = clamp(p.color_temp.w * life_frac * energy_keep * near_fade, 0.0, 0.72);
     } else {
         c_alpha.a = life_frac * energy_keep;
     }
@@ -316,7 +321,7 @@ fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
     if (r2 >= 1.0) {
         discard;
     }
-    let soft = pow(max(1.0 - r2, 0.0), select(1.45, 2.2, kind == KIND_SPARK));
+    let soft = pow(max(1.0 - r2, 0.0), select(1.85, 2.2, kind == KIND_SPARK));
 
     // HDR blackbody spark driven by GPU-simulated temperature (3000K -> 1800K -> 900K).
     if (kind == KIND_SPARK) {
@@ -328,7 +333,7 @@ fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
         return vec4<f32>(rad, 0.0);
     }
 
-    let alpha = clamp(v_in.color_alpha.a * soft, 0.0, 0.88);
+    let alpha = clamp(v_in.color_alpha.a * soft, 0.0, 0.72);
     if (alpha < 0.005) {
         discard;
     }
@@ -337,7 +342,7 @@ fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
     let L = u_pass.sun_dir.xyz;
     let N = safe_normalize(vec3<f32>(0.0, 0.72, 0.0) + V * 0.28);
 
-    let scatter_g = select(0.58, 0.68, kind == KIND_WATER_DROP);
+    let scatter_g = select(select(0.45, 0.22, kind == KIND_MUD_WATER_DROP), 0.62, kind == KIND_WATER_DROP);
     let shadow = select(
         1.0,
         sample_shadow_fast(v_in.world_pos, N, 0.06),

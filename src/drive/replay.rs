@@ -735,4 +735,87 @@ mod tests {
         assert!((restored.powertrain.engine.rpm() - 4200.0).abs() < 1.0);
         assert_eq!(restored.powertrain.selected_gear, -1);
     }
+
+    #[test]
+    fn replay_reconstructs_wheel_contacts_and_emits_particles() {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-35.0, 0.0, -50.0),
+                vec3(0.0, 0.0, -50.0),
+                vec3(35.0, 0.0, -50.0),
+                vec3(-35.0, 0.0, 200.0),
+                vec3(0.0, 0.0, 200.0),
+                vec3(35.0, 0.0, 200.0),
+            ],
+            [(13, vec![[1, 4, 2], [2, 4, 5], [0, 3, 1], [1, 3, 4]])],
+        );
+        let axles = Axles::new(
+            [
+                vec3(0.76, -0.323, 1.16),
+                vec3(-0.76, -0.323, 1.16),
+                vec3(0.76, -0.323, -1.29),
+                vec3(-0.76, -0.323, -1.29),
+            ],
+            [0.327; 4],
+        );
+        let spawn = Car::at_start(
+            Vec3::ZERO,
+            0.0,
+            terrain.ground(Vec2::ZERO, 0.0).unwrap(),
+            axles,
+        );
+        let mut car = spawn;
+        car.set_rolling_velocity(vec2(0.0, 22.0), axles);
+        let obstacles = Obstacles::default();
+        let collider = crate::drive::obstacles::CarCollider::single(Vec::new());
+        let mut replay = Replay::new(spawn);
+        let controls = crate::drive::physics::Controls {
+            accelerate: 1.0,
+            ..Default::default()
+        };
+        for i in 1..=40 {
+            assert!(car.step(
+                controls,
+                &terrain,
+                obstacles.at(BillboardBasis::new(Vec3::Z)),
+                &collider,
+                axles,
+            ));
+            replay.record(car, ExhaustSound::default(), 0, i == 40);
+        }
+
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(crate::drive::Stage::FINLAND));
+        replay.rewind();
+        let mut saw_all_four_grounded = false;
+        for _ in 0..40 {
+            let mut tick = replay.advance();
+            tick.car
+                .populate_replay_contacts(tick.previous_car, &terrain, axles);
+            if tick
+                .car
+                .suspension_contacts
+                .iter()
+                .all(|c| c.ground.is_some() && c.tire_load > 100.0)
+            {
+                saw_all_four_grounded = true;
+            }
+            effects.tick(
+                &tick.car,
+                &terrain,
+                tick.car.position - Vec3::Z * 6.0,
+                true,
+                None,
+            );
+        }
+        assert!(
+            saw_all_four_grounded,
+            "expected replay contacts to ground all four wheels"
+        );
+        let (smoke_total, _) = effects.particle_counts();
+        assert!(
+            effects.gpu_pending_count() > 0,
+            "replay must emit GPU wheel particles"
+        );
+        assert!(smoke_total > 0, "replay must emit volumetric wheel smoke");
+    }
 }
