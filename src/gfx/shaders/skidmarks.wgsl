@@ -173,29 +173,31 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         spec_strength = gloss_in * 0.14;
         spec_power = 20.0;
     } else if (style == 3) {
-        // Mud: soft squished edges, rally chevron lugs smearing into glossy ruts.
-        let edge_mask = smoothstep(0.98, 0.28, ax + edge_noise * 0.70);
+        // Mud: soft squished edges, rally chevron lugs smearing into glossy ruts with raised shoulders.
+        let edge_mask = smoothstep(0.98, 0.24, ax + edge_noise * 0.68);
+        let shoulder = 1.0 + 0.22 * smoothstep(0.55, 0.85, ax) * (1.0 - smoothstep(0.88, 0.99, ax));
         let chev = 0.5 + 0.5 * cos(v * 18.0 - ax * 4.5);
         let lug = mix(0.45, 1.0, smoothstep(0.25, 0.80, chev));
         let tread = mix(lug, 0.95, smear * 0.78);
         let center_wet = 1.0 - smoothstep(0.0, 0.75, ax);
-        mask = edge_mask * tread * mix(0.75, 1.0, n_med);
-        shade_mod = mix(1.06, 0.72, center_wet * 0.7);
-        rut_tilt = -x * 0.28 * edge_mask;
-        spec_strength = max(gloss_in, 0.45) * mix(0.25, 0.75, center_wet);
-        spec_power = 52.0;
+        mask = clamp(edge_mask * tread * mix(0.75, 1.0, n_med) * shoulder, 0.0, 1.0);
+        shade_mod = mix(1.08, 0.70, center_wet * 0.72);
+        rut_tilt = -x * 0.36 * edge_mask;
+        spec_strength = max(gloss_in, 0.45) * mix(0.25, 0.78, center_wet);
+        spec_power = 54.0;
     } else if (style == 4) {
-        // Snow: powdery feathered edges, winter tread & 3D recessed trough normal.
-        let edge_mask = smoothstep(0.96, 0.26, ax + edge_noise * 0.75);
+        // Snow: powdery feathered edges, winter tread & deeper 3D recessed trough normal with soft berms.
+        let edge_mask = smoothstep(0.96, 0.24, ax + edge_noise * 0.72);
+        let berm = 1.0 + 0.16 * smoothstep(0.60, 0.86, ax) * (1.0 - smoothstep(0.90, 0.99, ax));
         let chev = 0.5 + 0.5 * cos(v * 20.0 - ax * 5.2);
         let winter_tread = mix(0.58, 1.0, smoothstep(0.2, 0.8, chev));
         let tread = mix(winter_tread, 0.92, smear * 0.72);
         let powder = mix(0.68, 1.0, n_fine);
-        mask = edge_mask * tread * powder;
-        shade_mod = mix(1.04, 0.82, (1.0 - ax * ax) * 0.75);
-        rut_tilt = -x * 0.34 * edge_mask;
-        spec_strength = gloss_in * 0.24;
-        spec_power = 34.0;
+        mask = clamp(edge_mask * tread * powder * berm, 0.0, 1.0);
+        shade_mod = mix(1.06, 0.80, (1.0 - ax * ax) * 0.76);
+        rut_tilt = -x * 0.42 * edge_mask;
+        spec_strength = gloss_in * 0.26;
+        spec_power = 36.0;
     } else if (style == 5) {
         // Grass: irregular streaky/fibrous edges, grass-blade longitudinal breakup.
         let edge_mask = smoothstep(0.95, 0.22, ax + edge_noise);

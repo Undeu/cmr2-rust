@@ -1010,4 +1010,16 @@ impl GpuState {
         self.push_2d_tris(sw, sh, font_tex, &verts, &indices);
     }
 
+    pub fn draw_gpu_particles(&mut self, mode: super::GpuParticleDrawMode) {
+        if self.active.active_shadow_pass.is_some() {
+            return;
+        }
+        let (_, pass_u, _, _) = self.current_scene_uniforms(glam::Mat4::IDENTITY);
+        let pass_offset = self.push_pass_uniform(pass_u);
+        self.ensure_pass(true).draws.push(DrawCmd::GpuParticles {
+            pass_offset,
+            mode,
+        });
+    }
+
 }

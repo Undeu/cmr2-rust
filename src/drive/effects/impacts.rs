@@ -23,17 +23,22 @@ impl Effects {
 
     pub(super) fn impact(&mut self, car: &Car, terrain: &Terrain, hit: Impact, severity: f32, shards: bool) {
         let velocity = vec3(car.velocity.x, 0.0, car.velocity.z) * 0.25;
-        for _ in 0..(3.0 + severity * 1.6).clamp(3.0, 26.0) as usize {
-            self.spawn(
-                hit.position,
-                velocity + Vec3::Y * 2.4 + jitter(5.0),
-                SPARK,
-                Motion::Spark,
-                Color::new(1.0, 0.78, 0.34, 0.96),
-                rand::gen_range(0.009, 0.019),
-                -0.014,
-                rand::gen_range(0.24, 0.48),
-            );
+        let spark_count = (10.0 + severity * 4.5).clamp(10.0, 56.0) as u32;
+        self.gpu_ring.push_sparks(
+            &mut self.pending_gpu_emitters,
+            hit.position,
+            velocity + Vec3::Y * 2.4,
+            5.2,
+            if hit.normal.length_squared() > 0.01 {
+                hit.normal
+            } else {
+                Vec3::Y
+            },
+            spark_count,
+        );
+        self.spark_lights.push((hit.position, (spark_count as f32) * 0.5, 0.36));
+        if self.spark_lights.len() > 32 {
+            self.spark_lights.remove(0);
         }
         if !shards {
             return;
@@ -58,18 +63,12 @@ impl Effects {
                 ground_y,
             );
         }
-        for _ in 0..9 {
-            self.spawn(
-                hit.position,
-                velocity + Vec3::Y * 2.5 + jitter(4.5),
-                PAINT,
-                Motion::Bounce,
-                WHITE,
-                rand::gen_range(0.04, 0.14),
-                0.0,
-                1.1,
-            );
-        }
+        self.gpu_ring.push_paint_chips(
+            &mut self.pending_gpu_emitters,
+            hit.position,
+            velocity + Vec3::Y * 2.5,
+            18,
+        );
         let pose = car.pose();
         let local = pose.rotation.inverse() * (hit.position - pose.position);
         if severity < 5.5 || local.y < 0.45 {
@@ -80,18 +79,12 @@ impl Effects {
             return;
         }
         self.broken[panel] = true;
-        for _ in 0..22 {
-            self.spawn(
-                hit.position,
-                velocity + Vec3::Y * 2.0 + jitter(5.5),
-                GLASS,
-                Motion::Bounce,
-                Color::new(0.80, 0.92, 1.0, 0.95),
-                rand::gen_range(0.026, 0.092),
-                0.0,
-                1.4,
-            );
-        }
+        self.gpu_ring.push_glass_shards(
+            &mut self.pending_gpu_emitters,
+            hit.position,
+            velocity + Vec3::Y * 2.0,
+            40,
+        );
     }
 
 }

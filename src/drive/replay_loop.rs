@@ -333,6 +333,12 @@ pub(super) fn step_replay_frame(
             !holding && replay.is_paused(),
             false,
         );
+        let (ub_int, ub_wet) = if !holding && replay.is_paused() {
+            (0.0, 0.0)
+        } else {
+            session.audio_fx.particles.underbody_spray()
+        };
+        audio.set_underbody_spray(ub_int, ub_wet);
         audio.impacts(std::mem::take(&mut session.replay.finish_impacts));
     }
     session.camera.billboard = billboard_basis(target, eye);
@@ -344,6 +350,27 @@ pub(super) fn step_replay_frame(
     session
         .scene
         .begin_frame(&recorded, &session.terrain, &session.audio_fx.particles);
+    let (phys_w, phys_h) = crate::gfx::screen_phys_size();
+    let cam_aspect = (phys_w / phys_h.max(1.0)).max(0.5);
+    let replay_dt = if holding || !replay.is_paused() {
+        (get_frame_time() * if holding { 1.0 } else { replay.speed() }).clamp(0.0, 0.05)
+    } else {
+        0.0
+    };
+    let gpu_frame = session.audio_fx.particles.take_gpu_frame(
+        &recorded,
+        &session.terrain,
+        &session.obstacles,
+        session.scene.axles,
+        eye,
+        target,
+        up,
+        fovy,
+        cam_aspect,
+        cockpit_view,
+        replay_dt,
+    );
+    crate::gfx::submit_gpu_particles_frame(gpu_frame);
     session.scene.render_shadows(
         &recorded,
         target,

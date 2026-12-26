@@ -211,6 +211,7 @@ pub struct RaceOverlay<'a> {
     miles: bool,
     time_of_day: usize,
     lens_effects: bool,
+    particle_quality: usize,
     cockpit_fov: usize,
     cockpit_head_motion: usize,
     effects: f32,
@@ -287,6 +288,7 @@ pub struct PauseSettingsSnapshot {
     pub miles: bool,
     pub time_of_day: usize,
     pub lens_effects: bool,
+    pub particle_quality: usize,
     pub cockpit_fov: usize,
     pub cockpit_head_motion: usize,
     pub effects: usize,
@@ -300,6 +302,7 @@ impl PauseSettingsSnapshot {
             || config.miles != self.miles
             || config.time_of_day != self.time_of_day
             || config.lens_effects != self.lens_effects
+            || config.particle_quality != self.particle_quality
             || config.cockpit_fov != self.cockpit_fov
             || config.cockpit_head_motion != self.cockpit_head_motion
             || config.effects != self.effects
@@ -310,6 +313,7 @@ impl PauseSettingsSnapshot {
             config.miles = self.miles;
             config.time_of_day = self.time_of_day;
             config.lens_effects = self.lens_effects;
+            config.particle_quality = self.particle_quality;
             config.cockpit_fov = self.cockpit_fov;
             config.cockpit_head_motion = self.cockpit_head_motion;
             config.effects = self.effects;
@@ -556,6 +560,7 @@ impl<'a> RaceOverlay<'a> {
             miles: config.miles,
             time_of_day: config.time_of_day,
             lens_effects: config.lens_effects,
+            particle_quality: config.particle_quality,
             cockpit_fov: config.cockpit_fov,
             cockpit_head_motion: config.cockpit_head_motion,
             effects: config.effects as f32 / 10.0,
@@ -616,6 +621,7 @@ impl<'a> RaceOverlay<'a> {
             miles: self.miles,
             time_of_day: self.time_of_day,
             lens_effects: self.lens_effects,
+            particle_quality: self.particle_quality,
             cockpit_fov: self.cockpit_fov,
             cockpit_head_motion: self.cockpit_head_motion,
             effects: (self.effects * 10.0).round().clamp(0.0, 10.0) as usize,
@@ -731,7 +737,7 @@ impl<'a> RaceOverlay<'a> {
             );
             let count = match page {
                 PauseMenu::Main => 6,
-                PauseMenu::Graphics => 8,
+                PauseMenu::Graphics => 9,
                 PauseMenu::Sound => 3,
                 PauseMenu::Controls => 1,
                 _ => 2,
@@ -790,6 +796,12 @@ impl<'a> RaceOverlay<'a> {
                     }
                     (PauseMenu::Graphics, 6) => {
                         self.ghost_car = !self.ghost_car;
+                    }
+                    (PauseMenu::Graphics, 7) => {
+                        self.particle_quality = (self.particle_quality + 1) % 3;
+                        crate::gfx::set_particle_quality(crate::gfx::ParticleQuality::from_index(
+                            self.particle_quality,
+                        ));
                     }
                     (PauseMenu::Sound, 0) => self.effects = next_volume(self.effects),
                     (PauseMenu::Sound, 1) => self.copilot = next_volume(self.copilot),
@@ -1747,6 +1759,7 @@ impl<'a> RaceOverlay<'a> {
                     super::menu::cockpit_fov_label(self.config.language),
                     super::menu::cockpit_head_motion_label(self.config.language),
                     super::menu::ghost_car_label(self.config.language),
+                    super::menu::particle_quality_label(self.config.language),
                     game[0x63].as_str(),
                 ],
                 vec![
@@ -1757,6 +1770,11 @@ impl<'a> RaceOverlay<'a> {
                     format!("{}°", self.cockpit_fov_degrees()),
                     format!("{} %", self.cockpit_head_motion_percent()),
                     menu[0x133 + usize::from(self.ghost_car)].clone(),
+                    super::menu::particle_quality_value(
+                        self.particle_quality,
+                        self.config.language,
+                    )
+                    .to_owned(),
                 ],
             ),
             PauseMenu::Sound => (

@@ -21,10 +21,10 @@ use crate::drive::{
     },
 };
 
-const MAX_PARTICLES: usize = 6000;
+const MAX_PARTICLES: usize = 2000;
 const MAX_SMOKE: usize = 2600;
 const MAX_WAKE_NODES: usize = 64;
-const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.35;
+const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.65;
 // The shared draw buffer allows 12,000 indices in one submission.
 const QUADS_PER_BATCH: usize = 2000;
 const MAX_MARKS: usize = 4096;
@@ -100,7 +100,9 @@ pub(in crate::drive) fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 
+mod emitter;
 mod fireworks;
+mod height_ring;
 mod impacts;
 mod renderer;
 mod smoke;
@@ -109,10 +111,13 @@ mod wake;
 mod weather;
 mod wheels;
 
+pub(in crate::drive) use emitter::agglomeration_profile;
 pub(in crate::drive) use renderer::EffectsRenderer;
 pub(in crate::drive) use smoke::SmokeKind;
 pub(in crate::drive) use weather::{Preview, Weather};
 
+use emitter::EmitterRing;
+use height_ring::TerrainHeightRing;
 use smoke::*;
 use wake::*;
 use weather::*;
@@ -298,6 +303,17 @@ pub(in crate::drive) struct Effects {
     exhaust_local: Vec3,
     exhaust_direction: Vec3,
     recent_splash: f32,
+    // GPU solid granular particle engine state (Phase 2).
+    gpu_ring: EmitterRing,
+    pending_gpu_emitters: Vec<GpuSpawnEmitter>,
+    pending_gpu_reset: bool,
+    height_ring: TerrainHeightRing,
+    was_airborne: [bool; 4],
+    spark_lights: Vec<(Vec3, f32, f32)>,
+    underbody_intensity: f32,
+    underbody_wetness: f32,
+    underbody_accum: f32,
+    underbody_wet_accum: f32,
 }
 
 impl Effects {
@@ -339,7 +355,23 @@ impl Effects {
             exhaust_local: vec3(-0.42, -0.22, -1.90),
             exhaust_direction: Vec3::NEG_Z,
             recent_splash: 0.0,
+            gpu_ring: EmitterRing::new(ParticleQuality::default().capacity()),
+            pending_gpu_emitters: Vec::with_capacity(64),
+            pending_gpu_reset: true,
+            height_ring: TerrainHeightRing::default(),
+            was_airborne: [false; 4],
+            spark_lights: Vec::with_capacity(32),
+            underbody_intensity: 0.0,
+            underbody_wetness: 0.0,
+            underbody_accum: 0.0,
+            underbody_wet_accum: 0.0,
         }
+    }
+
+    pub fn set_gpu_quality(&mut self, quality: ParticleQuality) {
+        self.gpu_ring.set_capacity(quality.capacity());
+        self.pending_gpu_emitters.clear();
+        self.pending_gpu_reset = true;
     }
 
     pub fn set_exhaust_pose(&mut self, pos: Vec3, direction: Vec3) {
@@ -366,6 +398,129 @@ impl Effects {
         self.rockets.clear();
         self.sounds.clear();
         self.recent_splash = 0.0;
+        self.gpu_ring.reset();
+        self.pending_gpu_emitters.clear();
+        self.pending_gpu_reset = true;
+        self.height_ring.reset();
+        self.was_airborne = [false; 4];
+        self.spark_lights.clear();
+        self.underbody_intensity = 0.0;
+        self.underbody_wetness = 0.0;
+        self.underbody_accum = 0.0;
+        self.underbody_wet_accum = 0.0;
+    }
+
+    pub fn underbody_spray(&self) -> (f32, f32) {
+        (self.underbody_intensity, self.underbody_wetness)
+    }
+
+    #[cfg(test)]
+    pub(super) fn gpu_pending_count(&self) -> usize {
+        self.pending_gpu_emitters
+            .iter()
+            .map(|e| e.pos_count[3].to_bits() as usize)
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(super) fn gpu_cursor(&self) -> u32 {
+        self.gpu_ring.cursor()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_gpu_frame(
+        &mut self,
+        car: &Car,
+        terrain: &Terrain,
+        obstacles: &crate::drive::obstacles::Obstacles,
+        axles: crate::drive::suspension::Axles,
+        camera_eye: Vec3,
+        camera_target: Vec3,
+        camera_up: Vec3,
+        fovy: f32,
+        aspect: f32,
+        is_cockpit: bool,
+        dt: f32,
+    ) -> GpuParticleFrame {
+        let reset = std::mem::take(&mut self.pending_gpu_reset);
+        self.gpu_ring
+            .set_capacity(crate::gfx::particle_quality().capacity());
+        let emitters = if dt > 0.0 {
+            std::mem::take(&mut self.pending_gpu_emitters)
+        } else {
+            Vec::new()
+        };
+        let height_ring_rects = if dt > 0.0 || reset {
+            self.height_ring.update(car.position, terrain)
+        } else {
+            Vec::new()
+        };
+
+        let pose = car.pose();
+        let car_fwd = Mat4::from_rotation_translation(pose.rotation, pose.position);
+        let car_inv = car_fwd.inverse();
+        let mut wheels = [[0.0; 4]; 4];
+        for (i, w) in axles.wheels.iter().enumerate() {
+            let off = pose.wheels[i].offset;
+            wheels[i] = [w.hub.x + off.x, w.hub.y + off.y, w.hub.z + off.z, w.free_radius];
+        }
+
+        let (wake_count, wake_nodes) = self.wake_trail.to_gpu_nodes();
+        let mut wake_pos_speed = [[0.0; 4]; MAX_GPU_WAKE_NODES];
+        let mut wake_fwd_age = [[0.0, 0.0, 1.0, 99.0]; MAX_GPU_WAKE_NODES];
+        for i in 0..wake_count as usize {
+            wake_pos_speed[i] = wake_nodes[i].pos_speed;
+            wake_fwd_age[i] = wake_nodes[i].fwd_age;
+        }
+
+        let nearby_obs = obstacles.nearby_particle_primitives(car.position, 18.0, MAX_GPU_OBSTACLES);
+        let mut obs_a = [[0.0; 4]; MAX_GPU_OBSTACLES];
+        let mut obs_b = [[0.0; 4]; MAX_GPU_OBSTACLES];
+        for (i, prim) in nearby_obs.iter().enumerate() {
+            obs_a[i] = prim.obs_a;
+            obs_b[i] = prim.obs_b;
+        }
+
+        let cam_fwd = (camera_target - camera_eye).normalize_or_zero();
+        let cam_right = cam_fwd.cross(camera_up).normalize_or_zero();
+        let cam_up_n = cam_right.cross(cam_fwd).normalize_or_zero();
+        let flags = if !is_cockpit {
+            PARTICLE_SIM_FLAG_ALLOW_LENS_SPLASH
+        } else {
+            0
+        };
+        let ring_center = self.height_ring.center_xz();
+        let uniforms = ParticleSimUniforms {
+            dt_time_flags: [
+                dt.max(0.0),
+                self.sim_time,
+                self.weather.wetness(),
+                f32::from_bits(flags),
+            ],
+            counts: [0, emitters.len() as u32, wake_count, nearby_obs.len() as u32],
+            height_ring: [ring_center.x, ring_center.y, HEIGHT_RING_SPAN_M, self.height_ring.base_y()],
+            wind_gravity: [AMBIENT_WIND_XZ.x, 0.0, AMBIENT_WIND_XZ.y, GRAVITY],
+            camera_pos_rad: [camera_eye.x, camera_eye.y, camera_eye.z, 0.35],
+            camera_right: [cam_right.x, cam_right.y, cam_right.z, aspect.max(0.5)],
+            camera_up: [cam_up_n.x, cam_up_n.y, cam_up_n.z, (fovy * 0.5).tan().max(0.1)],
+            camera_fwd: [cam_fwd.x, cam_fwd.y, cam_fwd.z, f32::from(is_cockpit)],
+            car_inv_mat: car_inv.to_cols_array_2d(),
+            car_fwd_mat: car_fwd.to_cols_array_2d(),
+            car_vel_speed: [car.velocity.x, car.velocity.y, car.velocity.z, car.velocity.length()],
+            car_box_center: [0.0, 0.48, 0.0, 0.14],
+            car_box_half: [0.84, 0.52, 1.92, 1.0],
+            wheels,
+            wake_pos_speed,
+            wake_fwd_age,
+            obs_a,
+            obs_b,
+        };
+        GpuParticleFrame {
+            reset,
+            uniforms,
+            emitters,
+            height_ring_rects,
+        }
     }
 
     pub fn broken_windows(&self) -> [bool; 4] {
@@ -376,13 +531,10 @@ impl Effects {
     pub fn spark_dynamic_light(&self) -> (Vec3, f32, Vec3, f32) {
         let mut weighted_pos = Vec3::ZERO;
         let mut w_sum = 0.0_f32;
-        for p in &self.particles {
-            if p.motion == Motion::Spark && p.texture == SPARK {
-                let w = p.opacity().max(0.0);
-                if w > 0.001 {
-                    weighted_pos += p.position * w;
-                    w_sum += w;
-                }
+        for &(pos, weight, _ttl) in &self.spark_lights {
+            if weight > 0.001 {
+                weighted_pos += pos * weight;
+                w_sum += weight;
             }
         }
         if w_sum <= 0.01 {
@@ -406,25 +558,19 @@ impl Effects {
         car_vel: Vec3,
         intensity: f32,
     ) {
-        let count = (2.0 + intensity * 4.0).clamp(2.0, 8.0) as usize;
-        let base_vel = car_vel * 0.45 + world_normal * rand::gen_range(1.2, 3.2);
-        for _ in 0..count {
-            let velocity = base_vel + jitter(2.4);
-            let color = if rand::gen_range(0.0, 1.0) < 0.55 {
-                GOLD
-            } else {
-                Color::new(1.0, 0.92, 0.62, 1.0)
-            };
-            self.spawn(
-                world_pos + world_normal * 0.02 + jitter(0.04),
-                velocity,
-                SPARK,
-                Motion::Spark,
-                color,
-                rand::gen_range(0.008, 0.017),
-                -0.016,
-                rand::gen_range(0.18, 0.42),
-            );
+        let count = (6.0 + intensity * 12.0).clamp(6.0, 28.0) as u32;
+        let base_vel = car_vel * 0.45 + world_normal * 2.4;
+        self.gpu_ring.push_sparks(
+            &mut self.pending_gpu_emitters,
+            world_pos + world_normal * 0.025,
+            base_vel,
+            3.2,
+            world_normal,
+            count,
+        );
+        self.spark_lights.push((world_pos, (count as f32) * 0.45, 0.32));
+        if self.spark_lights.len() > 32 {
+            self.spark_lights.remove(0);
         }
     }
 
@@ -441,19 +587,9 @@ impl Effects {
             _ => vec3(0.0, 1.08, -0.78),
         };
         let position = pose.position + pose.rotation * local;
-        let velocity = vec3(car.velocity.x, 0.0, car.velocity.z) * 0.25;
-        for _ in 0..18 {
-            self.spawn(
-                position,
-                velocity + Vec3::Y * 1.8 + jitter(4.8),
-                GLASS,
-                Motion::Bounce,
-                Color::new(0.80, 0.92, 1.0, 0.95),
-                rand::gen_range(0.026, 0.088),
-                0.0,
-                1.35,
-            );
-        }
+        let velocity = vec3(car.velocity.x, 0.0, car.velocity.z) * 0.25 + Vec3::Y * 1.8;
+        self.gpu_ring
+            .push_glass_shards(&mut self.pending_gpu_emitters, position, velocity, 32);
     }
 
     pub fn sounds(&mut self) -> impl Iterator<Item = FireworkSound> + '_ {
@@ -588,6 +724,13 @@ impl Effects {
         if self.recent_splash < 0.005 {
             self.recent_splash = 0.0;
         }
+        for (_, w, ttl) in &mut self.spark_lights {
+            *ttl -= STEP;
+            *w *= (-STEP * 5.0).exp();
+        }
+        self.spark_lights.retain(|(_, w, ttl)| *ttl > 0.0 && *w > 0.02);
+        self.underbody_accum = 0.0;
+        self.underbody_wet_accum = 0.0;
         if driving {
             self.wake_trail.update(car);
         }
@@ -679,6 +822,16 @@ impl Effects {
             self.impact_effects(car, terrain);
             self.vehicle_smokes(car, terrain);
         }
+        let target_i = self.underbody_accum.clamp(0.0, 1.0);
+        let smooth_u = 1.0 - (-STEP * 18.0).exp();
+        self.underbody_intensity += (target_i - self.underbody_intensity) * smooth_u;
+        if self.underbody_intensity < 0.005 {
+            self.underbody_intensity = 0.0;
+        }
+        if target_i > 0.01 {
+            let target_w = (self.underbody_wet_accum / target_i.max(0.01)).clamp(0.0, 1.0);
+            self.underbody_wetness += (target_w - self.underbody_wetness) * smooth_u;
+        }
         if self.fireworks {
             self.fireworks(car, terrain);
         }
@@ -732,7 +885,7 @@ fn wheel_outlet(terrain: &Terrain, point: Vec3) -> Vec3 {
 fn sidewall_spray_rate(longitudinal: f32, lateral: f32, tread: f32, load: f32) -> f32 {
     let lateral = lateral.abs();
     let angle = lateral.atan2(longitudinal.abs()).to_degrees();
-    let bite = ((angle - 38.0) / 30.0).clamp(0.0, 1.0);
+    let bite = ((angle - 12.0) / 24.0).clamp(0.0, 1.0);
     let bite = bite * bite * (3.0 - 2.0 * bite);
     let spin_excess = (tread.abs() - longitudinal.abs()).max(0.0);
     let spin_reference = (0.30 * lateral).max(1.7);

@@ -20,7 +20,15 @@ use winit::dpi::LogicalSize;
 use winit::window::{Fullscreen, Window};
 
 pub use crate::color_u8;
-pub use gpu::GpuProfileStats;
+pub use gpu::{
+    GpuObstaclePrimitive, GpuParticleDrawMode, GpuParticleFrame, GpuProfileStats, GpuSpawnEmitter,
+    GpuWakeNode, HEIGHT_RING_DIM, HEIGHT_RING_SPAN_M, HeightRingRect, MAX_GPU_OBSTACLES,
+    MAX_GPU_WAKE_NODES, PARTICLE_KIND_GLASS_SHARD, PARTICLE_KIND_GRASS_LEAF, PARTICLE_KIND_GRAVEL,
+    PARTICLE_KIND_MUD_CLUMP, PARTICLE_KIND_MUD_WATER_DROP, PARTICLE_KIND_PAINT_CHIP,
+    PARTICLE_KIND_SNOW_CHUNK, PARTICLE_KIND_SNOW_POWDER, PARTICLE_KIND_SOIL, PARTICLE_KIND_SPARK,
+    PARTICLE_KIND_WATER_DROP, PARTICLE_SIM_FLAG_ALLOW_LENS_SPLASH, ParticleQuality,
+    ParticleSimUniforms, pack_particle_meta,
+};
 pub(crate) use gpu::GpuVertex;
 pub use input::{KeyCode, MouseButton};
 pub use lens_types::*;
@@ -536,4 +544,60 @@ pub fn last_gpu_profile_stats() -> Option<GpuProfileStats> {
             .as_ref()
             .and_then(|s| s.gpu.last_profile_stats())
     })
+}
+
+pub fn particle_quality() -> ParticleQuality {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or_else(ParticleQuality::default, |s| s.gpu.particle_quality())
+    })
+}
+
+pub fn set_particle_quality(quality: ParticleQuality) {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.set_particle_quality(quality);
+        }
+    });
+}
+
+pub fn submit_gpu_particles_frame(frame: GpuParticleFrame) {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.submit_gpu_particles_frame(frame);
+        }
+    });
+}
+
+pub fn reset_gpu_particles() {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.reset_gpu_particles();
+        }
+    });
+}
+
+pub fn draw_gpu_particles_opaque() {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.draw_gpu_particles(GpuParticleDrawMode::Opaque);
+        }
+    });
+}
+
+pub fn draw_gpu_particles_translucent() {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.draw_gpu_particles(GpuParticleDrawMode::Translucent);
+        }
+    });
+}
+
+pub fn draw_gpu_particles_mirror() {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.draw_gpu_particles(GpuParticleDrawMode::MirrorLod);
+        }
+    });
 }

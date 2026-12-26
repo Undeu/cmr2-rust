@@ -169,9 +169,18 @@ impl GpuState {
                 unsafe { wgpu::ExperimentalFeatures::enabled() },
             )
         } else {
+            let al = adapter.limits();
+            let mut lim = wgpu::Limits::default();
+            lim.max_storage_buffers_per_shader_stage = lim
+                .max_storage_buffers_per_shader_stage
+                .max(8)
+                .min(al.max_storage_buffers_per_shader_stage);
+            lim.max_storage_buffer_binding_size = al
+                .max_storage_buffer_binding_size
+                .min(256 * 1024 * 1024);
             (
                 wgpu::Features::empty(),
-                wgpu::Limits::default(),
+                lim,
                 wgpu::ExperimentalFeatures::disabled(),
             )
         };
@@ -1014,6 +1023,17 @@ impl GpuState {
             },
             profiler,
             cloth: None,
+            particles: None,
+            particle_quality: {
+                #[cfg(not(feature = "demo"))]
+                {
+                    super::ParticleQuality::from_env().unwrap_or_default()
+                }
+                #[cfg(feature = "demo")]
+                {
+                    super::ParticleQuality::default()
+                }
+            },
         })
     }
 
@@ -1041,6 +1061,15 @@ impl GpuState {
                 .expect("Le thread d’initialisation GPU 3D s’est arrêté de manière inattendue");
             self.pipelines.gpu_3d = Some(deferred);
         }
+        if self.particles.is_none() {
+            self.particles = Some(super::gpu_particles::GpuParticleSystem::new(
+                &self.device,
+                &self.queue,
+                &self.layouts.scene_pass_layout,
+                self.surface.hdr_msaa_samples,
+                self.particle_quality,
+            ));
+        }
         if self.post.targets_3d.is_none() {
             let lens_dirt_view = &self
                 .pipelines
@@ -1048,6 +1077,11 @@ impl GpuState {
                 .as_ref()
                 .expect("3D GPU ready")
                 .lens_dirt_view;
+            let lens_splash_buf = &self
+                .particles
+                .as_ref()
+                .expect("GPU particles ready")
+                .lens_splash_buf;
             self.post.targets_3d = Some(Self::create_3d_targets(
                 &self.device,
                 &self.queue,
@@ -1063,6 +1097,7 @@ impl GpuState {
                 &self.samplers.sampler_shadow,
                 &self.layouts.scene_post_layout,
                 &self.post.scene_post_uniform_buf,
+                lens_splash_buf,
                 &self.layouts.tonemap_layout,
                 &self.post.tonemap_uniform_buf,
                 &self.samplers.sampler_linear_clamp,

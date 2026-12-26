@@ -877,6 +877,32 @@ pub(super) fn render_race_frame(
     session
         .scene
         .begin_frame(&render_car, &session.terrain, &session.audio_fx.particles);
+    let (phys_w, phys_h) = crate::gfx::screen_phys_size();
+    let cam_aspect = (phys_w / phys_h.max(1.0)).max(0.5);
+    #[allow(unused_mut)]
+    let mut gpu_dt = if !paused && driving && !reset {
+        frame_time.clamp(0.0, 0.05)
+    } else {
+        0.0
+    };
+    #[cfg(not(feature = "demo"))]
+    if let Some(ov_dt) = review_overrides.particles_dt {
+        gpu_dt = ov_dt;
+    }
+    let gpu_frame = session.audio_fx.particles.take_gpu_frame(
+        &render_car,
+        &session.terrain,
+        &session.obstacles,
+        session.scene.axles,
+        camera_eye,
+        target,
+        up,
+        fovy,
+        cam_aspect,
+        cockpit_view,
+        gpu_dt,
+    );
+    crate::gfx::submit_gpu_particles_frame(gpu_frame);
     session.scene.render_shadows(
         &render_car,
         target,

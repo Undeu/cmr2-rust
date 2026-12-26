@@ -10,6 +10,19 @@ struct ScenePostUniforms {
     exhaust_params: vec4<f32>,
 };
 
+struct LensSplash {
+    uv_age: vec4<f32>,
+    color_radius: vec4<f32>,
+};
+
+struct LensSplashBuffer {
+    cursor: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    splashes: array<LensSplash, 16>,
+};
+
 @group(0) @binding(0)
 var t_hdr: texture_2d<f32>;
 @group(0) @binding(1)
@@ -18,6 +31,8 @@ var t_depth: texture_2d<f32>;
 var s_lin: sampler;
 @group(0) @binding(3)
 var<uniform> u: ScenePostUniforms;
+@group(0) @binding(4)
+var<storage, read> u_splashes: LensSplashBuffer;
 
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -131,7 +146,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let car_mask_near = u.dof_params.w;
 
     let motion_blur = u.motion_drop.x;
-    let has_prev_vp = u.motion_drop.y;
+    let flags_val = u.motion_drop.y;
+    let allow_splashes = flags_val >= 1.5;
+    let has_prev_vp = select(flags_val, flags_val - 2.0, allow_splashes);
     let droplets_strength = u.motion_drop.z;
     let rain_intensity = u.motion_drop.w;
 
@@ -171,6 +188,49 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let refract_s = 0.022 * droplets_strength * smoothstep(0.01, 0.25, rain_intensity);
         sample_uv = clamp(sample_uv - vec2<f32>(drop_n.x / aspect, drop_n.y) * refract_s, vec2<f32>(0.001), vec2<f32>(0.999));
         drop_spec = (d_slide.z * 0.28 + d_micro.z * 0.14) * droplets_strength * rain_intensity;
+    }
+
+    // 2b. Physical Camera Impact Splashes from GPU particle sim (exterior cameras only).
+    var mud_tint = vec3<f32>(0.0);
+    var mud_alpha = 0.0;
+    if (allow_splashes) {
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            let sp = u_splashes.splashes[i];
+            let max_life = sp.uv_age.w;
+            if (max_life <= 0.0 || sp.uv_age.z >= max_life) {
+                continue;
+            }
+            let age_norm = clamp(sp.uv_age.z / max_life, 0.0, 1.0);
+            let fade = 1.0 - smoothstep(0.35, 1.0, age_norm);
+            let sp_rad = max(sp.color_radius.w, 0.01);
+            let rel = (uv - sp.uv_age.xy) * vec2<f32>(aspect, 1.0);
+            let dist = length(rel);
+            if (dist > sp_rad * 1.55) {
+                continue;
+            }
+            let sp_col = sp.color_radius.rgb;
+            let luma = dot(sp_col, vec3<f32>(0.2126, 0.7152, 0.0722));
+            if (luma > 0.42) {
+                // Water splash droplet: dome refraction + specular sheen.
+                let mask = smoothstep(sp_rad, sp_rad * 0.35, dist) * fade;
+                if (mask > 0.005) {
+                    let dome = (rel / sp_rad) * mask;
+                    sample_uv = clamp(sample_uv - vec2<f32>(dome.x / aspect, dome.y) * 0.028, vec2<f32>(0.001), vec2<f32>(0.999));
+                    let rim = pow(max(dot(normalize(vec3<f32>(rel, max(sp_rad - dist, 0.005))), normalize(vec3<f32>(-0.45, -0.55, 0.70))), 0.0), 10.0) * mask;
+                    drop_spec += rim * 0.42;
+                }
+            } else {
+                // Mud splatter: irregular dark semi-opaque blob that dries & fades out.
+                let ang = atan2(rel.y, rel.x);
+                let wobble = 0.80 + 0.25 * sin(ang * 5.0 + f32(i) * 2.1) + 0.14 * cos(ang * 9.0 - f32(i) * 1.3);
+                let blob_r = sp_rad * wobble;
+                let mask = smoothstep(blob_r, blob_r * 0.32, dist) * fade * 0.72;
+                if (mask > mud_alpha) {
+                    mud_alpha = mask;
+                    mud_tint = sp_col;
+                }
+            }
+        }
     }
 
     var col = sanitize(textureSampleLevel(t_hdr, s_lin, sample_uv, 0.0).rgb);
@@ -249,6 +309,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Add subtle sky-tinted specular sheen on lens water droplets
     if (drop_spec > 0.001) {
         col += vec3<f32>(0.88, 0.93, 1.0) * drop_spec;
+    }
+    // Composite mud impact splatters on exterior camera lens
+    if (mud_alpha > 0.005) {
+        col = mix(col, mud_tint, mud_alpha);
     }
 
     return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);

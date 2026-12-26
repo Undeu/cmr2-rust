@@ -26,6 +26,7 @@ pub struct GpuProfileStats {
     pub tonemap_ms: f64,
     pub ui2d_ms: f64,
     pub blit_ms: f64,
+    pub particles_compute_ms: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub(super) enum ProfileSpanKind {
     Tonemap,
     Ui2D,
     Blit,
+    ParticlesCompute,
 }
 
 pub(super) const PROFILE_MAX_SLOTS: u32 = 128;
@@ -129,6 +131,28 @@ impl GpuProfiler {
         slot.next_slot += 2;
         slot.spans.push((kind, s0, s1));
         Some(wgpu::RenderPassTimestampWrites {
+            query_set: &slot.query_set,
+            beginning_of_pass_write_index: Some(s0),
+            end_of_pass_write_index: Some(s1),
+        })
+    }
+
+    pub(super) fn alloc_compute_span(
+        &mut self,
+        kind: ProfileSpanKind,
+    ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        if !self.readback_enabled {
+            return None;
+        }
+        let slot = &mut self.ring.as_mut()?[self.write_idx];
+        if !matches!(slot.state, RingSlotState::Idle) || slot.next_slot + 2 > PROFILE_MAX_SLOTS {
+            return None;
+        }
+        let s0 = slot.next_slot;
+        let s1 = s0 + 1;
+        slot.next_slot += 2;
+        slot.spans.push((kind, s0, s1));
+        Some(wgpu::ComputePassTimestampWrites {
             query_set: &slot.query_set,
             beginning_of_pass_write_index: Some(s0),
             end_of_pass_write_index: Some(s1),
@@ -235,6 +259,7 @@ fn accumulate_span_timings(
                 ProfileSpanKind::Tonemap => stats.tonemap_ms += ms,
                 ProfileSpanKind::Ui2D => stats.ui2d_ms += ms,
                 ProfileSpanKind::Blit => stats.blit_ms += ms,
+                ProfileSpanKind::ParticlesCompute => stats.particles_compute_ms += ms,
             }
         }
     }

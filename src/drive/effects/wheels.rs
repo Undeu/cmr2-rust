@@ -7,8 +7,11 @@ impl Effects {
             let contact = car.suspension_contacts[i];
             let Some(ground) = contact.ground.filter(|_| contact.tire_load > 30.0) else {
                 self.wheels[i] = WheelEmitter::default();
+                self.was_airborne[i] = true;
                 continue;
             };
+            let just_landed = std::mem::replace(&mut self.was_airborne[i], false)
+                && contact.tire_load > 1600.0;
             let slip = car.tire_contacts[i].slip_speed.abs();
             let id = match self.preview {
                 Some(Preview::Water) if i < 2 => [SHALLOW_WATER, DEEP_WATER][i],
@@ -16,6 +19,8 @@ impl Effects {
                 Some(Preview::Terrain) => [13, 26, 21, SNOW_BANK][i],
                 _ => ground.surface,
             };
+            let surf_kind = crate::drive::terrain::SurfaceKind::from_id(id);
+            let surf_props = crate::drive::tire::surface_properties(surf_kind);
             let normal = ground.normal;
             let position = contact.patch_position + normal * 0.045;
             let travel = contact.patch_velocity.reject_from_normalized(normal);
@@ -27,6 +32,11 @@ impl Effects {
                 Surface::Soil
             } else {
                 surface(id)
+            };
+            let effective_kind = if self.france && matches!(id, 29 | 33 | 34) {
+                crate::drive::terrain::SurfaceKind::Soil
+            } else {
+                surf_kind
             };
             let material = if wetness >= 0.54 && dry_material == Surface::Soil {
                 Surface::Mud
@@ -52,17 +62,20 @@ impl Effects {
             let longitudinal_speed = travel.dot(contact.patch_forward);
             let lateral_speed = travel.dot(wheel_side);
             let longitudinal_slip = (tread_speed - longitudinal_speed).abs();
+            let plowing_boost = 0.65 + surf_props.plowing * 0.85;
+            let yield_boost = 0.65 + surf_props.soil_yield * 1.15;
             let sidewall_rate =
-                sidewall_spray_rate(longitudinal_speed, lateral_speed, tread_speed, load);
+                sidewall_spray_rate(longitudinal_speed, lateral_speed, tread_speed, load)
+                    * plowing_boost;
             let chip_rate = if !matches!(material, Surface::Hard | Surface::Water(_)) || id == ICE {
-                let bite = (0.7 * longitudinal_slip + 0.13 * tread_speed.abs() - 0.8).max(0.0);
+                let bite = (0.7 * longitudinal_slip + 0.16 * tread_speed.abs() - 0.55).max(0.0);
                 let yield_scale = match id {
                     ICE => 0.45,
-                    PACKED_SNOW => 0.80,
-                    SNOW_BANK | SNOW_FIELD | SNOW_SCRUB => 1.20,
-                    _ => 1.0,
+                    PACKED_SNOW => 0.90,
+                    SNOW_BANK | SNOW_FIELD | SNOW_SCRUB => 1.65,
+                    _ => yield_boost,
                 };
-                2.0 * (bite * load * yield_scale * 8.0).min(115.0)
+                2.0 * (bite * load * yield_scale * 8.5).min(130.0)
             } else {
                 0.0
             };
@@ -343,64 +356,174 @@ impl Effects {
                 }
             }
 
-            // Solid wheel particles (kept intact for Phase 2).
-            let first_particle = self.particles.len();
-            for _ in 0..count {
-                self.project(
-                    material,
-                    id,
-                    wetness,
-                    position,
-                    normal,
-                    travel,
-                    forward,
-                    slip,
-                    WheelProjection::Wake(i),
-                );
-            }
-            if sidewall_count > 0 {
-                let direction = wheel_side * lateral_speed.signum();
-                let outlet = wheel_outlet(terrain, position + direction * 0.24);
-                for _ in 0..sidewall_count {
-                    self.project(
-                        material,
-                        id,
-                        wetness,
-                        outlet,
+            // GPU granular solid particles (Phase 2 — replaces legacy CPU ballistic particles).
+            let fallback_color = match material {
+                Surface::Grass => GRASS_TINT,
+                Surface::Mud => MUD_TINT,
+                Surface::Snow => Color::new(0.92, 0.95, 1.0, 1.0),
+                Surface::Hard if id == ICE => Color::new(0.72, 0.86, 1.0, 1.0),
+                Surface::Water(_) => Color::new(0.80, 0.90, 0.96, 1.0),
+                _ => Color::new(0.62, 0.54, 0.44, 1.0),
+            };
+            let grain_color = sampled_ground.unwrap_or(fallback_color);
+            let gravel_size_scale = if self.gravel_wake
+                && effective_kind == crate::drive::terrain::SurfaceKind::Gravel
+            {
+                FINLAND_GRAVEL_SIZE_SCALE
+            } else {
+                1.0
+            };
+            let is_rear = i >= 2;
+            let side_sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let wheel_out = wheel_side * side_sign;
+            let hard_brake = car.cockpit.brake > 0.45 && speed > 4.0;
+
+            if let Surface::Water(depth) = material {
+                if depth > 0.1 {
+                    self.recent_splash = self.recent_splash.max((0.55 + depth * 1.4).min(1.0));
+                }
+                let w_count = (count as u32 * 4).clamp(0, 64);
+                if w_count > 0 {
+                    let lift = 0.8 + (speed / 20.0).clamp(0.2, 1.6) * (2.2 + depth * 16.0);
+                    // Rear curtain
+                    self.gpu_ring.push_surface_burst(
+                        &mut self.pending_gpu_emitters,
+                        effective_kind,
+                        1.0,
+                        position + wheel_out * 0.08 + normal * 0.08,
+                        travel * 0.25 - forward * (slip * 0.18).min(4.0) + normal * lift,
+                        2.6,
                         normal,
-                        travel,
-                        forward,
-                        slip,
-                        WheelProjection::Sidewall(direction),
+                        0.16,
+                        grain_color,
+                        w_count,
+                        0.022 + depth * 0.08,
+                        1.0,
+                    );
+                    // Side curtain (ford double curtain)
+                    self.gpu_ring.push_surface_burst(
+                        &mut self.pending_gpu_emitters,
+                        effective_kind,
+                        1.0,
+                        position + wheel_out * 0.20 + normal * 0.08,
+                        travel * 0.22 + wheel_out * (2.8 + depth * 14.0) + normal * (lift * 0.82),
+                        2.4,
+                        wheel_out,
+                        0.14,
+                        grain_color,
+                        (w_count / 2).max(4),
+                        0.020 + depth * 0.06,
+                        1.0,
                     );
                 }
-            }
-            if chip_count > 0 {
-                let throw_direction =
-                    -tread_speed + longitudinal_speed * (1.0 - tread_speed.abs() / 3.0).max(0.0);
-                let direction =
-                    contact.patch_forward * if throw_direction > 0.0 { 1.0 } else { -1.0 };
-                let throw_speed =
-                    (0.34 * tread_speed.abs() + 0.48 * longitudinal_slip).clamp(0.8, 29.0);
-                let outlet = wheel_outlet(terrain, position + direction * 0.31);
-                for _ in 0..chip_count {
-                    self.throw_chip(material, id, outlet, normal, direction, throw_speed);
+                self.underbody_accum += ((w_count as f32) / 36.0).clamp(0.0, 0.45);
+                self.underbody_wet_accum += ((w_count as f32) / 36.0).clamp(0.0, 0.45);
+            } else if material == Surface::Hard && id != ICE {
+                if wetness > 0.02 && count > 0 {
+                    let spray_c = ((count as f32 * 2.2 * wetness).round() as u32).min(40);
+                    self.gpu_ring.push_surface_burst(
+                        &mut self.pending_gpu_emitters,
+                        effective_kind,
+                        wetness,
+                        position - forward * 0.22 + normal * 0.08,
+                        travel * 0.28 + normal * (0.9 + speed * 0.08),
+                        2.2,
+                        normal,
+                        0.14,
+                        grain_color,
+                        spray_c,
+                        0.018,
+                        1.0,
+                    );
+                    self.underbody_accum += ((spray_c as f32) / 48.0).clamp(0.0, 0.30);
+                    self.underbody_wet_accum += ((spray_c as f32) / 48.0).clamp(0.0, 0.30) * wetness;
                 }
-            }
-            if self.particles.len() > first_particle
-                && let Some(color) = sampled_ground
-            {
-                for particle in &mut self.particles[first_particle..] {
-                    if material == Surface::Grass && (DUST..SNOW_CLOUD).contains(&particle.texture)
+            } else {
+                // 1. Longitudinal rear jet (under mudflap / tangent to tire).
+                let jet_base = (chip_count as u32).saturating_add(count as u32);
+                let brake_boost = if hard_brake { 1.45 } else { 1.0 };
+                let jet_count = ((jet_base as f32) * brake_boost * if is_rear { 1.2 } else { 0.85 })
+                    .round() as u32;
+                let jet_count = jet_count.min(48);
+                if jet_count > 0 {
+                    let throw_sign = if -tread_speed
+                        + longitudinal_speed * (1.0 - tread_speed.abs() / 3.0).max(0.0)
+                        > 0.0
                     {
-                        particle.ground_tint = true;
-                        continue;
-                    }
-                    particle.color = Color {
-                        a: particle.color.a,
-                        ..color
+                        1.0
+                    } else {
+                        -1.0
                     };
-                    particle.ground_tint = true;
+                    let throw_dir = contact.patch_forward * throw_sign;
+                    let throw_speed =
+                        (0.32 * tread_speed.abs() + 0.48 * longitudinal_slip + 0.14 * speed)
+                            .clamp(1.2, 24.0);
+                    let outlet = wheel_outlet(terrain, position + throw_dir * 0.28);
+                    let vel = throw_dir * throw_speed
+                        + wheel_out * 0.45
+                        + normal * (1.45 + throw_speed * 0.12);
+                    self.gpu_ring.push_surface_burst(
+                        &mut self.pending_gpu_emitters,
+                        effective_kind,
+                        wetness,
+                        outlet,
+                        vel,
+                        (2.0 + throw_speed * 0.22).min(6.0),
+                        throw_dir,
+                        0.15,
+                        grain_color,
+                        jet_count,
+                        0.026,
+                        gravel_size_scale,
+                    );
+                    let u_contrib = ((jet_count as f32) / 56.0 * load).clamp(0.0, 0.35);
+                    self.underbody_accum += u_contrib;
+                    self.underbody_wet_accum += u_contrib
+                        * if material == Surface::Mud { 1.0 } else { wetness };
+                }
+
+                // 2. Lateral plowing wave (threshold lowered to ~12° slip angle).
+                if sidewall_count > 0 {
+                    let lat_dir = wheel_side * lateral_speed.signum();
+                    let lat_speed = (lateral_speed.abs() * 0.72).clamp(2.5, 18.0);
+                    let outlet = wheel_outlet(terrain, position + lat_dir * 0.24);
+                    let vel = lat_dir * lat_speed + normal * (2.2 + lat_speed * 0.16);
+                    self.gpu_ring.push_surface_burst(
+                        &mut self.pending_gpu_emitters,
+                        effective_kind,
+                        wetness,
+                        outlet,
+                        vel,
+                        (2.2 + lat_speed * 0.28).min(6.2),
+                        lat_dir,
+                        0.16,
+                        grain_color,
+                        (sidewall_count as u32 * 2).min(48),
+                        0.028,
+                        gravel_size_scale,
+                    );
+                }
+
+                // 3. Jump landing / hard limit compression burst.
+                if just_landed {
+                    let burst = if id == SNOW_BANK { 42 } else { 28 };
+                    self.gpu_ring.push_surface_burst(
+                        &mut self.pending_gpu_emitters,
+                        effective_kind,
+                        wetness,
+                        position + normal * 0.06,
+                        travel * 0.25 + wheel_out * 2.2 + normal * 3.4,
+                        4.5,
+                        normal,
+                        0.26,
+                        grain_color,
+                        burst,
+                        0.030,
+                        gravel_size_scale,
+                    );
+                    self.underbody_accum += 0.35;
+                    self.underbody_wet_accum += 0.35
+                        * if material == Surface::Mud { 1.0 } else { wetness };
                 }
             }
         }

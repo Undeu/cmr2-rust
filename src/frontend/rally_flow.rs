@@ -244,6 +244,12 @@ fn change(
             config.lens_effects = !config.lens_effects;
             set_lens_effects_enabled(config.lens_effects);
         }
+        Setting::ParticleQuality => {
+            config.particle_quality = step(config.particle_quality);
+            crate::gfx::set_particle_quality(crate::gfx::ParticleQuality::from_index(
+                config.particle_quality,
+            ));
+        }
         Setting::CockpitFov => config.cockpit_fov = step(config.cockpit_fov),
         Setting::CockpitHeadMotion => config.cockpit_head_motion = step(config.cockpit_head_motion),
         Setting::Rumble => config.rumble = step(config.rumble),
@@ -548,6 +554,13 @@ pub(super) async fn frontend(
 ) -> Result<()> {
     set_rt_reflections_enabled(config.rt_reflections);
     set_lens_effects_enabled(config.lens_effects);
+    #[cfg(not(feature = "demo"))]
+    let env_pq = crate::gfx::ParticleQuality::from_env();
+    #[cfg(feature = "demo")]
+    let env_pq: Option<crate::gfx::ParticleQuality> = None;
+    crate::gfx::set_particle_quality(
+        env_pq.unwrap_or_else(|| crate::gfx::ParticleQuality::from_index(config.particle_quality)),
+    );
     let mut pads = Gamepads::new_deferred();
     let mut assets = Assets::new(game);
     let view = View::load(&mut assets)?;

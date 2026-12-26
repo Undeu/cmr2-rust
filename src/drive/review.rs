@@ -17,6 +17,8 @@ pub(super) struct ReviewFrameOverrides {
     pub lens_profile: Option<LensCameraProfile>,
     #[cfg(not(feature = "demo"))]
     pub lens_heat: Option<f32>,
+    #[cfg(not(feature = "demo"))]
+    pub particles_dt: Option<f32>,
 }
 
 pub(super) struct ReviewFrameCamera<'a> {
@@ -45,6 +47,12 @@ pub(super) struct ReviewHarnesses {
     smoke_step: u32,
     #[cfg(not(feature = "demo"))]
     smoke_start_car: Option<physics::Car>,
+    #[cfg(not(feature = "demo"))]
+    particles_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    particles_step: u32,
+    #[cfg(not(feature = "demo"))]
+    particles_start_car: Option<physics::Car>,
     #[cfg(not(feature = "demo"))]
     marks_dir: Option<PathBuf>,
     #[cfg(not(feature = "demo"))]
@@ -107,6 +115,15 @@ impl ReviewHarnesses {
         #[cfg(not(feature = "demo"))]
         let smoke_dir = {
             let dir = std::env::var_os("CMR2_SMOKE_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
+        #[cfg(not(feature = "demo"))]
+        let particles_dir = {
+            let dir = std::env::var_os("CMR2_PARTICLES_REVIEW").map(PathBuf::from);
             if let Some(d) = &dir {
                 let _ = std::fs::create_dir_all(d);
                 request_new_screen_size(1280.0, 720.0);
@@ -193,6 +210,12 @@ impl ReviewHarnesses {
             #[cfg(not(feature = "demo"))]
             smoke_start_car: None,
             #[cfg(not(feature = "demo"))]
+            particles_dir,
+            #[cfg(not(feature = "demo"))]
+            particles_step: 0,
+            #[cfg(not(feature = "demo"))]
+            particles_start_car: None,
+            #[cfg(not(feature = "demo"))]
             marks_dir,
             #[cfg(not(feature = "demo"))]
             marks_step: 0,
@@ -231,6 +254,7 @@ impl ReviewHarnesses {
             base || self.cockpit_dir.is_some()
                 || self.sky_dir.is_some()
                 || self.smoke_dir.is_some()
+                || self.particles_dir.is_some()
                 || self.marks_dir.is_some()
                 || self.lens_dir.is_some()
                 || self.cloth_dir.is_some()
@@ -689,6 +713,176 @@ impl ReviewHarnesses {
             *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
         }
         #[cfg(not(feature = "demo"))]
+        if self.particles_dir.is_some() {
+            if self.particles_start_car.is_none() {
+                self.particles_start_car = Some(*car);
+            }
+            let is_sweden = installed_stage == Some(Stage::SWEDEN);
+            let is_uk = installed_stage == Some(Stage::UK);
+            let step = self.particles_step;
+            let (shot_idx, local_f) = if is_sweden || is_uk {
+                (0u32, step)
+            } else {
+                (step / 52, step % 52)
+            };
+            let is_pause_frame = !is_sweden && !is_uk && shot_idx == 4 && local_f >= 45;
+
+            if local_f == 0 {
+                if let Some(start) = self.particles_start_car {
+                    *car = start;
+                }
+                particles.reset();
+                reset_gpu_particles();
+                // Pre-accelerate car ~1.5s so each shot immediately starts at rally speed.
+                let init_weather = if is_uk {
+                    effects::Weather::Rain(0.90)
+                } else if !is_sweden && shot_idx == 1 {
+                    effects::Weather::Rain(0.85)
+                } else {
+                    effects::Weather::Clear
+                };
+                particles.set_weather(init_weather);
+                for t in 0..140 {
+                    let ctrl = if !is_sweden && !is_uk && shot_idx == 0 && t > 90 {
+                        physics::Controls {
+                            accelerate: 0.75,
+                            steer: 0.45,
+                            handbrake: t < 112,
+                            ..Default::default()
+                        }
+                    } else {
+                        physics::Controls {
+                            accelerate: 1.0,
+                            ..Default::default()
+                        }
+                    };
+                    let prev_pose = car.pose();
+                    let fwd = car.forward();
+                    let bb = obstacles::BillboardBasis::new(vec3(fwd.x, 0.0, fwd.y));
+                    car.step(ctrl, terrain, obstacles.at(bb), &scene.collider, scene.axles);
+                    particles.tick(
+                        car,
+                        terrain,
+                        car.position - vec3(fwd.x, 0.0, fwd.y) * 6.0,
+                        true,
+                        Some(effects::ParticleScene {
+                            previous_car: prev_pose,
+                            collider: &scene.collider,
+                            scenery: obstacles.at(bb),
+                            props,
+                        }),
+                    );
+                }
+            } else if !is_pause_frame {
+                // Step 2 physics ticks per rendered frame so GPU simulation evolves smoothly.
+                for _ in 0..2 {
+                    let ctrl = if !is_sweden && !is_uk && shot_idx == 0 {
+                        physics::Controls {
+                            accelerate: 0.85,
+                            steer: if local_f % 30 < 15 { 0.42 } else { -0.42 },
+                            ..Default::default()
+                        }
+                    } else if !is_sweden && !is_uk && shot_idx == 2 {
+                        physics::Controls {
+                            brake: if local_f > 20 { 0.85 } else { 0.0 },
+                            accelerate: if local_f <= 20 { 1.0 } else { 0.0 },
+                            ..Default::default()
+                        }
+                    } else {
+                        physics::Controls {
+                            accelerate: 1.0,
+                            ..Default::default()
+                        }
+                    };
+                    let prev_pose = car.pose();
+                    let fwd = car.forward();
+                    let bb = obstacles::BillboardBasis::new(vec3(fwd.x, 0.0, fwd.y));
+                    car.step(ctrl, terrain, obstacles.at(bb), &scene.collider, scene.axles);
+                    particles.tick(
+                        car,
+                        terrain,
+                        car.position - vec3(fwd.x, 0.0, fwd.y) * 6.0,
+                        true,
+                        Some(effects::ParticleScene {
+                            previous_car: prev_pose,
+                            collider: &scene.collider,
+                            scenery: obstacles.at(bb),
+                            props,
+                        }),
+                    );
+                    if !is_sweden && !is_uk && shot_idx == 2 && local_f >= 24 {
+                        let pose = car.pose();
+                        let scrape_pos = pose.position + pose.rotation * vec3(0.75, 0.14, -1.0);
+                        particles.emit_panel_sparks(
+                            scrape_pos,
+                            Vec3::Y,
+                            car.velocity,
+                            1.0,
+                        );
+                    }
+                }
+            }
+            if is_uk {
+                scene.set_time_of_day(atmosphere::TimeOfDay::Cloudy);
+                particles.set_weather(effects::Weather::Rain(0.90));
+            } else if is_sweden {
+                scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
+                particles.set_weather(effects::Weather::Clear);
+            } else {
+                match shot_idx {
+                    0 => {
+                        scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
+                        particles.set_weather(effects::Weather::Clear);
+                    }
+                    1 => {
+                        scene.set_time_of_day(atmosphere::TimeOfDay::Cloudy);
+                        particles.set_weather(effects::Weather::Rain(0.85));
+                    }
+                    2 => {
+                        scene.set_time_of_day(atmosphere::TimeOfDay::Night);
+                        particles.set_weather(effects::Weather::Clear);
+                        car.cockpit.brake = 1.0;
+                        car.powertrain.set_service_brake_pedal(1.0);
+                    }
+                    _ => {
+                        scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
+                        particles.set_weather(effects::Weather::Clear);
+                    }
+                }
+            }
+            overrides.particles_dt = Some(if is_pause_frame { 0.0 } else { 2.0 * (1.0 / 120.0) });
+            *previous_car = *car;
+            *render_car = *car;
+            let pose = render_car.pose();
+            if !is_sweden && !is_uk && shot_idx == 3 {
+                *cam.cockpit_view = true;
+                *cam.mirrors_enabled = true;
+                let eye_local = scene.cockpit_eye();
+                *cam.camera_eye = pose.position + pose.rotation * eye_local;
+                *cam.target = *cam.camera_eye + pose.rotation * vec3(0.0, -0.04, 14.0);
+                *cam.up = pose.rotation * Vec3::Y;
+                *cam.fovy = 58.0_f32.to_radians();
+            } else {
+                *cam.cockpit_view = false;
+                *cam.mirrors_enabled = false;
+                let (offset, look_offset) = if is_uk || (!is_sweden && shot_idx == 0) {
+                    (vec3(4.2, 1.55, -5.8), vec3(0.0, 0.45, -1.2))
+                } else if !is_sweden && shot_idx == 2 {
+                    (vec3(3.6, 1.45, -5.4), vec3(0.2, 0.40, -0.6))
+                } else {
+                    (vec3(4.8, 1.95, -6.9), vec3(0.0, 0.55, -1.6))
+                };
+                *cam.camera_eye = pose.position + pose.rotation * offset;
+                if let Some(g) = terrain.ground(cam.camera_eye.xz(), cam.camera_eye.y + 4.0) {
+                    cam.camera_eye.y = cam.camera_eye.y.max(g.height + 0.95);
+                }
+                *cam.target = pose.position + pose.rotation * look_offset;
+                *cam.up = Vec3::Y;
+                *cam.fovy = 52.0_f32.to_radians();
+            }
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+        }
+        #[cfg(not(feature = "demo"))]
         if self.marks_dir.is_some() {
             let shot = self.marks_step / 2;
             if self.marks_step == 0 || self.marks_step == 6 {
@@ -1028,6 +1222,43 @@ impl ReviewHarnesses {
             }
         }
         #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.particles_dir {
+            let is_sweden = installed_stage == Some(Stage::SWEDEN);
+            let is_uk = installed_stage == Some(Stage::UK);
+            let step = self.particles_step;
+            let name = if is_uk {
+                (step == 48).then_some("uk_01_rain_mud.png")
+            } else if is_sweden {
+                (step == 48).then_some("swe_01_snow_wake.png")
+            } else {
+                let shot_idx = step / 52;
+                let local_f = step % 52;
+                match (shot_idx, local_f) {
+                    (0, 48) => Some("fin_01_dry_gravel.png"),
+                    (1, 48) => Some("fin_02_wet_gravel_rain.png"),
+                    (2, 48) => Some("fin_03_night_headlights_sparks.png"),
+                    (3, 48) => Some("fin_04_cockpit_mirrors.png"),
+                    (4, 44) => Some("fin_05_chase_active.png"),
+                    (4, 50) => Some("fin_06_chase_paused.png"),
+                    _ => None,
+                }
+            };
+            if let Some(n) = name {
+                get_screen_data().export_png(&dir.join(n).to_string_lossy());
+                eprintln!("[PARTICLES_REVIEW] captured {n} (step={step})");
+            }
+            self.particles_step += 1;
+            let done = if is_uk || is_sweden {
+                self.particles_step >= 50
+            } else {
+                self.particles_step >= 52 * 5
+            };
+            if done {
+                return true;
+            }
+            return false;
+        }
+        #[cfg(not(feature = "demo"))]
         if let Some(dir) = &self.marks_dir {
             if self.marks_step % 2 == 1 {
                 let shot = self.marks_step / 2;
@@ -1163,10 +1394,11 @@ impl ReviewHarnesses {
                 let sh1 = sum(|s| s.shadow_c1_ms);
                 let mir = sum(|s| s.mirrors_ms);
                 let main = sum(|s| s.main_3d_ms);
+                let pcomp = sum(|s| s.particles_compute_ms);
                 let tm = sum(|s| s.tonemap_ms);
                 let ui = sum(|s| s.ui2d_ms);
                 let bl = sum(|s| s.blit_ms);
-                let gpu_tot = sh0 + sh1 + mir + main + tm + ui + bl;
+                let gpu_tot = sh0 + sh1 + mir + main + pcomp + tm + ui + bl;
                 eprintln!(
                     "[PERF_GPU] {}x{} msaa={}x rt={} hdr={} ts={} | draws: shadow={} ({} tris) mirror={} ({} tris) main={} ({} tris) ui={} dyn_verts={}",
                     s0.phys_width,
@@ -1186,7 +1418,7 @@ impl ReviewHarnesses {
                 );
                 if s0.has_gpu_timestamps {
                     eprintln!(
-                        "[PERF_TS] gpu_total={gpu_tot:.3}ms | shadow_c0={sh0:.3}ms shadow_c1={sh1:.3}ms mirrors={mir:.3}ms main_3d={main:.3}ms tonemap={tm:.3}ms ui2d={ui:.3}ms blit={bl:.3}ms"
+                        "[PERF_TS] gpu_total={gpu_tot:.3}ms | shadow_c0={sh0:.3}ms shadow_c1={sh1:.3}ms mirrors={mir:.3}ms main_3d={main:.3}ms particles_compute={pcomp:.3}ms tonemap={tm:.3}ms ui2d={ui:.3}ms blit={bl:.3}ms"
                     );
                 }
             }

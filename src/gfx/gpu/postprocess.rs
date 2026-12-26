@@ -439,10 +439,13 @@ impl GpuState {
             let rain_eff = lp.rain_intensity.clamp(0.0, 1.0);
             let heat_eff = (t.heat_haze * lp.exhaust_heat.clamp(0.0, 1.0))
                 * if lp.exhaust_world_pos.is_some() { 1.0 } else { 0.0 };
+            let allow_lens_splashes =
+                !matches!(lp.profile, LensCameraProfile::Cockpit | LensCameraProfile::Studio);
             let run_spatial = t.dof_strength > 0.001
                 || (t.motion_blur > 0.001 && has_prev_vp)
                 || (t.droplets > 0.001 && rain_eff > 0.01)
-                || heat_eff > 0.001;
+                || heat_eff > 0.001
+                || allow_lens_splashes;
 
             if run_spatial {
                 let curr_to_prev = if has_prev_vp {
@@ -488,7 +491,8 @@ impl GpuState {
                     ],
                     motion_drop: [
                         t.motion_blur,
-                        if has_prev_vp { 1.0 } else { 0.0 },
+                        if has_prev_vp { 1.0 } else { 0.0 }
+                            + if allow_lens_splashes { 2.0 } else { 0.0 },
                         t.droplets,
                         rain_eff,
                     ],

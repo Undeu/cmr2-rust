@@ -1261,6 +1261,7 @@ impl Scene {
                 true,
             );
             let mirror_forward = (plan.target - plan.eye).normalize_or_zero();
+            crate::gfx::draw_gpu_particles_mirror();
             self.effects
                 .draw_mirror_prepared(effects, plan.eye, mirror_forward, fraction);
         }
@@ -1652,14 +1653,17 @@ impl Scene {
             exhaust.draw(pose, eye, exhaust_fraction, &self.shadow_material);
         }
         self.solid.set_terrain_wetness(0.0_f32);
-        self.effects.draw(
+        crate::gfx::draw_gpu_particles_opaque();
+        let submitted = self.effects.draw(
             effects,
             pose,
             eye,
             view_forward,
             fraction,
             view_distance.particles_distance(),
-        )
+        );
+        crate::gfx::draw_gpu_particles_translucent();
+        submitted
     }
 
     /// Draws a translucent ghost car at `pose` (no shadows, no collision, no damage mutation).

@@ -230,6 +230,7 @@ pub enum Setting {
     HdrUiNits,
     RtReflections,
     LensEffects,
+    ParticleQuality,
     CockpitFov,
     CockpitHeadMotion,
     Rumble,
@@ -674,6 +675,8 @@ pub struct Settings {
     pub rt_reflections: bool,
     #[serde(default = "default_true")]
     pub lens_effects: bool,
+    #[serde(default = "default_particle_quality")]
+    pub particle_quality: usize,
     #[serde(default = "default_cockpit_fov")]
     pub cockpit_fov: usize,
     #[serde(default = "default_cockpit_head_motion")]
@@ -757,6 +760,7 @@ impl Default for Settings {
             hdr_ui_nits: 0,
             rt_reflections: true,
             lens_effects: true,
+            particle_quality: default_particle_quality(),
             cockpit_fov: default_cockpit_fov(),
             cockpit_head_motion: default_cockpit_head_motion(),
             time_of_day: 0,
@@ -1517,6 +1521,11 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
                         COCKPIT_HEAD_MOTION_LEVELS.len(),
                     )),
                 },
+                Row {
+                    label: particle_quality_label(settings.language).to_owned(),
+                    value: Some(particle_quality_value(settings.particle_quality, settings.language).to_owned()),
+                    action: Some(Change(S::ParticleQuality, 3)),
+                },
                 open(0x1b4, P::GraphicsDetail),
                 back(),
             ]
@@ -1672,6 +1681,31 @@ pub fn lens_effects_label(language: usize) -> &'static str {
         3 => "Effetti lente",
         4 => "Linseneffekte",
         _ => "Lens Effects",
+    }
+}
+
+pub(crate) fn default_particle_quality() -> usize {
+    1
+}
+
+pub fn particle_quality_label(language: usize) -> &'static str {
+    match language {
+        1 => "Particules",
+        2 => "Partículas",
+        3 => "Particelle",
+        4 => "Partikel",
+        _ => "Particles",
+    }
+}
+
+pub fn particle_quality_value(index: usize, language: usize) -> &'static str {
+    match (index, language) {
+        (0, 1) => "Moyen (16k)",
+        (2, 1) => "Ultra (64k)",
+        (_, 1) => "Haut (32k)",
+        (0, _) => "Medium (16k)",
+        (2, _) => "Ultra (64k)",
+        _ => "High (32k)",
     }
 }
 

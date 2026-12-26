@@ -147,6 +147,20 @@ impl GpuState {
             p.current.dyn_verts = p.current.dyn_verts.saturating_add(self.staging.cpu_vertices.len() as u32);
         }
 
+        // Dispatch GPU particle compute pass strictly BEFORE the first 3D render pass.
+        if let Some(particles) = &mut self.particles {
+            let vp_h = self.surface.output_target.height;
+            let mirror_h = self
+                .render_targets
+                .iter()
+                .find_map(|rt| rt.as_ref().map(|r| r.color_tex.height))
+                .unwrap_or(256);
+            let ts_writes = profiler
+                .as_mut()
+                .and_then(|p| p.alloc_compute_span(ProfileSpanKind::ParticlesCompute));
+            particles.dispatch_compute(&self.queue, &mut encoder, vp_h, mirror_h, ts_writes);
+        }
+
         let mut passes = std::mem::take(&mut self.staging.passes);
         for pass in &passes {
             match pass.kind {
@@ -541,6 +555,34 @@ impl GpuState {
                                     None,
                                     Some((*first_index, *index_count)),
                                 ),
+                                DrawCmd::GpuParticles { pass_offset, mode } => {
+                                    if let Some(particles) = &self.particles {
+                                        particles.draw_into_pass(
+                                            &mut rpass,
+                                            &self.staging.scene_pass_bg,
+                                            *pass_offset,
+                                            *mode,
+                                        );
+                                        // Invalidate cached render state because particle pass binds its own pipeline/layout/IB.
+                                        last_pipeline = None;
+                                        last_layout = None;
+                                        last_pass_offset = None;
+                                        last_draw_offset = None;
+                                        last_vb = None;
+                                        last_tex_ptr = None;
+                                        last_mask_ptr = None;
+                                        last_rt_bound = false;
+                                        if let Some(p) = &mut profiler {
+                                            match pass.target {
+                                                TargetKind::Main => p.current.main_draws += 1,
+                                                TargetKind::RenderTarget(_) => {
+                                                    p.current.mirror_draws += 1
+                                                }
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
                                 DrawCmd::Dynamic2D { .. }
                                 | DrawCmd::ShadowDynamic { .. }
                                 | DrawCmd::ShadowStatic { .. } => continue,

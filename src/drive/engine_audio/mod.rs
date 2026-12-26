@@ -53,6 +53,7 @@ struct AudioTarget {
     listener_distance_m: AtomicU32,
     camera_profile: AtomicU32,
     audio_cut: AtomicU32,
+    underbody_spray: AtomicU32,
     transients: AtomicEngineTransients,
     tires: [AtomicU32; 4],
     impacts: ImpactCommands,
@@ -226,6 +227,7 @@ impl EngineAudio {
             listener_distance_m: AtomicU32::new(4.0_f32.to_bits()),
             camera_profile: AtomicU32::new(AudioCameraProfile::Exterior as u32),
             audio_cut: AtomicU32::new(0),
+            underbody_spray: AtomicU32::new(0),
             transients: AtomicEngineTransients::default(),
             tires: Default::default(),
             impacts: Default::default(),
@@ -279,6 +281,15 @@ impl EngineAudio {
     pub(super) fn set_camera_profile(&self, profile: AudioCameraProfile, cut: u32) {
         self.target.camera_profile.store(profile as u32, Relaxed);
         self.target.audio_cut.store(cut, Relaxed);
+    }
+
+    /// Publishes underbody gravel/mud impact intensity and wetness (0.0..1.0) without GPU readback.
+    pub(super) fn set_underbody_spray(&self, intensity: f32, wetness: f32) {
+        let i_u16 = (intensity.clamp(0.0, 1.0) * 65535.0).round() as u32;
+        let w_u16 = (wetness.clamp(0.0, 1.0) * 65535.0).round() as u32;
+        self.target
+            .underbody_spray
+            .store(i_u16 | (w_u16 << 16), Relaxed);
     }
 
     pub(super) fn update(
@@ -340,7 +351,92 @@ struct Renderer {
     acoustics: Option<acoustics::Renderer>,
     acoustic_pose: Option<acoustics::Pose>,
     camera_dsp: camera_dsp::CameraDsp,
+    underbody: UnderbodyCrackle,
     last_audio_cut: u32,
+}
+
+/// Allocation-free procedural gravel / wet mud underbody impact crackle.
+struct UnderbodyCrackle {
+    rng: u32,
+    lp_l: f32,
+    lp_r: f32,
+    hp_l: f32,
+    hp_r: f32,
+    env_l: f32,
+    env_r: f32,
+    smoothed_intensity: f32,
+}
+
+impl Default for UnderbodyCrackle {
+    fn default() -> Self {
+        Self {
+            rng: 0x5A3C_91F7,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            hp_l: 0.0,
+            hp_r: 0.0,
+            env_l: 0.0,
+            env_r: 0.0,
+            smoothed_intensity: 0.0,
+        }
+    }
+}
+
+impl UnderbodyCrackle {
+    #[inline]
+    fn rand01(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x as f32) * (1.0 / 4_294_967_296.0)
+    }
+
+    #[inline]
+    fn sample_pair(
+        &mut self,
+        target_intensity: f32,
+        wetness: f32,
+        sample_rate: f32,
+        paused: bool,
+    ) -> (f32, f32) {
+        let target = if paused { 0.0 } else { target_intensity.clamp(0.0, 1.0) };
+        let smooth = 1.0 - (-24.0 / sample_rate.max(1.0)).exp();
+        self.smoothed_intensity += (target - self.smoothed_intensity) * smooth;
+        if self.smoothed_intensity < 1e-4 && self.env_l < 1e-4 && self.env_r < 1e-4 {
+            return (0.0, 0.0);
+        }
+        let w = wetness.clamp(0.0, 1.0);
+        let rate_hz = 12.0 + 78.0 * self.smoothed_intensity;
+        let prob = (rate_hz / sample_rate.max(1.0)).clamp(0.0, 0.02);
+        if self.rand01() < prob {
+            self.env_l = (self.env_l + 0.35 + 0.65 * self.rand01()).min(1.0);
+        }
+        if self.rand01() < prob {
+            self.env_r = (self.env_r + 0.35 + 0.65 * self.rand01()).min(1.0);
+        }
+        let decay = (-((1.0 - w * 0.55) * 420.0 + 180.0) / sample_rate.max(1.0)).exp();
+        self.env_l *= decay;
+        self.env_r *= decay;
+
+        let n_l = self.rand01() * 2.0 - 1.0;
+        let n_r = self.rand01() * 2.0 - 1.0;
+        // Dry gravel: crisp 1.8-4.2 kHz rattle. Wet mud/water: duller 450-1100 Hz patter.
+        let lp_hz = 4200.0 + (1100.0 - 4200.0) * w;
+        let hp_hz = 1800.0 + (450.0 - 1800.0) * w;
+        let alpha_lp = (lp_hz * std::f32::consts::TAU / sample_rate.max(1.0)).clamp(0.01, 0.95);
+        let alpha_hp = (hp_hz * std::f32::consts::TAU / sample_rate.max(1.0)).clamp(0.005, 0.85);
+        self.lp_l += (n_l - self.lp_l) * alpha_lp;
+        self.lp_r += (n_r - self.lp_r) * alpha_lp;
+        self.hp_l += (self.lp_l - self.hp_l) * alpha_hp;
+        self.hp_r += (self.lp_r - self.hp_r) * alpha_hp;
+        let max_gain = calibration::spl_to_linear(calibration::UNDERBODY_GRAVEL_MAX_SPL_DB)
+            * self.smoothed_intensity;
+        let out_l = (self.lp_l - self.hp_l) * self.env_l * max_gain;
+        let out_r = (self.lp_r - self.hp_r) * self.env_r * max_gain;
+        (out_l, out_r)
+    }
 }
 
 impl Renderer {
@@ -381,6 +477,7 @@ impl Renderer {
             acoustics: Some(acoustics),
             acoustic_pose: None,
             camera_dsp: camera_dsp::CameraDsp::new(sample_rate),
+            underbody: UnderbodyCrackle::default(),
             last_audio_cut: target.audio_cut.load(Relaxed),
         })
     }
@@ -522,6 +619,9 @@ impl Renderer {
             )
         });
         let tire_step = BASE_FREQUENCY * (0.78 + 0.40 * ramp(speed, 0.0, 110.0)) / rate;
+        let ub_packed = target.underbody_spray.load(Relaxed);
+        let ub_intensity = f32::from(ub_packed as u16) * (1.0 / 65535.0);
+        let ub_wetness = f32::from((ub_packed >> 16) as u16) * (1.0 / 65535.0);
         for _ in 0..frames {
             let mut sound = self
                 .engine
@@ -532,6 +632,7 @@ impl Renderer {
             if let Some(tires) = &mut self.tires {
                 sound.tires = tires.sample(tire_step, tire_levels, self.tire_smoothing);
             }
+            let (ub_l, ub_r) = self.underbody.sample_pair(ub_intensity, ub_wetness, rate, paused);
             if let Some(acoustics) = acoustic.as_mut() {
                 let [fl, fr, rl, rr] = sound.tires;
                 let mut frame = [0.0; 8];
@@ -542,7 +643,7 @@ impl Renderer {
                     .map(|(impacts, routes)| impacts.mix_spatial(rate, routes, &mut frame))
                     .unwrap_or_default();
                 acoustics.frame(
-                    [sound.engine, sound.exhaust, fl, fr, rl, rr],
+                    [sound.engine, sound.exhaust, fl, fr, rl + ub_l, rr + ub_r],
                     reflections,
                     &mut frame,
                 );
@@ -630,6 +731,25 @@ mod tests {
     }
 
     #[test]
+    fn underbody_crackle_is_silent_when_idle_and_bounded_when_active() {
+        let mut crackle = UnderbodyCrackle::default();
+        for _ in 0..256 {
+            let (l, r) = crackle.sample_pair(0.0, 0.0, 48_000.0, false);
+            assert_eq!(l, 0.0);
+            assert_eq!(r, 0.0);
+        }
+        let max_lin = calibration::spl_to_linear(calibration::UNDERBODY_GRAVEL_MAX_SPL_DB) * 1.1;
+        let mut energy = 0.0_f32;
+        for _ in 0..4096 {
+            let (l, r) = crackle.sample_pair(1.0, 0.0, 48_000.0, false);
+            assert!(l.is_finite() && r.is_finite());
+            assert!(l.abs() <= max_lin && r.abs() <= max_lin);
+            energy += l.abs() + r.abs();
+        }
+        assert!(energy > 0.01, "expected audible underbody crackle impulses");
+    }
+
+    #[test]
     fn hot_swap_bank_transitions_without_nan_and_retires_old_bank() {
         let initial = synthetic_bank(BankConfig::default());
         let mut alt_config = BankConfig::default();
@@ -648,6 +768,7 @@ mod tests {
             listener_distance_m: AtomicU32::new(4.0_f32.to_bits()),
             camera_profile: AtomicU32::new(AudioCameraProfile::Exterior as u32),
             audio_cut: AtomicU32::new(0),
+            underbody_spray: AtomicU32::new(0),
             transients: AtomicEngineTransients::default(),
             tires: Default::default(),
             impacts: Default::default(),

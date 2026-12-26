@@ -252,6 +252,7 @@ impl DriveSession {
         self.sim.damage.set_damage_spec(self.scene.damage_spec());
         self.scene.sync_panel_collider();
         self.scene.reset_mirrors();
+        crate::gfx::reset_gpu_particles();
         self.camera.head_motion.reset();
         self.audio_fx.firework_sinks.clear();
         self.camera.orbit = camera::Orbit::default();
@@ -287,6 +288,12 @@ impl DriveSession {
                 audio.impacts(impacts);
             }
             audio.volume(if paused { 0.0 } else { race.effects() });
+            let (ub_int, ub_wet) = if paused {
+                (0.0, 0.0)
+            } else {
+                self.audio_fx.particles.underbody_spray()
+            };
+            audio.set_underbody_spray(ub_int, ub_wet);
             audio.update(
                 CarAudio::from(&self.sim.car),
                 self.audio_fx.exhaust.sound(),
@@ -309,6 +316,7 @@ pub(super) fn reset_replay_effects(
 ) {
     props.iter_mut().for_each(Prop::reset);
     particles.reset();
+    crate::gfx::reset_gpu_particles();
     scene.reset_exhaust();
     scene.panels_mut().reset();
     scene.sync_panel_collider();

@@ -22,6 +22,19 @@ impl WakeTrail {
         self.sample_timer = 0.0;
     }
 
+    pub(super) fn to_gpu_nodes(&self) -> (u32, [crate::gfx::GpuWakeNode; crate::gfx::MAX_GPU_WAKE_NODES]) {
+        let mut out = [crate::gfx::GpuWakeNode::default(); crate::gfx::MAX_GPU_WAKE_NODES];
+        let count = self.nodes.len().min(crate::gfx::MAX_GPU_WAKE_NODES);
+        let start = self.nodes.len().saturating_sub(count);
+        for (i, node) in self.nodes.iter().skip(start).enumerate() {
+            out[i] = crate::gfx::GpuWakeNode {
+                pos_speed: [node.position.x, node.position.y, node.position.z, node.speed],
+                fwd_age: [node.forward.x, node.forward.y, node.forward.z, node.age],
+            };
+        }
+        (count as u32, out)
+    }
+
     pub(super) fn update(&mut self, car: &Car) {
         for node in &mut self.nodes {
             node.age += STEP;

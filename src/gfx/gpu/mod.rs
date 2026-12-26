@@ -22,6 +22,7 @@ pub(crate) const SHADOW_CASCADES: u32 = 3;
 
 
 mod color;
+mod gpu_particles;
 mod hdr;
 mod init;
 mod layouts;
@@ -34,6 +35,15 @@ mod resources;
 mod shader_preproc;
 mod targets;
 
+pub use gpu_particles::{
+    GpuObstaclePrimitive, GpuParticleDrawMode, GpuParticleFrame, GpuSpawnEmitter, GpuWakeNode,
+    HEIGHT_RING_DIM, HEIGHT_RING_SPAN_M, HeightRingRect, MAX_GPU_OBSTACLES, MAX_GPU_WAKE_NODES,
+    PARTICLE_KIND_GLASS_SHARD, PARTICLE_KIND_GRASS_LEAF, PARTICLE_KIND_GRAVEL,
+    PARTICLE_KIND_MUD_CLUMP, PARTICLE_KIND_MUD_WATER_DROP, PARTICLE_KIND_PAINT_CHIP,
+    PARTICLE_KIND_SNOW_CHUNK, PARTICLE_KIND_SNOW_POWDER, PARTICLE_KIND_SOIL, PARTICLE_KIND_SPARK,
+    PARTICLE_KIND_WATER_DROP, PARTICLE_SIM_FLAG_ALLOW_LENS_SPLASH, ParticleQuality,
+    ParticleSimUniforms, pack_particle_meta,
+};
 pub use profiler::GpuProfileStats;
 use profiler::GpuProfiler;
 
@@ -294,6 +304,10 @@ enum DrawCmd {
         first_index: u32,
         index_count: u32,
     },
+    GpuParticles {
+        pass_offset: u32,
+        mode: GpuParticleDrawMode,
+    },
 }
 
 pub(super) struct RecordedPass {
@@ -548,6 +562,10 @@ pub(crate) struct GpuState {
 
     // CPU-simulated sponsor banners (dynamic vertex upload)
     cloth: Option<BannerBuffers>,
+
+    // GPU granular solid particle engine (Phase 2 compute + indirect draw)
+    particles: Option<gpu_particles::GpuParticleSystem>,
+    particle_quality: ParticleQuality,
 }
 
 struct BannerBuffers {
@@ -652,6 +670,30 @@ impl GpuState {
 
     pub fn clear_cloth_buffers(&mut self) {
         self.cloth = None;
+    }
+
+    pub fn particle_quality(&self) -> ParticleQuality {
+        self.particle_quality
+    }
+
+    pub fn set_particle_quality(&mut self, quality: ParticleQuality) {
+        self.particle_quality = quality;
+        if let Some(sys) = &mut self.particles {
+            sys.set_quality(&self.device, &self.queue, quality);
+        }
+    }
+
+    pub fn submit_gpu_particles_frame(&mut self, frame: GpuParticleFrame) {
+        self.ensure_3d_ready();
+        if let Some(sys) = &mut self.particles {
+            sys.queue_frame(frame);
+        }
+    }
+
+    pub fn reset_gpu_particles(&mut self) {
+        if let Some(sys) = &mut self.particles {
+            sys.queue_reset();
+        }
     }
 
 }

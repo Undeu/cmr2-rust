@@ -182,6 +182,7 @@ impl GpuState {
         sampler_shadow: &wgpu::Sampler,
         scene_post_layout: &wgpu::BindGroupLayout,
         scene_post_uniform_buf: &wgpu::Buffer,
+        lens_splash_buf: &wgpu::Buffer,
         tonemap_layout: &wgpu::BindGroupLayout,
         tonemap_uniform_buf: &wgpu::Buffer,
         linear_sampler: &wgpu::Sampler,
@@ -629,6 +630,10 @@ impl GpuState {
                     binding: 3,
                     resource: scene_post_uniform_buf.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: lens_splash_buf.as_entire_binding(),
+                },
             ],
         });
 
@@ -719,6 +724,7 @@ impl GpuState {
         );
         if self.post.targets_3d.is_some()
             && let Some(gpu_3d) = &self.pipelines.gpu_3d
+            && let Some(particles) = &self.particles
         {
             self.post.targets_3d = Some(Self::create_3d_targets(
                 &self.device,
@@ -735,6 +741,7 @@ impl GpuState {
                 &self.samplers.sampler_shadow,
                 &self.layouts.scene_post_layout,
                 &self.post.scene_post_uniform_buf,
+                &particles.lens_splash_buf,
                 &self.layouts.tonemap_layout,
                 &self.post.tonemap_uniform_buf,
                 &self.samplers.sampler_linear_clamp,

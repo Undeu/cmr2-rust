@@ -51,6 +51,9 @@ pub(super) const LIMITER_CRACK_PEAK_SPL_DB: f32 = 124.0;
 /// Niveau maximal par roue selon surface (~94 à 98 dB SPL à 1 m).
 pub(super) const TIRE_SURFACE_MAX_SPL_DB: f32 = 96.0;
 
+/// Crépitement gravier / boue sous caisse (~86 dB SPL max à 1 m).
+pub(super) const UNDERBODY_GRAVEL_MAX_SPL_DB: f32 = 86.0;
+
 /// Crête maximale d'impact décor (~122 dB SPL à 1 m).
 pub(super) const IMPACT_DECOR_MAX_SPL_DB: f32 = 122.0;
 

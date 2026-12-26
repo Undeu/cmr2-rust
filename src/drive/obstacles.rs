@@ -638,6 +638,8 @@ pub(super) struct Obstacles {
     brush_cells: HashMap<IVec2, Vec<usize>>,
     movable_faces: HashMap<usize, (Bounds, Vec<usize>)>,
     particle_tree: OnceLock<SceneryParticleTree>,
+    particle_primitives: Vec<(Vec3, crate::gfx::GpuObstaclePrimitive)>,
+    primitive_cells: HashMap<IVec2, Vec<usize>>,
 }
 
 impl Obstacles {
@@ -680,6 +682,46 @@ impl Obstacles {
 
     pub fn insert_trunk(&mut self, base: Vec3, height: f32, radius: f32) {
         self.insert_cylinder(base, height, radius, ObstacleKind::Fixed);
+        let top = base + Vec3::Y * height.max(0.5);
+        let prim = crate::gfx::GpuObstaclePrimitive {
+            obs_a: [base.x, base.y, base.z, radius.max(0.05)],
+            obs_b: [top.x, top.y, top.z, 0.35],
+        };
+        let idx = self.particle_primitives.len();
+        self.particle_primitives.push((base + Vec3::Y * (height * 0.5), prim));
+        let c = cell(base);
+        self.primitive_cells.entry(c).or_default().push(idx);
+    }
+
+    pub fn nearby_particle_primitives(
+        &self,
+        center: Vec3,
+        radius: f32,
+        max_count: usize,
+    ) -> Vec<crate::gfx::GpuObstaclePrimitive> {
+        if self.particle_primitives.is_empty() || max_count == 0 {
+            return Vec::new();
+        }
+        let r2 = radius * radius;
+        let min_c = cell(center - Vec3::splat(radius));
+        let max_c = cell(center + Vec3::splat(radius));
+        let mut hits: Vec<(f32, crate::gfx::GpuObstaclePrimitive)> = Vec::new();
+        for cx in min_c.x..=max_c.x {
+            for cz in min_c.y..=max_c.y {
+                if let Some(list) = self.primitive_cells.get(&ivec2(cx, cz)) {
+                    for &idx in list {
+                        let (pos, prim) = self.particle_primitives[idx];
+                        let d2 = pos.distance_squared(center);
+                        if d2 <= r2 {
+                            hits.push((d2, prim));
+                        }
+                    }
+                }
+            }
+        }
+        hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        hits.truncate(max_count);
+        hits.into_iter().map(|(_, p)| p).collect()
     }
 
     pub fn insert_shrub(&mut self, prop: usize, base: Vec3, height: f32, radius: f32) {
@@ -772,6 +814,50 @@ impl Obstacles {
                 .or_insert((Bounds::EMPTY, Vec::new()));
             *bounds = bounds.merge(triangle.bounds);
             faces.push(index);
+        }
+        if kind == ObstacleKind::Fixed
+            && billboard_anchor.is_none()
+            && trunk_center.is_none()
+            && triangle.normal.y.abs() < 0.72
+        {
+            let half = (triangle.bounds.max - triangle.bounds.min) * 0.5;
+            if half.y > 0.25 && half.x.max(half.z) < 6.0 && half.y < 8.0 {
+                let center = (triangle.bounds.min + triangle.bounds.max) * 0.5;
+                let c = cell(center);
+                let bucket = self.primitive_cells.entry(c).or_default();
+                // Merge nearby wall faces into one compact box per cell to avoid flooding the 16-slot GPU list.
+                let merged = bucket.iter().copied().find_map(|pi| {
+                    let (_, prim) = self.particle_primitives[pi];
+                    (prim.obs_a[3] < 0.0
+                        && Vec3::from_array([prim.obs_a[0], prim.obs_a[1], prim.obs_a[2]])
+                            .distance_squared(center)
+                            < 4.0)
+                        .then_some(pi)
+                });
+                if let Some(pi) = merged {
+                    let (_, prim) = &mut self.particle_primitives[pi];
+                    let old_c = Vec3::from_array([prim.obs_a[0], prim.obs_a[1], prim.obs_a[2]]);
+                    let old_h = Vec3::from_array([prim.obs_b[0], prim.obs_b[1], prim.obs_b[2]]);
+                    let min_p = (old_c - old_h).min(triangle.bounds.min);
+                    let max_p = (old_c + old_h).max(triangle.bounds.max);
+                    let nc = (min_p + max_p) * 0.5;
+                    let nh = ((max_p - min_p) * 0.5).max(Vec3::splat(0.1));
+                    prim.obs_a = [nc.x, nc.y, nc.z, -1.0];
+                    prim.obs_b = [nh.x, nh.y, nh.z, 0.35];
+                    self.particle_primitives[pi].0 = nc;
+                } else {
+                    let nh = half.max(Vec3::splat(0.1));
+                    let pi = self.particle_primitives.len();
+                    self.particle_primitives.push((
+                        center,
+                        crate::gfx::GpuObstaclePrimitive {
+                            obs_a: [center.x, center.y, center.z, -1.0],
+                            obs_b: [nh.x, nh.y, nh.z, 0.35],
+                        },
+                    ));
+                    bucket.push(pi);
+                }
+            }
         }
         self.faces.push(ObstacleFace {
             triangle,

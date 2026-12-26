@@ -65,21 +65,12 @@ use super::*;
             car.tire_contacts.map(|contact| contact.surface),
             [SHALLOW_WATER, DEEP_WATER, SHALLOW_WATER, DEEP_WATER]
         );
-        let shallow = effects
-            .particles
-            .iter()
-            .find(|p| p.texture == SPRAY)
-            .unwrap();
-        let deep = effects
-            .particles
-            .iter()
-            .find(|p| p.texture == SPLASH)
-            .unwrap();
-        assert!(shallow.position.x > 0.0 && deep.position.x < 0.0);
-        assert!(deep.size > shallow.size * 1.8);
-        assert!(effects.particles.iter().any(|p| p.motion == Motion::Drop));
+        assert!(effects.gpu_pending_count() > 20, "water contacts should emit GPU spray droplets");
+        assert!(effects.pending_gpu_emitters.iter().any(|e| e.pos_count[0] > 0.0));
+        assert!(effects.pending_gpu_emitters.iter().any(|e| e.pos_count[0] < 0.0));
         assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::WaterMist));
         assert!(effects.marks.is_empty());
+        effects.pending_gpu_emitters.clear();
         effects.particles.clear();
         effects.smoke.clear();
         car.suspension_contacts
@@ -89,6 +80,7 @@ use super::*;
             effects.tick(&car, &terrain, car.position, true, None);
         }
         assert!(effects.particles.is_empty());
+        assert_eq!(effects.gpu_pending_count(), 0);
         assert!(effects.smoke.is_empty());
     }
 
@@ -97,23 +89,41 @@ use super::*;
         let (_, _, effects) = roll(13, 21, Weather::Clear);
         assert!(
             effects
-                .particles
+                .pending_gpu_emitters
                 .iter()
-                .any(|p| (GRAVEL..LEAF).contains(&p.texture))
+                .any(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_GRAVEL)
         );
         assert!(
             effects
-                .particles
+                .pending_gpu_emitters
                 .iter()
-                .any(|p| (LEAF..SPRAY).contains(&p.texture))
+                .any(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_GRASS_LEAF)
         );
         assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::GravelDust));
         let (_, _, effects) = roll(MUD, SNOW_BANK, Weather::Snow(0.8));
         assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::MudMist));
         assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::SnowPlume));
+        assert!(
+            effects
+                .pending_gpu_emitters
+                .iter()
+                .any(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_MUD_CLUMP)
+        );
+        assert!(
+            effects
+                .pending_gpu_emitters
+                .iter()
+                .any(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_SNOW_POWDER)
+        );
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Flake));
         let (_, _, effects) = roll(ASPHALT, 26, Weather::Rain(0.8));
         assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::WaterMist));
+        assert!(
+            effects
+                .pending_gpu_emitters
+                .iter()
+                .any(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_WATER_DROP)
+        );
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Streak));
         assert!(effects.particles.iter().any(|p| p.motion == Motion::Ground));
         assert_eq!(Weather::from_menu(6, false), Weather::Rain(1.0));
@@ -178,8 +188,7 @@ use super::*;
         for _ in 0..30 {
             effects.wheel_effects(&car, &terrain);
         }
-        assert!(effects.particles.iter().any(|p| p.motion == Motion::Chip));
-        assert!(effects.particles.iter().any(|p| p.motion == Motion::Bounce));
+        assert!(effects.gpu_pending_count() > 20);
         assert!(effects.smoke.iter().any(|s| s.kind == SmokeKind::GravelDust));
         let mut sides = [0; 2];
         for puff in &effects.smoke {
@@ -431,7 +440,9 @@ use super::*;
         let blocked = sidewall_spray_rate(longitudinal, lateral, 0.0, 1.0);
         assert!(blocked > 20.0);
         assert!(sidewall_spray_rate(longitudinal, lateral, 18.0, 1.0) < blocked * 0.25);
+        // Threshold lowered to ~12°: atan2(4, 20) ≈ 11.31° stays 0, atan2(6, 20) ≈ 16.70° emits!
         assert_eq!(sidewall_spray_rate(20.0, 4.0, 0.0, 1.0), 0.0);
+        assert!(sidewall_spray_rate(20.0, 6.0, 0.0, 1.0) > 0.0);
 
         for direction in [Vec3::X, -Vec3::X] {
             let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::FINLAND));
@@ -566,14 +577,13 @@ use super::*;
         for _ in 0..2 {
             effects.impact(&car, &terrain, hit, 18.0, true);
         }
-        assert_eq!(
-            effects
-                .particles
-                .iter()
-                .filter(|p| p.texture == GLASS)
-                .count(),
-            22
-        );
+        let glass_count: u32 = effects
+            .pending_gpu_emitters
+            .iter()
+            .filter(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_GLASS_SHARD)
+            .map(|e| e.pos_count[3].to_bits())
+            .sum();
+        assert_eq!(glass_count, 40);
         assert_eq!(effects.broken_windows(), [true, false, false, false]);
         assert!(!effects.smoke.is_empty());
         for _ in 0..192 {
@@ -604,6 +614,9 @@ use super::*;
         effects.reset();
         assert_eq!(effects.broken_windows(), [false; 4]);
         assert!(effects.particles.is_empty());
+        assert_eq!(effects.gpu_pending_count(), 0);
+        assert_eq!(effects.gpu_cursor(), 0);
+        assert!(effects.pending_gpu_reset);
         assert!(effects.smoke.is_empty());
         assert!(effects.rockets.is_empty());
     }
@@ -671,32 +684,51 @@ use super::*;
         effects.impact(&car, &terrain, hit, 12.0, false);
 
         let sparks: Vec<_> = effects
-            .particles
+            .pending_gpu_emitters
             .iter()
-            .filter(|p| p.texture == SPARK)
+            .filter(|e| (e.params_b[1].to_bits() & 0xF) == PARTICLE_KIND_SPARK)
             .collect();
         assert!(!sparks.is_empty());
-        for p in sparks {
-            assert_eq!(p.motion, Motion::Spark);
-            assert!(p.size <= 0.025, "spark size too large: {}", p.size);
-            let mut end = Particle {
-                age: p.life,
-                position: p.position,
-                previous: p.previous,
-                velocity: p.velocity,
-                size: p.size,
-                growth: p.growth,
-                life: p.life,
-                texture: p.texture,
-                color: p.color,
-                ground_tint: p.ground_tint,
-                motion: p.motion,
-                spin: p.spin,
-            };
-            assert!(end.rendered_size() >= 0.0, "spark rendered_size inverted");
-            end.age = p.life * 0.5;
-            assert!(end.rendered_size() >= 0.0);
+        for em in sparks {
+            assert!(em.params_a[1] <= 0.025, "spark size too large: {}", em.params_a[1]);
+            assert!(em.color_alpha[3] >= 2800.0, "spark initial temperature must be blackbody Kelvin, got {}", em.color_alpha[3]);
+            assert!(em.params_a[2] > 0.0 && em.params_a[3] >= em.params_a[2]);
         }
+    }
+
+    #[test]
+    fn gpu_frame_preserves_emitters_on_pause_and_resets_cursor_cleanly() {
+        let (terrain, car, axles) = strip(13, 13);
+        let obstacles = Obstacles::default();
+        let mut effects = Effects::new(Weather::Clear, None, false, Some(Stage::FINLAND));
+        effects.emit_panel_sparks(Vec3::Y, Vec3::Y, Vec3::Z * 10.0, 1.0);
+        let pending_before = effects.gpu_pending_count();
+        assert!(pending_before > 0);
+        assert!(effects.gpu_cursor() > 0);
+
+        // First call with dt == 0.0 (pause): must NOT consume/drop pending emitters!
+        let paused_frame = effects.take_gpu_frame(
+            &car,
+            &terrain,
+            &obstacles,
+            axles,
+            Vec3::new(0.0, 2.0, -6.0),
+            Vec3::Y,
+            Vec3::Y,
+            0.9,
+            16.0 / 9.0,
+            false,
+            0.0,
+        );
+        assert!(paused_frame.emitters.is_empty());
+        assert_eq!(paused_frame.uniforms.dt_time_flags[0], 0.0);
+        assert_eq!(effects.gpu_pending_count(), pending_before);
+
+        // Reset clears cursor and sets reset flag.
+        effects.reset();
+        assert_eq!(effects.gpu_cursor(), 0);
+        assert_eq!(effects.gpu_pending_count(), 0);
+        assert!(effects.pending_gpu_reset);
     }
 
     #[test]
