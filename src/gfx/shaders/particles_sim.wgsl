@@ -417,6 +417,7 @@ fn apply_bounce(
     radius: f32,
     kind: u32,
     restitution: f32,
+    is_ground: bool,
 ) {
     let rel = *vel - surf_vel;
     let vn = dot(rel, hit_n);
@@ -424,36 +425,44 @@ fn apply_bounce(
         return;
     }
     if (kind == KIND_WATER_DROP || kind == KIND_MUD_WATER_DROP) {
-        *age = life;
+        if (is_ground) {
+            *age = life;
+        } else {
+            let tang = rel - hit_n * vn;
+            *vel = surf_vel + tang * 0.65 - hit_n * (vn * 0.12);
+            *pos = hit_pt + hit_n * (radius + 0.005);
+        }
         return;
     }
     if (kind == KIND_MUD_CLUMP) {
         // Mud clumps splat and stick instead of bouncing like marbles.
         let tang = rel - hit_n * vn;
-        *vel = surf_vel + tang * 0.18 - hit_n * (vn * restitution);
-        *pos = hit_pt + hit_n * (radius * 0.55);
-        *age = max(*age, life * 0.80);
+        *vel = surf_vel + tang * (select(0.45, 0.16, is_ground)) - hit_n * (vn * restitution);
+        *pos = hit_pt + hit_n * (radius * 0.65);
+        if (is_ground && *age > 0.14) {
+            *age = max(*age, life * 0.72);
+        }
         return;
     }
     if (kind == KIND_SNOW_CHUNK || kind == KIND_SNOW_POWDER) {
         let tang = rel - hit_n * vn;
-        *vel = surf_vel + tang * 0.30 - hit_n * (vn * min(restitution, 0.14));
+        *vel = surf_vel + tang * 0.38 - hit_n * (vn * min(restitution, 0.16));
         *pos = hit_pt + hit_n * radius;
-        if (abs(vn) < 1.2) {
-            *age = max(*age, life * 0.85);
+        if (is_ground && abs(vn) < 1.0 && *age > 0.18) {
+            *age = max(*age, life * 0.78);
         }
         return;
     }
     // Gravel, soil, glass, paint, sparks: crisp elastic/semi-elastic bounce.
-    let min_thresh = select(0.75, 0.45, kind == KIND_SPARK);
-    if (-vn < min_thresh) {
+    let min_thresh = select(0.55, 0.35, kind == KIND_SPARK);
+    if (is_ground && -vn < min_thresh && *age > 0.18) {
         *age = life;
         return;
     }
     let tang = rel - hit_n * vn;
-    let friction = select(0.56, 0.72, kind == KIND_SPARK);
+    let friction = select(0.58, 0.74, kind == KIND_SPARK);
     *vel = surf_vel + tang * friction - hit_n * (vn * restitution);
-    *pos = hit_pt + hit_n * (radius + 0.004);
+    *pos = hit_pt + hit_n * (radius + 0.006);
 }
 
 fn try_record_lens_splash(pos: vec3<f32>, kind: u32, col_rgb: vec3<f32>, radius_m: f32) {
@@ -581,22 +590,24 @@ fn cs_particle_sim(@builtin(global_invocation_id) gid: vec3<u32>) {
     let spin_sign = select(-1.0, 1.0, ((packed >> 20u) & 1u) == 0u);
     rot += spin_sign * clamp(spd * 0.95, 1.5, 14.0) * dt;
 
-    // 1. Terrain collision from toroidal TerrainHeightRing.
-    if (inside_ring && pos.y - radius <= ground_h && ground_h > -900.0) {
+    // 1. Terrain collision from toroidal TerrainHeightRing (short grace window so wheel ejections clear the patch).
+    if (age > 0.05 && inside_ring && pos.y - radius <= ground_h && ground_h > -900.0) {
         let hit_pt = vec3<f32>(pos.x, ground_h, pos.z);
-        apply_bounce(&vel, &pos, &age, life, hit_pt, ground_n, vec3<f32>(0.0), radius, kind, restitution);
+        apply_bounce(&vel, &pos, &age, life, hit_pt, ground_n, vec3<f32>(0.0), radius, kind, restitution, true);
     }
 
-    // 2. Analytic vehicle SDF + 4 wheels + 4 mudflap planes.
-    let p_local = (u_sim.car_inv_mat * vec4<f32>(pos, 1.0)).xyz;
-    if (abs(p_local.x) < 1.6 && abs(p_local.y) < 1.5 && abs(p_local.z) < 2.8) {
-        let sd = sd_vehicle_local(p_local);
-        if (sd < radius) {
-            let n_local = sd_vehicle_normal(p_local);
-            let n_world = safe_axis((u_sim.car_fwd_mat * vec4<f32>(n_local, 0.0)).xyz);
-            let hit_local = p_local - n_local * sd;
-            let hit_world = (u_sim.car_fwd_mat * vec4<f32>(hit_local, 1.0)).xyz;
-            apply_bounce(&vel, &pos, &age, life, hit_world, n_world, u_sim.car_vel_speed.xyz, radius, kind, restitution);
+    // 2. Analytic vehicle SDF + 4 wheels + 4 mudflap planes (skip right after tire spawn).
+    if (age > 0.08) {
+        let p_local = (u_sim.car_inv_mat * vec4<f32>(pos, 1.0)).xyz;
+        if (abs(p_local.x) < 1.5 && abs(p_local.y) < 1.4 && abs(p_local.z) < 2.6) {
+            let sd = sd_vehicle_local(p_local);
+            if (sd < radius) {
+                let n_local = sd_vehicle_normal(p_local);
+                let n_world = safe_axis((u_sim.car_fwd_mat * vec4<f32>(n_local, 0.0)).xyz);
+                let hit_local = p_local - n_local * sd;
+                let hit_world = (u_sim.car_fwd_mat * vec4<f32>(hit_local, 1.0)).xyz;
+                apply_bounce(&vel, &pos, &age, life, hit_world, n_world, u_sim.car_vel_speed.xyz, radius, kind, restitution, false);
+            }
         }
     }
 
@@ -616,7 +627,7 @@ fn cs_particle_sim(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (d < oa.w + radius) {
                 let n = safe_axis(diff);
                 let hit_pt = closest + n * oa.w;
-                apply_bounce(&vel, &pos, &age, life, hit_pt, n, vec3<f32>(0.0), radius, kind, min(restitution, ob.w));
+                apply_bounce(&vel, &pos, &age, life, hit_pt, n, vec3<f32>(0.0), radius, kind, min(restitution, ob.w), false);
             }
         } else {
             // AABB: center=oa.xyz, half=ob.xyz, rest=ob.w
@@ -639,7 +650,7 @@ fn cs_particle_sim(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                 }
                 let clamped = clamp(rel, -half_e, half_e) + oa.xyz;
-                apply_bounce(&vel, &pos, &age, life, clamped, n, vec3<f32>(0.0), radius, kind, min(restitution, ob.w));
+                apply_bounce(&vel, &pos, &age, life, clamped, n, vec3<f32>(0.0), radius, kind, min(restitution, ob.w), false);
             }
         }
     }

@@ -382,7 +382,7 @@ impl Effects {
                 if depth > 0.1 {
                     self.recent_splash = self.recent_splash.max((0.55 + depth * 1.4).min(1.0));
                 }
-                let w_count = (count as u32 * 4).clamp(0, 64);
+                let w_count = ((count as u32 + 2) * 8).clamp(0, 64);
                 if w_count > 0 {
                     let lift = 0.8 + (speed / 20.0).clamp(0.2, 1.6) * (2.2 + depth * 16.0);
                     // Rear curtain
@@ -419,8 +419,8 @@ impl Effects {
                 self.underbody_accum += ((w_count as f32) / 36.0).clamp(0.0, 0.45);
                 self.underbody_wet_accum += ((w_count as f32) / 36.0).clamp(0.0, 0.45);
             } else if material == Surface::Hard && id != ICE {
-                if wetness > 0.02 && count > 0 {
-                    let spray_c = ((count as f32 * 2.2 * wetness).round() as u32).min(40);
+                if wetness > 0.02 && speed > 2.5 {
+                    let spray_c = (((count as f32 + 0.8) * 6.0 * wetness).round() as u32).min(48);
                     self.gpu_ring.push_surface_burst(
                         &mut self.pending_gpu_emitters,
                         effective_kind,
@@ -440,11 +440,16 @@ impl Effects {
                 }
             } else {
                 // 1. Longitudinal rear jet (under mudflap / tangent to tire).
-                let jet_base = (chip_count as u32).saturating_add(count as u32);
-                let brake_boost = if hard_brake { 1.45 } else { 1.0 };
-                let jet_count = ((jet_base as f32) * brake_boost * if is_rear { 1.2 } else { 0.85 })
+                let speed_floor = if speed > 5.0 {
+                    ((speed - 4.0) * 0.25 * load).clamp(0.0, 5.0)
+                } else {
+                    0.0
+                };
+                let jet_base = (chip_count as f32 + count as f32 + speed_floor) * 4.5;
+                let brake_boost = if hard_brake { 1.55 } else { 1.0 };
+                let jet_count = (jet_base * brake_boost * if is_rear { 1.35 } else { 0.90 })
                     .round() as u32;
-                let jet_count = jet_count.min(48);
+                let jet_count = jet_count.min(64);
                 if jet_count > 0 {
                     let throw_sign = if -tread_speed
                         + longitudinal_speed * (1.0 - tread_speed.abs() / 3.0).max(0.0)
@@ -456,24 +461,24 @@ impl Effects {
                     };
                     let throw_dir = contact.patch_forward * throw_sign;
                     let throw_speed =
-                        (0.32 * tread_speed.abs() + 0.48 * longitudinal_slip + 0.14 * speed)
-                            .clamp(1.2, 24.0);
-                    let outlet = wheel_outlet(terrain, position + throw_dir * 0.28);
+                        (0.32 * tread_speed.abs() + 0.48 * longitudinal_slip + 0.16 * speed)
+                            .clamp(2.2, 24.0);
+                    let outlet = wheel_outlet(terrain, position + throw_dir * 0.36 + wheel_out * 0.10 + normal * 0.12);
                     let vel = throw_dir * throw_speed
-                        + wheel_out * 0.45
-                        + normal * (1.45 + throw_speed * 0.12);
+                        + wheel_out * 0.65
+                        + normal * (2.4 + throw_speed * 0.15);
                     self.gpu_ring.push_surface_burst(
                         &mut self.pending_gpu_emitters,
                         effective_kind,
                         wetness,
                         outlet,
                         vel,
-                        (2.0 + throw_speed * 0.22).min(6.0),
+                        (2.4 + throw_speed * 0.24).min(6.4),
                         throw_dir,
-                        0.15,
+                        0.18,
                         grain_color,
                         jet_count,
-                        0.026,
+                        0.030,
                         gravel_size_scale,
                     );
                     let u_contrib = ((jet_count as f32) / 56.0 * load).clamp(0.0, 0.35);
@@ -498,8 +503,8 @@ impl Effects {
                         lat_dir,
                         0.16,
                         grain_color,
-                        (sidewall_count as u32 * 2).min(48),
-                        0.028,
+                        (sidewall_count as u32 * 5).min(64),
+                        0.032,
                         gravel_size_scale,
                     );
                 }

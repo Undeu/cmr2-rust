@@ -73,8 +73,8 @@ fn blackbody_radiance(kelvin: f32) -> vec3<f32> {
         ),
         smoothstep(0.0, 0.48, t),
     );
-    // Stefan-Boltzmann inspired HDR scaling (triggers bloom naturally above 1.0).
-    let intensity = mix(0.65, 28.0, pow(t, 2.6));
+    // Stefan-Boltzmann inspired HDR scaling (crisp amber/white bloom without blowing out frame).
+    let intensity = mix(0.45, 7.8, pow(t, 2.4));
     return col * intensity;
 }
 
@@ -145,10 +145,10 @@ fn vs_opaque(
     let base_r = max(p.meta_rot.x, 0.002) * shrink;
     let dist = max(length(center - u_pass.camera_pos.xyz), 0.25);
     let vp_h = max(f32(u_render.params.w), 360.0);
-    // Anti-shimmer minimum screen size (~1.15 px).
-    let min_world_r = dist * (1.15 / vp_h);
+    // Anti-shimmer minimum screen size (~1.75 px) so airborne gravel stays readable at chase distance.
+    let min_world_r = dist * (1.75 / vp_h);
     let draw_r = max(base_r, min_world_r);
-    let subpx_fade = clamp(base_r / max(min_world_r, 1e-5), 0.28, 1.0);
+    let subpx_fade = clamp(base_r / max(min_world_r, 1e-5), 0.42, 1.0);
 
     let rot_axis = safe_normalize(vec3<f32>(
         hash_u32(seed ^ 0x111u) * 2.0 - 1.0,
@@ -258,7 +258,7 @@ fn vs_translucent(
     let dist = max(length(to_cam), 0.25);
     let cam_dir = to_cam / dist;
     let vp_h = max(f32(u_render.params.w), 360.0);
-    let min_r = dist * (select(1.1, 1.35, kind == KIND_SPARK) / vp_h);
+    let min_r = dist * (select(1.4, 1.05, kind == KIND_SPARK) / vp_h);
     let r_w = max(base_r, min_r);
 
     // Velocity-stretched billboard oriented along motion vector with energy conservation.
@@ -275,8 +275,8 @@ fn vs_translucent(
         if (vp_len > 0.5) {
             axis_v = v_perp / vp_len;
             axis_u = safe_normalize(cross(axis_v, cam_dir));
-            let stretch_s = select(0.022, 0.036, kind == KIND_SPARK);
-            stretch = clamp(1.0 + vp_len * stretch_s / max(r_w, 0.015), 1.0, select(5.5, 9.0, kind == KIND_SPARK));
+            let stretch_s = select(0.025, 0.020, kind == KIND_SPARK);
+            stretch = clamp(1.0 + vp_len * stretch_s / max(r_w, 0.012), 1.0, select(6.0, 6.5, kind == KIND_SPARK));
         }
     } else if (kind == KIND_SNOW_POWDER) {
         let s_ang = sin(p.meta_rot.y);
@@ -288,7 +288,7 @@ fn vs_translucent(
     }
 
     let r_h = r_w * stretch;
-    let energy_keep = 1.0 / sqrt(stretch);
+    let energy_keep = select(1.0 / sqrt(stretch), 1.0 / stretch, kind == KIND_SPARK);
     let w_pos = center + axis_u * (corner.x * r_w) + axis_v * (corner.y * r_h);
 
     let clip = u_pass.view_proj * vec4<f32>(w_pos, 1.0);
@@ -316,7 +316,7 @@ fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
     if (r2 >= 1.0) {
         discard;
     }
-    let soft = pow(max(1.0 - r2, 0.0), select(1.4, 2.2, kind == KIND_SPARK));
+    let soft = pow(max(1.0 - r2, 0.0), select(1.25, 3.0, kind == KIND_SPARK));
 
     // HDR blackbody spark driven by GPU-simulated temperature (3000K -> 1800K -> 900K).
     if (kind == KIND_SPARK) {

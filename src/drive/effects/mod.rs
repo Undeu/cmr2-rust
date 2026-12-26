@@ -24,7 +24,7 @@ use crate::drive::{
 const MAX_PARTICLES: usize = 2000;
 const MAX_SMOKE: usize = 2600;
 const MAX_WAKE_NODES: usize = 64;
-const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.65;
+const FINLAND_GRAVEL_SIZE_SCALE: f32 = 0.78;
 // The shared draw buffer allows 12,000 indices in one submission.
 const QUADS_PER_BATCH: usize = 2000;
 const MAX_MARKS: usize = 4096;
@@ -512,8 +512,8 @@ impl Effects {
             car_inv_mat: car_inv.to_cols_array_2d(),
             car_fwd_mat: car_fwd.to_cols_array_2d(),
             car_vel_speed: [car.velocity.x, car.velocity.y, car.velocity.z, car.velocity.length()],
-            car_box_center: [0.0, 0.48, 0.0, 0.14],
-            car_box_half: [0.84, 0.52, 1.92, 1.0],
+            car_box_center: [0.0, 0.62, 0.0, 0.14],
+            car_box_half: [0.76, 0.40, 1.85, 1.0],
             wheels,
             wake_pos_speed,
             wake_fwd_age,

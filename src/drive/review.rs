@@ -743,11 +743,11 @@ impl ReviewHarnesses {
                 };
                 particles.set_weather(init_weather);
                 for t in 0..140 {
-                    let ctrl = if !is_sweden && !is_uk && shot_idx == 0 && t > 90 {
+                    let ctrl = if !is_sweden && !is_uk && shot_idx == 0 && t > 110 {
                         physics::Controls {
-                            accelerate: 0.75,
-                            steer: 0.45,
-                            handbrake: t < 112,
+                            accelerate: 1.0,
+                            steer: 0.42,
+                            handbrake: false,
                             ..Default::default()
                         }
                     } else {
@@ -816,14 +816,14 @@ impl ReviewHarnesses {
                             props,
                         }),
                     );
-                    if !is_sweden && !is_uk && shot_idx == 2 && local_f >= 24 {
+                    if !is_sweden && !is_uk && shot_idx == 2 && local_f >= 24 && local_f % 3 == 0 {
                         let pose = car.pose();
-                        let scrape_pos = pose.position + pose.rotation * vec3(0.75, 0.14, -1.0);
+                        let scrape_pos = pose.position + pose.rotation * vec3(0.75, 0.16, -1.0);
                         particles.emit_panel_sparks(
                             scrape_pos,
                             Vec3::Y,
                             car.velocity,
-                            1.0,
+                            0.35,
                         );
                     }
                 }

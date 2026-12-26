@@ -327,11 +327,11 @@ impl EmitterRing {
                 axis,
                 pos_radius,
                 water_rgb,
-                (0.45 + 0.35 * prof.water_fraction).clamp(0.35, 0.80),
-                s * 0.7,
-                s * 1.8,
+                (0.55 + 0.35 * prof.water_fraction).clamp(0.45, 0.88),
+                s * 0.85,
+                s * 2.1,
                 0.35,
-                0.95,
+                1.05,
                 PARTICLE_KIND_WATER_DROP,
                 0.0,
                 prof.wake_coupling,
@@ -380,9 +380,14 @@ impl EmitterRing {
 
         if fine_count > 0 {
             let fine_alpha = if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER {
-                0.68
+                0.86
             } else {
                 prof.gloss
+            };
+            let (f_min, f_max) = if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER {
+                (fine_min * 1.65, fine_max * 2.10)
+            } else {
+                (fine_min, fine_max)
             };
             if let Some(em) = self.make_emitter(
                 origin,
@@ -392,10 +397,10 @@ impl EmitterRing {
                 pos_radius * 1.15,
                 lin_rgb,
                 fine_alpha,
-                fine_min,
-                fine_max,
-                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 0.65 } else { 0.70 },
-                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 1.95 } else { 1.60 },
+                f_min,
+                f_max,
+                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 0.75 } else { 0.70 },
+                if prof.fine_kind == PARTICLE_KIND_SNOW_POWDER { 2.15 } else { 1.60 },
                 prof.fine_kind,
                 prof.restitution,
                 prof.wake_coupling,
@@ -456,8 +461,8 @@ impl EmitterRing {
             0.05,
             [1.0, 0.72, 0.25],
             3050.0,
-            0.009,
-            0.020,
+            0.005,
+            0.011,
             0.22,
             0.52,
             PARTICLE_KIND_SPARK,
