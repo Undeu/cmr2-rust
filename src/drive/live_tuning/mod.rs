@@ -675,8 +675,9 @@ impl LiveTuningSnapshot {
             {
                 car.position.y = car.position.y.max(ground.height + 0.18);
             }
+            let slow_or_paused = is_paused || car.horizontal_speed() < 0.6;
             for (wheel, strut) in car.wheels.iter_mut().zip(axles.wheels) {
-                if is_paused || car.horizontal_speed() < 0.6 {
+                if slow_or_paused {
                     wheel.travel = strut.static_travel;
                 }
                 wheel.speed *= 0.5;
