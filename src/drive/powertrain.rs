@@ -69,7 +69,7 @@ const CENTRE: [f32; 4] = [0.5, 0.5, -0.5, -0.5];
 const FRONT: [f32; 4] = [1.0, -1.0, 0.0, 0.0];
 const REAR: [f32; 4] = [0.0, 0.0, 1.0, -1.0];
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum DriveLayout {
     Awd,

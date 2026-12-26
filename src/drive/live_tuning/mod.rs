@@ -15,7 +15,7 @@ use super::{
     footprint::Profile as FootprintProfile,
     physics::Car,
     powertrain::{CentreDifferentialSpec, DriveLayout, ShiftProfile, TransmissionSpec},
-    suspension::{Axles, DamperSetup, GRAVITY, SprungCenterHeight},
+    suspension::{Axles, DamperSetup, SprungCenterHeight},
     terrain::Terrain,
 };
 

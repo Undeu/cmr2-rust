@@ -266,7 +266,7 @@ impl Car {
         vec3(off.x, off.y - dyn_y, off.z)
     }
 
-    pub(super) fn update_wheel_poses(&mut self, axles: Axles) {
+    pub(in crate::drive) fn update_wheel_poses(&mut self, axles: Axles) {
         self.wheel_poses = std::array::from_fn(|i| {
             let wheel = self.wheels[i];
             let mut pose = axles.wheels[i].pose(wheel.travel, self.steering);

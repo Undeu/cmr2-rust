@@ -2016,7 +2016,7 @@ pub(super) fn tick_and_draw(
         }
     } else {
         // Live Visualizer Panel
-        let vis_h = if compact { 134.0 } else { 154.0 }.min((body_bottom - y) * 0.40);
+        let vis_h = (if compact { 134.0_f32 } else { 154.0_f32 }).min((body_bottom - y) * 0.40);
         if draw_tab_visualizer(state, car, axles, ix, y, iw, vis_h, compact) {
             dirty = true;
         }
