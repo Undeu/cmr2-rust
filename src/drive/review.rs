@@ -816,14 +816,14 @@ impl ReviewHarnesses {
                             props,
                         }),
                     );
-                    if !is_sweden && !is_uk && shot_idx == 2 && local_f >= 24 && local_f % 3 == 0 {
+                    if !is_sweden && !is_uk && shot_idx == 2 && local_f >= 24 && local_f % 2 == 0 {
                         let pose = car.pose();
                         let scrape_pos = pose.position + pose.rotation * vec3(0.75, 0.16, -1.0);
                         particles.emit_panel_sparks(
                             scrape_pos,
                             Vec3::Y,
                             car.velocity,
-                            0.35,
+                            0.75,
                         );
                     }
                 }
@@ -1395,10 +1395,20 @@ impl ReviewHarnesses {
                 avg(&self.perf_present_ms),
             );
             if !self.perf_gpu_samples.is_empty() {
-                let n = self.perf_gpu_samples.len() as f64;
-                let s0 = self.perf_gpu_samples[0];
+                let ts_samples: Vec<&GpuProfileStats> = self
+                    .perf_gpu_samples
+                    .iter()
+                    .filter(|s| s.has_gpu_timestamps)
+                    .collect();
+                let s0 = ts_samples.first().copied().copied().unwrap_or(self.perf_gpu_samples[0]);
+                let sample_slice: Vec<GpuProfileStats> = if ts_samples.is_empty() {
+                    self.perf_gpu_samples.clone()
+                } else {
+                    ts_samples.into_iter().copied().collect()
+                };
+                let n = sample_slice.len() as f64;
                 let sum = |f: fn(&GpuProfileStats) -> f64| -> f64 {
-                    self.perf_gpu_samples.iter().map(f).sum::<f64>() / n
+                    sample_slice.iter().map(f).sum::<f64>() / n
                 };
                 let sh0 = sum(|s| s.shadow_c0_ms);
                 let sh1 = sum(|s| s.shadow_c1_ms);

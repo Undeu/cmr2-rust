@@ -478,7 +478,7 @@ impl Effects {
                         0.18,
                         grain_color,
                         jet_count,
-                        0.030,
+                        0.024,
                         gravel_size_scale,
                     );
                     let u_contrib = ((jet_count as f32) / 56.0 * load).clamp(0.0, 0.35);

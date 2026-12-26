@@ -91,14 +91,14 @@ pub(in crate::drive) fn agglomeration_profile(kind: SurfaceKind, wetness: f32) -
             coarse_kind: PARTICLE_KIND_MUD_CLUMP,
             fine_kind: PARTICLE_KIND_MUD_CLUMP,
             water_kind: PARTICLE_KIND_MUD_WATER_DROP,
-            size_scale: lerp(1.95, 2.70, ws),
+            size_scale: lerp(2.05, 2.85, ws),
             mass_scale: lerp(3.00, 4.20, ws),
             restitution: lerp(0.09, 0.05, ws),
             albedo_darken: lerp(0.62, 0.38, ws),
             gloss: lerp(0.65, 0.94, ws),
             drag_coeff: 0.24,
             wake_coupling: 0.05,
-            water_fraction: 0.32 + 0.34 * ws,
+            water_fraction: 0.28 + 0.28 * ws,
         },
         SurfaceKind::PackedSnow
         | SurfaceKind::GrainySnow
@@ -412,27 +412,28 @@ impl EmitterRing {
         }
 
         if water_count > 0 {
-            let drop_rgb = if prof.water_kind == PARTICLE_KIND_MUD_WATER_DROP {
+            let is_mud_drop = prof.water_kind == PARTICLE_KIND_MUD_WATER_DROP;
+            let drop_rgb = if is_mud_drop {
                 [
-                    (lin_rgb[0] * 1.15 + 0.10).min(0.45),
-                    (lin_rgb[1] * 1.08 + 0.08).min(0.36),
-                    (lin_rgb[2] * 0.95 + 0.05).min(0.28),
+                    (lin_rgb[0] * 0.95 + 0.04).min(0.24),
+                    (lin_rgb[1] * 0.85 + 0.03).min(0.18),
+                    (lin_rgb[2] * 0.72 + 0.02).min(0.12),
                 ]
             } else {
-                [0.62, 0.72, 0.80]
+                [0.54, 0.64, 0.72]
             };
             if let Some(em) = self.make_emitter(
                 origin,
-                base_vel * 1.08 + axis * 0.45,
+                base_vel * 1.06 + axis * 0.40,
                 vel_spread * 1.25,
                 axis,
                 pos_radius * 1.2,
                 drop_rgb,
-                0.56,
-                0.016,
-                0.042,
-                0.35,
-                0.88,
+                if is_mud_drop { 0.42 } else { 0.38 },
+                0.011,
+                if is_mud_drop { 0.026 } else { 0.028 },
+                0.32,
+                0.82,
                 prof.water_kind,
                 0.0,
                 0.78,
@@ -461,10 +462,10 @@ impl EmitterRing {
             0.05,
             [1.0, 0.72, 0.25],
             3050.0,
-            0.005,
-            0.011,
-            0.22,
-            0.52,
+            0.007,
+            0.014,
+            0.26,
+            0.56,
             PARTICLE_KIND_SPARK,
             0.56,
             0.12,
