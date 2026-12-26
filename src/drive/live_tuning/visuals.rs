@@ -1134,7 +1134,7 @@ fn draw_brakes_steering_visuals(
     );
 
     // Right: Steering Step-Response Curve (0..260ms)
-    let t90_ms = snap.steering_response_s * 2.3026 * 1000.0;
+    let t90_ms = snap.steering_response_s * std::f32::consts::LN_10 * 1000.0;
     draw_plot_frame(
         right_x,
         y,
@@ -1178,7 +1178,7 @@ fn draw_brakes_steering_visuals(
     draw_aa_polyline(&active_pts, 2.2, accent);
 
     // 90% marker
-    let t90_x = px + ((snap.steering_response_s * 2.3026) / t_max_s).clamp(0.0, 1.0) * pw;
+    let t90_x = px + ((snap.steering_response_s * std::f32::consts::LN_10) / t_max_s).clamp(0.0, 1.0) * pw;
     let y90 = py + 0.10 * ph;
     draw_line(t90_x, y90, t90_x, py + ph, 1.0, with_alpha(accent, 0.55));
     draw_circle(t90_x, y90, 3.0, COL_TEXT_HI);

@@ -2340,7 +2340,7 @@ pub(super) fn tick_and_draw(
                 };
                 let f_nm = snap.brake_torque_nm * (snap.front_brake_share_pct * 0.01);
                 let r_nm = snap.brake_torque_nm * (1.0 - snap.front_brake_share_pct * 0.01);
-                let t90 = snap.steering_response_s * 2.3026 * 1000.0;
+                let t90 = snap.steering_response_s * std::f32::consts::LN_10 * 1000.0;
                 draw_rounded_rect(content_x, cy + 2.0, content_w, 54.0, 5.0, COL_PLOT_BG);
                 draw_rounded_rect_lines(content_x, cy + 2.0, content_w, 54.0, 5.0, 1.0, COL_PLOT_BORDER);
                 draw_text(

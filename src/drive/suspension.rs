@@ -1377,9 +1377,8 @@ impl Strut {
         let sprung_load = (self.static_load - self.setup.unsprung_mass * GRAVITY).max(50.0);
         let spring = self.spring_motion(self.static_travel, motion);
         let ratio = spring.ratio.max(0.05);
-        self.preload = (sprung_load * self.hub_vertical_ratio(self.static_travel) / ratio
-            - self.spring_increment(spring.compression))
-        .max(10.0);
+        self.preload = sprung_load * self.hub_vertical_ratio(self.static_travel) / ratio
+            - self.spring_increment(spring.compression);
     }
 
     pub fn suspension_force(self, wheel: Wheel, anti_roll: f32) -> SuspensionForce {
