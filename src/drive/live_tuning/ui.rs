@@ -242,10 +242,10 @@ fn draw_slider_row(
     let label_w = if compact {
         w * 0.36
     } else {
-        (w * 0.31).clamp(165.0 * s, 235.0 * s)
+        (w * 0.31).clamp(160.0 * s, 220.0 * s)
     };
-    let delta_pill_w = if compact { 52.0 * s } else { 60.0 * s };
-    let val_area_w = if compact { 142.0 * s } else { 172.0 * s };
+    let delta_pill_w = if compact { 50.0 * s } else { 56.0 * s };
+    let val_area_w = if compact { 136.0 * s } else { 158.0 * s };
     let bar_x = x + label_w + 6.0 * s;
     let bar_w = (w - label_w - val_area_w - 12.0 * s).max(60.0 * s);
     let bar_h = 12.0 * s;
@@ -1593,16 +1593,16 @@ pub(super) fn tick_and_draw(
         (pw, ph, scale)
     } else {
         let base_w = if state.dock == DockMode::Compact {
-            560.0_f32
+            485.0_f32
         } else {
-            710.0_f32
+            610.0_f32
         };
         let max_w = if state.dock == DockMode::Compact {
-            sw * 0.45
+            sw * 0.35
         } else {
-            sw * 0.56
+            sw * 0.43
         };
-        let scale = (sh / 720.0).min(max_w / base_w).clamp(0.82, 3.0);
+        let scale = (sh / 720.0).min(max_w / base_w).clamp(0.80, 3.0);
         let pw = (base_w * scale).min(sw - 2.0 * margin);
         let ph = (sh - 2.0 * margin).max(400.0);
         (pw, ph, scale)
@@ -1698,7 +1698,7 @@ pub(super) fn tick_and_draw(
         DriveLayout::Fwd => "FWD",
     };
 
-    let close_w = 56.0 * s;
+    let close_w = 50.0 * s;
     let header_btn_h = 30.0 * s;
     let kpis = [
         ("PUISS", format!("{peak_hp:.0} ch")),
@@ -1707,8 +1707,8 @@ pub(super) fn tick_and_draw(
         ("VMAX", format!("{vmax:.0}")),
         ("TRANS", layout_lbl.to_owned()),
     ];
-    let chip_w_wide = 72.0 * s;
-    let chip_gap = 5.0 * s;
+    let chip_w_wide = 64.0 * s;
+    let chip_gap = 4.0 * s;
     let kpi_total_w = kpis.len() as f32 * chip_w_wide + (kpis.len() - 1) as f32 * chip_gap;
     let kpi_x_wide = ix + iw - close_w - 7.0 * s - kpi_total_w;
     let title_max_x = if !compact {
@@ -2550,10 +2550,10 @@ fn draw_torque_point_slider(
     let label_w = if compact {
         w * 0.36
     } else {
-        (w * 0.31).clamp(165.0 * s, 235.0 * s)
+        (w * 0.31).clamp(160.0 * s, 220.0 * s)
     };
-    let delta_pill_w = if compact { 52.0 * s } else { 60.0 * s };
-    let val_area_w = if compact { 142.0 * s } else { 172.0 * s };
+    let delta_pill_w = if compact { 50.0 * s } else { 56.0 * s };
+    let val_area_w = if compact { 136.0 * s } else { 158.0 * s };
     let bar_x = x + label_w + 6.0 * s;
     let bar_w = (w - label_w - val_area_w - 12.0 * s).max(60.0 * s);
     let bar_h = 12.0 * s;
