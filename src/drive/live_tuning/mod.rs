@@ -500,12 +500,11 @@ impl LiveTuningSnapshot {
     }
 
     pub(super) fn footprint_profile(&self) -> FootprintProfile {
-        FootprintProfile {
-            tread_width_m: self.tread_width_mm * 0.001,
-            crown_drop_m: self.crown_drop_mm * 0.001,
-            rubber_fraction: self.rubber_fraction_pct * 0.01,
-            ..FootprintProfile::for_tires(self.tires)
-        }
+        let mut p = FootprintProfile::for_tires(self.tires);
+        p.tread_width_m = self.tread_width_mm * 0.001;
+        p.crown_drop_m = self.crown_drop_mm * 0.001;
+        p.rubber_fraction = self.rubber_fraction_pct * 0.01;
+        p
     }
 
     /// Returns `(peak_hp_ch, peak_hp_rpm, peak_torque_nm, peak_torque_rpm)`.
