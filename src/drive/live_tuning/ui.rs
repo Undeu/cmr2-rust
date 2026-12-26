@@ -58,11 +58,6 @@ fn draw_text_right(text: &str, right_x: f32, y: f32, size: f32, color: Color) {
     draw_text(text, right_x - w, y, size, color);
 }
 
-fn draw_text_centered(text: &str, cx: f32, y: f32, size: f32, color: Color) {
-    let w = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
-    draw_text(text, cx - w * 0.5, y, size, color);
-}
-
 fn draw_text_fit(text: &str, x: f32, y: f32, max_w: f32, size: f32, color: Color) {
     let measured = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
     let eff = if measured > max_w && measured > 1.0 {
