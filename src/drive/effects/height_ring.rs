@@ -348,7 +348,7 @@ mod tests {
         let mut ring = TerrainHeightRing::default();
 
         // Initial fill updates the full 256×256 ring.
-        let r0 = ring.update(Vec3::new(-2.0, 120.0, -3.0), &terrain);
+        let r0 = ring.update(Vec3::new(-2.0, 120.0, -3.1), &terrain);
         assert!(!r0.is_empty());
         assert_eq!(ring.last_updated_cells, (DIM * DIM) as usize);
         let t = ring.sample_texel(vec2(10.0, -5.0));
@@ -357,12 +357,12 @@ mod tests {
         assert!(t[1] < 0.0, "positive +X slope should have negative normal.x");
 
         // No cell change -> zero uploads.
-        let r1 = ring.update(Vec3::new(-2.05, 120.0, -3.05), &terrain);
+        let r1 = ring.update(Vec3::new(-2.05, 120.0, -3.15), &terrain);
         assert!(r1.is_empty());
         assert_eq!(ring.last_updated_cells, 0);
 
         // Shift by 2 cells in +X -> only 2 × 256 cells updated!
-        let r2 = ring.update(Vec3::new(-2.0 + 2.0 * CELL_SIZE_M, 120.0, -3.0), &terrain);
+        let r2 = ring.update(Vec3::new(-2.0 + 2.0 * CELL_SIZE_M, 120.0, -3.1), &terrain);
         assert!(!r2.is_empty());
         assert_eq!(ring.last_updated_cells, (2 * DIM) as usize);
 

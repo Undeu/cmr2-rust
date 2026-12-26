@@ -383,7 +383,11 @@ use super::*;
     #[test]
     fn finland_scales_both_wheel_gravel_emitters() {
         for (stage, min_scale, max_scale) in [
-            (Some(Stage::FINLAND), 0.175, 0.525),
+            (
+                Some(Stage::FINLAND),
+                FINLAND_GRAVEL_SIZE_SCALE * 0.50,
+                FINLAND_GRAVEL_SIZE_SCALE * 1.50,
+            ),
             (Some(Stage::SWEDEN), 1.0, 1.0),
             (None, 1.0, 1.0),
         ] {

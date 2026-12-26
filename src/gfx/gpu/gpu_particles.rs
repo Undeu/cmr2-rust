@@ -419,30 +419,35 @@ impl GpuParticleSystem {
             ),
         });
 
-        let cs_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("particles-compute-layout"),
-            bind_group_layouts: &[
-                Some(&sim_uniform_layout),
-                Some(&spawn_layout),
-                Some(&sim_rw_layout),
-            ],
+        let cs_spawn_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particles-spawn-pipe-layout"),
+            bind_group_layouts: &[Some(&sim_uniform_layout), Some(&spawn_layout)],
+            immediate_size: 0,
+        });
+        let cs_sim_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particles-sim-pipe-layout"),
+            bind_group_layouts: &[Some(&sim_uniform_layout), None, Some(&sim_rw_layout)],
             immediate_size: 0,
         });
 
-        let make_cs = |label: &str, entry: &str| {
+        let make_cs = |label: &str, layout: &wgpu::PipelineLayout, entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
-                layout: Some(&cs_layout),
+                layout: Some(layout),
                 module: &sim_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
-        let cs_reset = make_cs("cs-particle-reset", "cs_particle_reset");
-        let cs_clear_args = make_cs("cs-particle-clear-args", "cs_particle_clear_args");
-        let cs_spawn = make_cs("cs-particle-spawn", "cs_particle_spawn");
-        let cs_sim = make_cs("cs-particle-sim", "cs_particle_sim");
+        let cs_reset = make_cs("cs-particle-reset", &cs_sim_layout, "cs_particle_reset");
+        let cs_clear_args = make_cs(
+            "cs-particle-clear-args",
+            &cs_sim_layout,
+            "cs_particle_clear_args",
+        );
+        let cs_spawn = make_cs("cs-particle-spawn", &cs_spawn_layout, "cs_particle_spawn");
+        let cs_sim = make_cs("cs-particle-sim", &cs_sim_layout, "cs_particle_sim");
 
         let rp_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("particles-render-pipe-layout"),
@@ -991,7 +996,6 @@ impl GpuParticleSystem {
                 });
                 cpass.set_pipeline(&self.cs_reset);
                 cpass.set_bind_group(0, &self.sim_uniform_bg, &[]);
-                cpass.set_bind_group(1, &self.spawn_bg, &[]);
                 cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
                 cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
                 self.needs_initial_reset = false;
@@ -1057,29 +1061,34 @@ impl GpuParticleSystem {
             );
         }
 
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("particles-compute-pass"),
-            timestamp_writes: ts_writes,
-        });
-        cpass.set_bind_group(0, &self.sim_uniform_bg, &[]);
-        cpass.set_bind_group(1, &self.spawn_bg, &[]);
-        cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
-
-        if do_reset {
-            cpass.set_pipeline(&self.cs_reset);
-            cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
-            self.needs_initial_reset = false;
+        if do_reset || (!is_paused && emitter_count > 0) {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("particles-reset-clear-spawn-pass"),
+                timestamp_writes: None,
+            });
+            cpass.set_bind_group(0, &self.sim_uniform_bg, &[]);
+            if do_reset {
+                cpass.set_pipeline(&self.cs_reset);
+                cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
+                cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
+                self.needs_initial_reset = false;
+            }
+            if !is_paused && emitter_count > 0 {
+                cpass.set_pipeline(&self.cs_spawn);
+                cpass.set_bind_group(1, &self.spawn_bg, &[]);
+                cpass.dispatch_workgroups(emitter_count as u32, 1, 1);
+            }
         }
 
         if !is_paused {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("particles-sim-pass"),
+                timestamp_writes: ts_writes,
+            });
+            cpass.set_bind_group(0, &self.sim_uniform_bg, &[]);
+            cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
             cpass.set_pipeline(&self.cs_clear_args);
             cpass.dispatch_workgroups(1, 1, 1);
-
-            if emitter_count > 0 {
-                cpass.set_pipeline(&self.cs_spawn);
-                cpass.dispatch_workgroups(emitter_count as u32, 1, 1);
-            }
-
             cpass.set_pipeline(&self.cs_sim);
             cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
         }

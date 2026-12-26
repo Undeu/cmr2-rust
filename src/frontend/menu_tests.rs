@@ -630,7 +630,7 @@ use super::*;
         };
         let rally = Selection::default();
         let adv = rows(Page::GraphicsAdvanced, &text, &legacy, &rally);
-        assert_eq!(adv.len(), 11);
+        assert_eq!(adv.len(), 12);
         assert!(matches!(adv[0].action, Some(Action::Change(Setting::AspectRatio, _))));
         assert!(matches!(adv[1].action, Some(Action::Change(Setting::Resolution, _))));
         assert!(matches!(adv[2].action, Some(Action::Change(Setting::View, _))));
@@ -655,6 +655,11 @@ use super::*;
         assert!(matches!(
             adv[8].action,
             Some(Action::Change(Setting::CockpitHeadMotion, 3))
+        ));
+        assert_eq!(adv[9].label, "Particules");
+        assert!(matches!(
+            adv[9].action,
+            Some(Action::Change(Setting::ParticleQuality, 3))
         ));
         assert_eq!(legacy.cockpit_fov_degrees(), 64);
         assert!((legacy.cockpit_fov_rad() - 64.0_f32.to_radians()).abs() < 1e-5);

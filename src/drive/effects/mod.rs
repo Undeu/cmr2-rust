@@ -72,7 +72,9 @@ const FILES: &[&str] = &[
     "skids_1",
 ];
 
+#[cfg(test)]
 const DUST: usize = 0;
+#[cfg(test)]
 const SNOW_CLOUD: usize = 8;
 const SNOW_SPRAY: usize = 9;
 const GRAVEL: usize = 10;
@@ -85,7 +87,9 @@ const RAIN: usize = 27;
 const SPLAT: usize = 28;
 const FLAKE: usize = 30;
 const SPARK: usize = 33;
+#[cfg(test)]
 const PAINT: usize = 34;
+#[cfg(test)]
 const GLASS: usize = 35;
 const SKID: usize = 36;
 const GRASS_TINT: Color = Color::new(0.43, 0.69, 0.23, 1.0);
@@ -252,6 +256,7 @@ struct WheelEmitter {
     mark: Option<Mark>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 enum WheelProjection {
     Wake(usize),
@@ -367,6 +372,7 @@ impl Effects {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_gpu_quality(&mut self, quality: ParticleQuality) {
         self.gpu_ring.set_capacity(quality.capacity());
         self.pending_gpu_emitters.clear();

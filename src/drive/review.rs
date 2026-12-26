@@ -736,8 +736,8 @@ impl ReviewHarnesses {
                 // Pre-accelerate car ~1.5s so each shot immediately starts at rally speed.
                 let init_weather = if is_uk {
                     effects::Weather::Rain(0.90)
-                } else if !is_sweden && shot_idx == 1 {
-                    effects::Weather::Rain(0.85)
+                } else if !is_sweden && matches!(shot_idx, 1 | 3) {
+                    effects::Weather::Rain(if shot_idx == 1 { 0.85 } else { 0.75 })
                 } else {
                     effects::Weather::Clear
                 };
@@ -780,6 +780,12 @@ impl ReviewHarnesses {
                         physics::Controls {
                             accelerate: 0.85,
                             steer: if local_f % 30 < 15 { 0.42 } else { -0.42 },
+                            ..Default::default()
+                        }
+                    } else if is_sweden {
+                        physics::Controls {
+                            accelerate: 0.90,
+                            steer: if local_f % 26 < 13 { 0.35 } else { -0.35 },
                             ..Default::default()
                         }
                     } else if !is_sweden && !is_uk && shot_idx == 2 {
@@ -843,6 +849,10 @@ impl ReviewHarnesses {
                         particles.set_weather(effects::Weather::Clear);
                         car.cockpit.brake = 1.0;
                         car.powertrain.set_service_brake_pedal(1.0);
+                    }
+                    3 => {
+                        scene.set_time_of_day(atmosphere::TimeOfDay::Midday);
+                        particles.set_weather(effects::Weather::Rain(0.75));
                     }
                     _ => {
                         scene.set_time_of_day(atmosphere::TimeOfDay::Morning);
