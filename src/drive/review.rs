@@ -442,7 +442,7 @@ impl ReviewHarnesses {
                         preset_drawer_open: false,
                     }
                 }
-                _ => {
+                16 => {
                     if self.setup_step % 2 == 0 {
                         request_new_screen_size(1280.0, 720.0);
                     }
@@ -453,6 +453,19 @@ impl ReviewHarnesses {
                         comparing_stock: false,
                         staged_pending: false,
                         preset_drawer_open: true,
+                    }
+                }
+                _ => {
+                    if self.setup_step % 2 == 0 {
+                        request_new_screen_size(1920.0, 1080.0);
+                    }
+                    live_tuning::ReviewSetupConfig {
+                        tab: live_tuning::TuningTab::Suspensions,
+                        expert_mode: false,
+                        dock: live_tuning::DockMode::Left,
+                        comparing_stock: false,
+                        staged_pending: false,
+                        preset_drawer_open: false,
                     }
                 }
             };
@@ -1501,11 +1514,12 @@ impl ReviewHarnesses {
                     13 => "14_compact_staged.png",
                     14 => "15_ultrawide.png",
                     15 => "16_portrait.png",
-                    _ => "17_presets_drawer.png",
+                    16 => "17_presets_drawer.png",
+                    _ => "18_fullhd_1080p.png",
                 };
                 get_screen_data().export_png(&dir.join(name).to_string_lossy());
                 eprintln!("[SETUP_REVIEW] captured {name} (shot={shot})");
-                if shot >= 16 {
+                if shot >= 17 {
                     return true;
                 }
             }

@@ -54,13 +54,24 @@ fn hit(mx: f32, my: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
 }
 
 fn draw_text_right(text: &str, right_x: f32, y: f32, size: f32, color: Color) {
-    let w = measure_text(text, None, size as u16, 1.0).width;
+    let w = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
     draw_text(text, right_x - w, y, size, color);
 }
 
 fn draw_text_centered(text: &str, cx: f32, y: f32, size: f32, color: Color) {
-    let w = measure_text(text, None, size as u16, 1.0).width;
+    let w = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
     draw_text(text, cx - w * 0.5, y, size, color);
+}
+
+fn draw_text_centered_fit(text: &str, cx: f32, y: f32, max_w: f32, size: f32, color: Color) {
+    let measured = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
+    let eff = if measured > max_w && measured > 1.0 {
+        (size * (max_w / measured)).max(8.5)
+    } else {
+        size
+    };
+    let w = measure_text(text, None, eff.round().max(1.0) as u16, 1.0).width;
+    draw_text(text, cx - w * 0.5, y, eff, color);
 }
 
 fn format_num(v: f32, decimals: usize) -> String {
@@ -128,49 +139,62 @@ fn draw_pill_button(
     mx: f32,
     my: f32,
     clicked: bool,
+    s: f32,
 ) -> bool {
     let hovered = hit(mx, my, x, y, w, h);
     let bg_top = if active {
-        Color::new(accent.r * 0.32, accent.g * 0.32, accent.b * 0.32, 0.95)
+        Color::new(accent.r * 0.34, accent.g * 0.34, accent.b * 0.34, 0.96)
     } else if hovered {
         COL_CARD_HOVER
     } else {
         COL_CARD
     };
     let bg_bot = if active {
-        Color::new(accent.r * 0.18, accent.g * 0.18, accent.b * 0.18, 0.95)
+        Color::new(accent.r * 0.19, accent.g * 0.19, accent.b * 0.19, 0.96)
     } else {
         Color::new(bg_top.r * 0.80, bg_top.g * 0.80, bg_top.b * 0.80, bg_top.a)
     };
     let border = if active {
         accent
     } else if hovered {
-        Color::new(0.45, 0.56, 0.72, 0.90)
+        Color::new(0.48, 0.60, 0.76, 0.92)
     } else {
         COL_PLOT_BORDER
     };
-    draw_rounded_rect_gradient(x, y, w, h, 5.0, bg_top, bg_top, bg_bot, bg_bot);
-    draw_rounded_rect_lines(x, y, w, h, 5.0, if active { 1.3 } else { 1.0 }, border);
+    let rad = 5.5 * s;
+    draw_rounded_rect_gradient(x, y, w, h, rad, bg_top, bg_top, bg_bot, bg_bot);
+    draw_rounded_rect_lines(
+        x,
+        y,
+        w,
+        h,
+        rad,
+        if active { (1.4 * s).max(1.2) } else { (1.0 * s).max(1.0) },
+        border,
+    );
     let txt_col = if active { COL_TEXT_HI } else { COL_TEXT_MID };
-    draw_text_centered(label, x + w * 0.5, y + h * 0.5 + 4.0, 10.5, txt_col);
+    let fs = 13.5 * s;
+    draw_text_centered_fit(label, x + w * 0.5, y + h * 0.5 + fs * 0.33, (w - 8.0 * s).max(16.0), fs, txt_col);
     hovered && clicked
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_kpi_chip(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, accent: Color) {
-    draw_rounded_rect(x, y, w, h, 4.5, Color::new(0.06, 0.085, 0.13, 0.92));
-    draw_rounded_rect_lines(x, y, w, h, 4.5, 1.0, with_alpha(accent, 0.38));
-    draw_text(label, x + 5.0, y + 10.0, 8.5, COL_TEXT_DIM);
-    draw_text_right(value, x + w - 5.0, y + h - 4.0, 10.5, COL_TEXT_HI);
+fn draw_kpi_chip(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, accent: Color, s: f32) {
+    let rad = 5.0 * s;
+    draw_rounded_rect(x, y, w, h, rad, Color::new(0.06, 0.085, 0.13, 0.94));
+    draw_rounded_rect_lines(x, y, w, h, rad, (1.0 * s).max(1.0), with_alpha(accent, 0.42));
+    draw_text(label, x + 6.0 * s, y + 11.5 * s, 10.5 * s, COL_TEXT_DIM);
+    draw_text_right(value, x + w - 6.0 * s, y + h - 5.0 * s, 14.0 * s, COL_TEXT_HI);
 }
 
-fn draw_section_header(x: f32, y: f32, w: f32, title: &str, accent: Color) {
-    draw_rounded_rect(x, y + 3.0, 3.0, 11.0, 1.5, accent);
-    draw_text(title, x + 8.0, y + 12.5, 10.5, accent);
-    let tw = measure_text(title, None, 11, 1.0).width;
-    let lx = (x + 14.0 + tw).min(x + w - 4.0);
-    if lx < x + w - 8.0 {
-        draw_line(lx, y + 9.0, x + w - 2.0, y + 9.0, 1.0, with_alpha(accent, 0.25));
+fn draw_section_header(x: f32, y: f32, w: f32, title: &str, accent: Color, s: f32) {
+    let fs = 13.5 * s;
+    draw_rounded_rect(x, y + 3.0 * s, 3.5 * s, 14.0 * s, 1.8 * s, accent);
+    draw_text(title, x + 9.0 * s, y + 15.5 * s, fs, accent);
+    let tw = measure_text(title, None, fs.round().max(1.0) as u16, 1.0).width;
+    let lx = (x + 16.0 * s + tw).min(x + w - 4.0 * s);
+    if lx < x + w - 8.0 * s {
+        draw_line(lx, y + 11.0 * s, x + w - 2.0 * s, y + 11.0 * s, (1.1 * s).max(1.0), with_alpha(accent, 0.28));
     }
 }
 
@@ -193,6 +217,7 @@ fn draw_slider_row(
     now: f64,
     in_viewport: bool,
     compact: bool,
+    s: f32,
 ) -> (bool, bool) {
     let view_snap = if state.comparing_stock {
         state.stock
@@ -209,36 +234,38 @@ fn draw_slider_row(
         state.ui.hovered_tooltip = Some(spec.tooltip);
     }
 
-    let label_w = if compact { w * 0.37 } else { (w * 0.32).clamp(134.0, 186.0) };
-    let val_area_w = if compact { 104.0 } else { 126.0 };
-    let delta_pill_w = if compact { 40.0 } else { 46.0 };
-    let bar_x = x + label_w + 4.0;
-    let bar_w = (w - label_w - val_area_w - 10.0).max(54.0);
-    let bar_y = y + (row_h - 10.0) * 0.5;
-    let bar_h = 10.0_f32;
-    let val_x = bar_x + bar_w + 6.0;
+    let label_w = if compact {
+        w * 0.36
+    } else {
+        (w * 0.31).clamp(165.0 * s, 235.0 * s)
+    };
+    let delta_pill_w = if compact { 52.0 * s } else { 60.0 * s };
+    let val_area_w = if compact { 142.0 * s } else { 172.0 * s };
+    let bar_x = x + label_w + 6.0 * s;
+    let bar_w = (w - label_w - val_area_w - 12.0 * s).max(60.0 * s);
+    let bar_h = 12.0 * s;
+    let bar_y = y + (row_h - bar_h) * 0.5;
+    let val_x = bar_x + bar_w + 8.0 * s;
 
-    let track_hovered = in_viewport && hit(mx, my, bar_x - 4.0, y, bar_w + 8.0, row_h);
-    let val_hovered = in_viewport && hit(mx, my, val_x - 2.0, y, val_area_w + 2.0, row_h);
+    let track_hovered = in_viewport && hit(mx, my, bar_x - 5.0 * s, y, bar_w + 10.0 * s, row_h);
+    let val_hovered = in_viewport && hit(mx, my, val_x - 3.0 * s, y, val_area_w + 3.0 * s, row_h);
 
     let mut changed = false;
     let mut wheel_consumed = false;
 
-    // Subtle row highlight on hover/drag/edit
     let is_dragging = state.ui.dragging_slider == Some(spec.id);
     let is_editing = state.ui.editing_id == Some(spec.id);
     if row_hovered || is_dragging || is_editing {
         draw_rounded_rect(
             x,
-            y + 1.0,
+            y + 1.0 * s,
             w,
-            row_h - 2.0,
-            4.5,
-            Color::new(0.11, 0.15, 0.22, if is_dragging || is_editing { 0.72 } else { 0.42 }),
+            row_h - 2.0 * s,
+            5.0 * s,
+            Color::new(0.11, 0.15, 0.22, if is_dragging || is_editing { 0.74 } else { 0.44 }),
         );
     }
 
-    // Right-click anywhere on row resets to Stock
     if row_hovered && right_clicked && !state.comparing_stock {
         (spec.set)(&mut state.working, stock_val);
         state.ui.dragging_slider = None;
@@ -248,7 +275,6 @@ fn draw_slider_row(
         changed = true;
     }
 
-    // Double-click detection on slider or value box for exact keyboard entry
     if (track_hovered || val_hovered) && clicked && !state.comparing_stock {
         let is_double = state.ui.last_click_id == Some(spec.id)
             && (now - state.ui.last_click_time) <= 0.34;
@@ -265,7 +291,6 @@ fn draw_slider_row(
         }
     }
 
-    // Active drag
     if state.ui.dragging_slider == Some(spec.id) && mouse_down && !state.comparing_stock {
         let t = ((mx - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
         let mut nv = spec.min + t * (spec.max - spec.min);
@@ -280,7 +305,6 @@ fn draw_slider_row(
         }
     }
 
-    // Mouse wheel over slider track or value box
     if (track_hovered || val_hovered) && wheel_y.abs() > 0.01 && !state.comparing_stock {
         let step = if fine { spec.step * 0.25 } else { spec.step };
         let nv = ((spec.get)(&state.working) + wheel_y.signum() * step).clamp(spec.min, spec.max);
@@ -291,7 +315,6 @@ fn draw_slider_row(
         wheel_consumed = true;
     }
 
-    // Keyboard numeric editing for this slider
     if state.ui.editing_id == Some(spec.id) {
         while let Some(ch) = get_char_pressed() {
             if ch.is_ascii_digit() || ch == '.' || ch == ',' || (ch == '-' && state.ui.editing_buf.is_empty()) {
@@ -325,44 +348,43 @@ fn draw_slider_row(
     let norm = ((cur_val - spec.min) / (spec.max - spec.min).max(1e-5)).clamp(0.0, 1.0);
     let stock_norm = ((stock_val - spec.min) / (spec.max - spec.min).max(1e-5)).clamp(0.0, 1.0);
 
-    // Modified dot + Label
-    let text_y = y + row_h * 0.5 + 4.0;
+    let fs = 14.8 * s;
+    let text_y = y + row_h * 0.5 + fs * 0.34;
     if modified {
-        draw_circle(x + 5.5, y + row_h * 0.5, 2.5, COL_AMBER);
+        draw_circle(x + 6.5 * s, y + row_h * 0.5, 3.2 * s, COL_AMBER);
     }
     let lbl_col = if is_dragging || is_editing {
         COL_TEXT_HI
     } else if modified {
-        Color::new(0.96, 0.94, 0.86, 1.0)
+        Color::new(0.97, 0.95, 0.88, 1.0)
     } else {
         COL_TEXT_MID
     };
-    draw_text(spec.label, x + 12.0, text_y, 10.5, lbl_col);
+    draw_text(spec.label, x + 14.5 * s, text_y, fs, lbl_col);
 
     // Recessed rounded track
-    draw_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5.0, Color::new(0.04, 0.06, 0.095, 0.96));
-    draw_rounded_rect_lines(bar_x, bar_y, bar_w, bar_h, 5.0, 1.0, COL_PLOT_BORDER);
+    draw_rounded_rect(bar_x, bar_y, bar_w, bar_h, 6.0 * s, Color::new(0.04, 0.06, 0.095, 0.96));
+    draw_rounded_rect_lines(bar_x, bar_y, bar_w, bar_h, 6.0 * s, (1.0 * s).max(1.0), COL_PLOT_BORDER);
 
-    // Luminous gradient fill
     let fill_w = (bar_w * norm).max(0.0);
-    if fill_w > 2.0 {
-        let left_c = with_alpha(accent, 0.42);
+    if fill_w > 2.5 * s {
+        let left_c = with_alpha(accent, 0.44);
         let right_c = if is_dragging {
             Color::new(
                 (accent.r * 1.15).min(1.0),
                 (accent.g * 1.15).min(1.0),
                 (accent.b * 1.15).min(1.0),
-                0.96,
+                0.98,
             )
         } else {
-            with_alpha(accent, 0.88)
+            with_alpha(accent, 0.90)
         };
         draw_rounded_rect_gradient(
-            bar_x + 1.0,
-            bar_y + 1.0,
-            (fill_w - 2.0).max(2.0),
-            bar_h - 2.0,
-            4.0,
+            bar_x + 1.0 * s,
+            bar_y + 1.0 * s,
+            (fill_w - 2.0 * s).max(2.5 * s),
+            bar_h - 2.0 * s,
+            5.0 * s,
             left_c,
             right_c,
             right_c,
@@ -370,37 +392,35 @@ fn draw_slider_row(
         );
     }
 
-    // Stock reference tick mark
     let sx = bar_x + bar_w * stock_norm;
-    draw_line(sx, bar_y - 2.0, sx, bar_y + bar_h + 2.0, 1.3, Color::new(0.85, 0.90, 0.98, 0.58));
+    draw_line(sx, bar_y - 2.5 * s, sx, bar_y + bar_h + 2.5 * s, 1.6 * s, Color::new(0.85, 0.90, 0.98, 0.62));
 
-    // Pill thumb
-    let tx = (bar_x + bar_w * norm).clamp(bar_x + 4.0, bar_x + bar_w - 4.0);
+    let thumb_w = 8.5 * s;
+    let tx = (bar_x + bar_w * norm).clamp(bar_x + thumb_w * 0.5, bar_x + bar_w - thumb_w * 0.5);
     if is_dragging || track_hovered {
-        draw_circle(tx, bar_y + bar_h * 0.5, 7.5, with_alpha(accent, 0.28));
+        draw_circle(tx, bar_y + bar_h * 0.5, 9.5 * s, with_alpha(accent, 0.28));
     }
-    draw_rounded_rect(tx - 3.5, bar_y - 2.5, 7.0, bar_h + 5.0, 3.5, COL_TEXT_HI);
-    draw_rounded_rect_lines(tx - 3.5, bar_y - 2.5, 7.0, bar_h + 5.0, 3.5, 1.0, accent);
+    draw_rounded_rect(tx - thumb_w * 0.5, bar_y - 3.0 * s, thumb_w, bar_h + 6.0 * s, 4.2 * s, COL_TEXT_HI);
+    draw_rounded_rect_lines(tx - thumb_w * 0.5, bar_y - 3.0 * s, thumb_w, bar_h + 6.0 * s, 4.2 * s, (1.1 * s).max(1.0), accent);
 
-    // Value box or inline numeric editor
     if state.ui.editing_id == Some(spec.id) {
-        draw_rounded_rect(val_x, y + 3.0, val_area_w - 2.0, row_h - 6.0, 4.0, Color::new(0.08, 0.13, 0.22, 0.98));
-        draw_rounded_rect_lines(val_x, y + 3.0, val_area_w - 2.0, row_h - 6.0, 4.0, 1.3, accent);
+        draw_rounded_rect(val_x, y + 3.0 * s, val_area_w - 2.0 * s, row_h - 6.0 * s, 4.5 * s, Color::new(0.08, 0.13, 0.22, 0.98));
+        draw_rounded_rect_lines(val_x, y + 3.0 * s, val_area_w - 2.0 * s, row_h - 6.0 * s, 4.5 * s, 1.5 * s, accent);
         let blink = ((now * 2.5) as i64) % 2 == 0;
         let disp = if blink {
             format!("{}|", state.ui.editing_buf)
         } else {
             state.ui.editing_buf.clone()
         };
-        draw_text(&disp, val_x + 5.0, text_y, 10.5, COL_TEXT_HI);
+        draw_text(&disp, val_x + 6.0 * s, text_y, fs, COL_TEXT_HI);
     } else {
         let v_str = if spec.unit.is_empty() {
             format_num(cur_val, spec.decimals)
         } else {
             format!("{} {}", format_num(cur_val, spec.decimals), spec.unit)
         };
-        let num_right = val_x + val_area_w - delta_pill_w - 4.0;
-        draw_text_right(&v_str, num_right, text_y, 10.0, COL_TEXT_HI);
+        let num_right = val_x + val_area_w - delta_pill_w - 6.0 * s;
+        draw_text_right(&v_str, num_right, text_y, 14.2 * s, COL_TEXT_HI);
         let delta_now = format_delta(cur_val, stock_val, spec.delta);
         if let Some(dtxt) = delta_now {
             let dcol = if cur_val > stock_val {
@@ -409,9 +429,17 @@ fn draw_slider_row(
                 COL_AMBER
             };
             let px = val_x + val_area_w - delta_pill_w;
-            draw_rounded_rect(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, with_alpha(dcol, 0.16));
-            draw_rounded_rect_lines(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, 0.9, with_alpha(dcol, 0.52));
-            draw_text_centered(&dtxt, px + (delta_pill_w - 1.0) * 0.5, text_y - 0.5, 9.0, dcol);
+            let ph = row_h - 8.0 * s;
+            draw_rounded_rect(px, y + 4.0 * s, delta_pill_w - 1.0 * s, ph, 4.0 * s, with_alpha(dcol, 0.18));
+            draw_rounded_rect_lines(px, y + 4.0 * s, delta_pill_w - 1.0 * s, ph, 4.0 * s, (1.0 * s).max(1.0), with_alpha(dcol, 0.56));
+            draw_text_centered_fit(
+                &dtxt,
+                px + (delta_pill_w - 1.0 * s) * 0.5,
+                y + row_h * 0.5 + (12.2 * s) * 0.33,
+                delta_pill_w - 6.0 * s,
+                12.2 * s,
+                dcol,
+            );
         }
     }
 
@@ -1550,17 +1578,30 @@ pub(super) fn tick_and_draw(
     let sw = screen_width();
     let sh = screen_height();
     let portrait = sw < sh * 0.92;
-    let compact = portrait || state.dock == DockMode::Compact || sw < 920.0;
+    let compact = portrait || state.dock == DockMode::Compact || sw < 960.0;
 
-    let margin = 12.0_f32;
-    let panel_w = if portrait {
-        (sw - 2.0 * margin).clamp(320.0, 620.0)
-    } else if state.dock == DockMode::Compact {
-        (sw * 0.36).clamp(396.0, 455.0)
+    let margin = (sh * 0.006).clamp(4.0, 10.0);
+    let (panel_w, panel_h, s) = if portrait {
+        let pw = (sw - 2.0 * margin).max(320.0);
+        let ph = (sh - 2.0 * margin).max(400.0);
+        let scale = (pw / 540.0).clamp(0.75, 2.5);
+        (pw, ph, scale)
     } else {
-        (sw * 0.45).clamp(525.0, 608.0).min(sw - 2.0 * margin)
+        let base_w = if state.dock == DockMode::Compact {
+            560.0_f32
+        } else {
+            710.0_f32
+        };
+        let max_w = if state.dock == DockMode::Compact {
+            sw * 0.45
+        } else {
+            sw * 0.56
+        };
+        let scale = (sh / 720.0).min(max_w / base_w).clamp(0.82, 3.0);
+        let pw = (base_w * scale).min(sw - 2.0 * margin);
+        let ph = (sh - 2.0 * margin).max(400.0);
+        (pw, ph, scale)
     };
-    let panel_h = (sh - 2.0 * margin).clamp(420.0, 900.0);
     let panel_x = if portrait {
         (sw - panel_w) * 0.5
     } else if state.dock == DockMode::Right {
@@ -1594,11 +1635,11 @@ pub(super) fn tick_and_draw(
     // -----------------------------------------------------------------------
     draw_rounded_shadow(
         panel_x,
-        panel_y + 3.0,
+        panel_y + 3.0 * s,
         panel_w,
         panel_h,
-        11.0,
-        16.0,
+        11.0 * s,
+        16.0 * s,
         Color::new(0.0, 0.0, 0.0, 0.62),
     );
     draw_carbon_panel(
@@ -1606,7 +1647,7 @@ pub(super) fn tick_and_draw(
         panel_y,
         panel_w,
         panel_h,
-        10.0,
+        10.0 * s,
         COL_PANEL_TOP,
         COL_PANEL_BOT,
         0.55,
@@ -1616,23 +1657,24 @@ pub(super) fn tick_and_draw(
         panel_y,
         panel_w,
         panel_h,
-        10.0,
-        1.25,
-        with_alpha(accent, 0.55),
+        10.0 * s,
+        (1.35 * s).max(1.2),
+        with_alpha(accent, 0.58),
     );
     // Crisp glowing top edge strip colored by active tab
     draw_rounded_rect(
-        panel_x + 14.0,
-        panel_y + 1.0,
-        panel_w - 28.0,
-        2.5,
-        1.2,
+        panel_x + 14.0 * s,
+        panel_y + 1.0 * s,
+        panel_w - 28.0 * s,
+        3.0 * s,
+        1.5 * s,
         accent,
     );
 
-    let ix = panel_x + 10.0;
-    let iw = panel_w - 20.0;
-    let mut y = panel_y + 9.0;
+    let pad = 12.0 * s;
+    let ix = panel_x + pad;
+    let iw = panel_w - 2.0 * pad;
+    let mut y = panel_y + 10.0 * s;
 
     // -----------------------------------------------------------------------
     // 2. TELEMETRY HEADER BAR (Car + Compact KPI Chips + Close)
@@ -1651,9 +1693,28 @@ pub(super) fn tick_and_draw(
         DriveLayout::Fwd => "FWD",
     };
 
-    let close_w = 42.0;
-    draw_rounded_rect(ix, y + 2.0, 4.0, 20.0, 2.0, accent);
-    draw_text("PITWALL WRC", ix + 9.0, y + 12.0, 12.5, COL_TEXT_HI);
+    let close_w = 56.0 * s;
+    let header_btn_h = 30.0 * s;
+    let kpis = [
+        ("PUISS", format!("{peak_hp:.0} ch")),
+        ("MASSE", format!("{:.0} kg", view_snap.mass_kg)),
+        ("RATIO", format!("{kg_hp:.2}")),
+        ("VMAX", format!("{vmax:.0}")),
+        ("TRANS", layout_lbl.to_owned()),
+    ];
+    let chip_w_wide = 72.0 * s;
+    let chip_gap = 5.0 * s;
+    let kpi_total_w = kpis.len() as f32 * chip_w_wide + (kpis.len() - 1) as f32 * chip_gap;
+    let kpi_x_wide = ix + iw - close_w - 7.0 * s - kpi_total_w;
+    let title_max_x = if !compact {
+        kpi_x_wide - 6.0 * s
+    } else {
+        ix + iw - close_w - 8.0 * s
+    };
+
+    draw_rounded_rect(ix, y + 2.0 * s, 4.5 * s, 28.0 * s, 2.2 * s, accent);
+    push_2d_scissor(ix + 10.0 * s, y, (title_max_x - (ix + 10.0 * s)).max(40.0 * s), 34.0 * s);
+    draw_text("PITWALL WRC", ix + 11.0 * s, y + 15.0 * s, 17.5 * s, COL_TEXT_HI);
     let subtitle = if state.comparing_stock {
         format!("{} · REF STOCK (A/B)", state.car_name)
     } else if let Some(preset) = &state.active_preset {
@@ -1663,74 +1724,65 @@ pub(super) fn tick_and_draw(
     };
     draw_text(
         &subtitle,
-        ix + 9.0,
-        y + 23.0,
-        9.5,
+        ix + 11.0 * s,
+        y + 30.0 * s,
+        12.2 * s,
         if state.comparing_stock { COL_AMBER } else { COL_TEXT_MID },
     );
+    pop_2d_scissor();
 
     if draw_pill_button(
         ix + iw - close_w,
-        y + 1.0,
+        y + 1.0 * s,
         close_w,
-        22.0,
+        header_btn_h,
         "F6 ×",
         false,
         COL_RED,
         mx,
         my,
         clicked,
+        s,
     ) {
         state.toggle_open();
         return true;
     }
 
-    // Compact KPI strip right-aligned before Close button on wide, or second mini-row on compact
-    let kpis = [
-        ("PUISS", format!("{peak_hp:.0} ch")),
-        ("MASSE", format!("{:.0} kg", view_snap.mass_kg)),
-        ("RATIO", format!("{kg_hp:.2}")),
-        ("VMAX", format!("{vmax:.0}")),
-        ("TRANS", layout_lbl.to_owned()),
-    ];
     if !compact {
-        let chip_w = 56.0;
-        let chip_gap = 4.0;
-        let total_w = kpis.len() as f32 * chip_w + (kpis.len() - 1) as f32 * chip_gap;
-        let mut kx = ix + iw - close_w - 6.0 - total_w;
+        let mut kx = kpi_x_wide;
         for (lbl, val) in &kpis {
-            draw_kpi_chip(kx, y, chip_w, 24.0, lbl, val, accent);
-            kx += chip_w + chip_gap;
+            draw_kpi_chip(kx, y, chip_w_wide, 32.0 * s, lbl, val, accent, s);
+            kx += chip_w_wide + chip_gap;
         }
-        y += 29.0;
+        y += 38.0 * s;
     } else {
-        y += 27.0;
-        let chip_gap = 4.0;
-        let chip_w = (iw - chip_gap * (kpis.len() - 1) as f32) / kpis.len() as f32;
+        y += 36.0 * s;
+        let cw = (iw - chip_gap * (kpis.len() - 1) as f32) / kpis.len() as f32;
         for (i, (lbl, val)) in kpis.iter().enumerate() {
             draw_kpi_chip(
-                ix + i as f32 * (chip_w + chip_gap),
+                ix + i as f32 * (cw + chip_gap),
                 y,
-                chip_w,
-                22.0,
+                cw,
+                30.0 * s,
                 lbl,
                 val,
                 accent,
+                s,
             );
         }
-        y += 26.0;
+        y += 36.0 * s;
     }
 
     // -----------------------------------------------------------------------
     // 3. MASTER CONTROL BAR (evenly balanced across panel width)
     // -----------------------------------------------------------------------
-    let ctrl_h = 22.0;
-    let gap = 4.0;
+    let ctrl_h = 28.0 * s;
+    let gap = 5.0 * s;
     let staged_pending = state.has_staged_changes();
     let has_apply = !state.live_mode;
     let single_row = !compact && !has_apply;
     if single_row {
-        let weights = [0.95_f32, 0.90, 1.00, 1.08, 1.48, 1.02, 1.08];
+        let weights = [0.92_f32, 0.88, 1.05, 1.12, 1.48, 1.05, 1.12];
         let sum_w: f32 = weights.iter().sum();
         let avail = iw - gap * (weights.len() - 1) as f32;
         let ws: [f32; 7] = std::array::from_fn(|i| avail * weights[i] / sum_w);
@@ -1738,7 +1790,7 @@ pub(super) fn tick_and_draw(
         if draw_pill_button(
             cx, y, ws[0], ctrl_h,
             if state.paused_by_workshop { "Repr." } else { "Pause" },
-            state.paused_by_workshop, COL_AMBER, mx, my, clicked,
+            state.paused_by_workshop, COL_AMBER, mx, my, clicked, s,
         ) {
             state.paused_by_workshop = !state.paused_by_workshop;
         }
@@ -1747,7 +1799,7 @@ pub(super) fn tick_and_draw(
         }
         cx += ws[0] + gap;
 
-        if draw_pill_button(cx, y, ws[1], ctrl_h, "LIVE", true, COL_GREEN, mx, my, clicked) {
+        if draw_pill_button(cx, y, ws[1], ctrl_h, "LIVE", true, COL_GREEN, mx, my, clicked, s) {
             state.live_mode = false;
         }
         if hit(mx, my, cx, y, ws[1], ctrl_h) {
@@ -1756,7 +1808,7 @@ pub(super) fn tick_and_draw(
         cx += ws[1] + gap;
 
         let ab_lbl = if state.comparing_stock { "A/B:Ref" } else { "A/B:Mod" };
-        if draw_pill_button(cx, y, ws[2], ctrl_h, ab_lbl, state.comparing_stock, COL_AMBER, mx, my, clicked) {
+        if draw_pill_button(cx, y, ws[2], ctrl_h, ab_lbl, state.comparing_stock, COL_AMBER, mx, my, clicked, s) {
             state.comparing_stock = !state.comparing_stock;
             force_apply_now = true;
         }
@@ -1768,7 +1820,7 @@ pub(super) fn tick_and_draw(
         if draw_pill_button(
             cx, y, ws[3], ctrl_h,
             if state.expert_mode { "Expert" } else { "Standard" },
-            state.expert_mode, accent, mx, my, clicked,
+            state.expert_mode, accent, mx, my, clicked, s,
         ) {
             state.expert_mode = !state.expert_mode;
             state.ui.scroll_y[state.tab.index()] = 0.0;
@@ -1779,7 +1831,7 @@ pub(super) fn tick_and_draw(
         cx += ws[3] + gap;
 
         let restart_lbl = if state.keep_on_restart { "[x] Restart" } else { "[ ] Restart" };
-        if draw_pill_button(cx, y, ws[4], ctrl_h, restart_lbl, state.keep_on_restart, accent, mx, my, clicked) {
+        if draw_pill_button(cx, y, ws[4], ctrl_h, restart_lbl, state.keep_on_restart, accent, mx, my, clicked, s) {
             state.keep_on_restart = !state.keep_on_restart;
             if state.keep_on_restart {
                 let active = state.active_physics_snapshot();
@@ -1793,7 +1845,7 @@ pub(super) fn tick_and_draw(
         }
         cx += ws[4] + gap;
 
-        if draw_pill_button(cx, y, ws[5], ctrl_h, state.dock.label(), state.dock != DockMode::Left, accent, mx, my, clicked) {
+        if draw_pill_button(cx, y, ws[5], ctrl_h, state.dock.label(), state.dock != DockMode::Left, accent, mx, my, clicked, s) {
             state.dock = state.dock.next();
         }
         if hit(mx, my, cx, y, ws[5], ctrl_h) {
@@ -1801,7 +1853,7 @@ pub(super) fn tick_and_draw(
         }
         cx += ws[5] + gap;
 
-        if draw_pill_button(cx, y, ws[6], ctrl_h, "Presets", state.ui.preset_drawer_open, accent, mx, my, clicked) {
+        if draw_pill_button(cx, y, ws[6], ctrl_h, "Presets", state.ui.preset_drawer_open, accent, mx, my, clicked, s) {
             state.ui.preset_drawer_open = !state.ui.preset_drawer_open;
             if state.ui.preset_drawer_open {
                 state.refresh_presets();
@@ -1819,7 +1871,7 @@ pub(super) fn tick_and_draw(
         if draw_pill_button(
             cx, y, r1_w, ctrl_h,
             if state.paused_by_workshop { "Repr." } else { "Pause" },
-            state.paused_by_workshop, COL_AMBER, mx, my, clicked,
+            state.paused_by_workshop, COL_AMBER, mx, my, clicked, s,
         ) {
             state.paused_by_workshop = !state.paused_by_workshop;
         }
@@ -1830,7 +1882,7 @@ pub(super) fn tick_and_draw(
             if state.live_mode { "LIVE" } else { "STAGED" },
             state.live_mode,
             if state.live_mode { COL_GREEN } else { COL_AMBER },
-            mx, my, clicked,
+            mx, my, clicked, s,
         ) {
             state.live_mode = !state.live_mode;
             if state.live_mode {
@@ -1840,7 +1892,7 @@ pub(super) fn tick_and_draw(
         cx += r1_w + gap;
 
         if has_apply {
-            if draw_pill_button(cx, y, r1_w, ctrl_h, "Appliquer", staged_pending, COL_GREEN, mx, my, clicked) {
+            if draw_pill_button(cx, y, r1_w, ctrl_h, "Appliquer", staged_pending, COL_GREEN, mx, my, clicked, s) {
                 state.commit_staged(spawn, car, previous_car, axles, terrain, is_paused);
                 state.push_toast("Setup appliqué à chaud !", now, true);
             }
@@ -1848,7 +1900,7 @@ pub(super) fn tick_and_draw(
         }
 
         let ab_lbl = if state.comparing_stock { "A/B:Ref" } else { "A/B:Mod" };
-        if draw_pill_button(cx, y, r1_w, ctrl_h, ab_lbl, state.comparing_stock, COL_AMBER, mx, my, clicked) {
+        if draw_pill_button(cx, y, r1_w, ctrl_h, ab_lbl, state.comparing_stock, COL_AMBER, mx, my, clicked, s) {
             state.comparing_stock = !state.comparing_stock;
             force_apply_now = true;
         }
@@ -1857,18 +1909,18 @@ pub(super) fn tick_and_draw(
         if draw_pill_button(
             cx, y, r1_w, ctrl_h,
             if state.expert_mode { "Expert" } else { "Standard" },
-            state.expert_mode, accent, mx, my, clicked,
+            state.expert_mode, accent, mx, my, clicked, s,
         ) {
             state.expert_mode = !state.expert_mode;
             state.ui.scroll_y[state.tab.index()] = 0.0;
         }
 
-        y += ctrl_h + 4.0;
+        y += ctrl_h + 5.0 * s;
         let r2_cols = if portrait { 2 } else { 3 };
         let r2_w = (iw - gap * (r2_cols - 1) as f32) / r2_cols as f32;
         let mut cx2 = ix;
         let restart_lbl = if state.keep_on_restart { "[x] Garder Restart" } else { "[ ] Garder Restart" };
-        if draw_pill_button(cx2, y, r2_w, ctrl_h, restart_lbl, state.keep_on_restart, accent, mx, my, clicked) {
+        if draw_pill_button(cx2, y, r2_w, ctrl_h, restart_lbl, state.keep_on_restart, accent, mx, my, clicked, s) {
             state.keep_on_restart = !state.keep_on_restart;
             if state.keep_on_restart {
                 let active = state.active_physics_snapshot();
@@ -1880,12 +1932,12 @@ pub(super) fn tick_and_draw(
         cx2 += r2_w + gap;
 
         if !portrait {
-            if draw_pill_button(cx2, y, r2_w, ctrl_h, state.dock.label(), state.dock != DockMode::Left, accent, mx, my, clicked) {
+            if draw_pill_button(cx2, y, r2_w, ctrl_h, state.dock.label(), state.dock != DockMode::Left, accent, mx, my, clicked, s) {
                 state.dock = state.dock.next();
             }
             cx2 += r2_w + gap;
         }
-        if draw_pill_button(cx2, y, r2_w, ctrl_h, "Presets / SDK", state.ui.preset_drawer_open, accent, mx, my, clicked) {
+        if draw_pill_button(cx2, y, r2_w, ctrl_h, "Presets / SDK", state.ui.preset_drawer_open, accent, mx, my, clicked, s) {
             state.ui.preset_drawer_open = !state.ui.preset_drawer_open;
             if state.ui.preset_drawer_open {
                 state.refresh_presets();
@@ -1895,14 +1947,14 @@ pub(super) fn tick_and_draw(
         }
     }
 
-    y += ctrl_h + 6.0;
+    y += ctrl_h + 7.0 * s;
 
     // -----------------------------------------------------------------------
     // 4. 6 COLOR-CODED TAB PILLS WITH VECTOR ICONS + MODIFIED DOTS
     // -----------------------------------------------------------------------
-    let tab_gap = 4.0;
+    let tab_gap = 5.0 * s;
     let tab_w = (iw - tab_gap * 5.0) / 6.0;
-    let tab_h = 34.0;
+    let tab_h = 44.0 * s;
     for (i, &tab) in TuningTab::ALL.iter().enumerate() {
         let tx = ix + i as f32 * (tab_w + tab_gap);
         let t_acc = tab_accent(tab);
@@ -1918,35 +1970,36 @@ pub(super) fn tick_and_draw(
             COL_CARD
         };
         let bg_bot = Color::new(bg_top.r * 0.72, bg_top.g * 0.72, bg_top.b * 0.72, bg_top.a);
-        draw_rounded_rect_gradient(tx, y, tab_w, tab_h, 6.0, bg_top, bg_top, bg_bot, bg_bot);
+        draw_rounded_rect_gradient(tx, y, tab_w, tab_h, 6.5 * s, bg_top, bg_top, bg_bot, bg_bot);
         draw_rounded_rect_lines(
             tx,
             y,
             tab_w,
             tab_h,
-            6.0,
-            if active { 1.4 } else { 1.0 },
+            6.5 * s,
+            if active { (1.5 * s).max(1.3) } else { (1.0 * s).max(1.0) },
             if active { t_acc } else { COL_PLOT_BORDER },
         );
         if active {
-            draw_rounded_rect(tx + 8.0, y + tab_h - 3.0, tab_w - 16.0, 2.5, 1.2, t_acc);
+            draw_rounded_rect(tx + 9.0 * s, y + tab_h - 3.5 * s, tab_w - 18.0 * s, 3.0 * s, 1.5 * s, t_acc);
         }
         draw_tab_icon(
             tab,
             tx + tab_w * 0.5,
-            y + 11.5,
-            6.2,
+            y + 15.0 * s,
+            7.8 * s,
             if active { t_acc } else { COL_TEXT_MID },
         );
-        draw_text_centered(
+        draw_text_centered_fit(
             tab.short_label(),
             tx + tab_w * 0.5,
-            y + 28.5,
-            9.0,
+            y + 37.0 * s,
+            (tab_w - 8.0 * s).max(20.0),
+            12.2 * s,
             if active { COL_TEXT_HI } else { COL_TEXT_MID },
         );
         if tab_mod {
-            draw_circle(tx + tab_w - 6.0, y + 6.0, 2.6, COL_AMBER);
+            draw_circle(tx + tab_w - 7.5 * s, y + 7.5 * s, 3.2 * s, COL_AMBER);
         }
         if hovered {
             state.ui.hovered_tooltip = Some(tab.full_label());
@@ -1957,16 +2010,16 @@ pub(super) fn tick_and_draw(
             }
         }
     }
-    y += tab_h + 7.0;
+    y += tab_h + 8.0 * s;
 
     // -----------------------------------------------------------------------
     // 5. PRESET DRAWER (if open) OR LIVE VISUALIZER + SCROLLABLE PARAMETERS
     // -----------------------------------------------------------------------
-    let footer_h = 26.0;
-    let body_bottom = panel_y + panel_h - footer_h - 6.0;
+    let footer_h = 31.0 * s;
+    let body_bottom = panel_y + panel_h - footer_h - 7.0 * s;
 
     if state.ui.preset_drawer_open {
-        let drawer_h = (body_bottom - y).max(160.0);
+        let drawer_h = (body_bottom - y).max(160.0 * s);
         let drawer_changed = draw_preset_drawer(
             state,
             ix,
@@ -1978,6 +2031,7 @@ pub(super) fn tick_and_draw(
             my,
             clicked,
             now,
+            s,
         );
         if drawer_changed {
             dirty = true;
@@ -1985,40 +2039,40 @@ pub(super) fn tick_and_draw(
         }
     } else {
         // Live Visualizer Panel
-        let vis_h = (if compact { 134.0_f32 } else { 154.0_f32 }).min((body_bottom - y) * 0.40);
-        if draw_tab_visualizer(state, car, axles, ix, y, iw, vis_h, compact) {
+        let vis_h = ((if compact { 164.0_f32 } else { 186.0_f32 }) * s).min((body_bottom - y) * 0.41);
+        if draw_tab_visualizer(state, car, axles, ix, y, iw, vis_h, compact, s) {
             dirty = true;
         }
-        y += vis_h + 7.0;
+        y += vis_h + 8.0 * s;
 
         // Scrollable Parameters Area
         let list_y = y;
-        let list_h = (body_bottom - list_y).max(80.0);
-        draw_rounded_rect(ix, list_y, iw, list_h, 7.0, Color::new(0.035, 0.048, 0.075, 0.72));
-        draw_rounded_rect_lines(ix, list_y, iw, list_h, 7.0, 1.0, COL_PLOT_BORDER);
+        let list_h = (body_bottom - list_y).max(80.0 * s);
+        draw_rounded_rect(ix, list_y, iw, list_h, 7.5 * s, Color::new(0.035, 0.048, 0.075, 0.72));
+        draw_rounded_rect_lines(ix, list_y, iw, list_h, 7.5 * s, (1.0 * s).max(1.0), COL_PLOT_BORDER);
 
         let tab_idx = state.tab.index();
         let scroll = state.ui.scroll_y[tab_idx];
-        let content_x = ix + 6.0;
-        let scrollbar_w = 6.0;
-        let content_w = iw - 12.0 - scrollbar_w - 4.0;
+        let content_x = ix + 8.0 * s;
+        let scrollbar_w = 8.0 * s;
+        let content_w = iw - 16.0 * s - scrollbar_w - 5.0 * s;
         let in_list = hit(mx, my, ix, list_y, iw, list_h);
 
         push_2d_scissor(ix + 1.0, list_y + 1.0, iw - 2.0, list_h - 2.0);
-        let mut cy = list_y + 6.0 - scroll;
-        let row_h = 24.0_f32;
+        let mut cy = list_y + 8.0 * s - scroll;
+        let row_h = 30.0 * s;
         let mut wheel_used_by_slider = false;
 
         // Tab-specific special controls (toggles / segmented selectors)
         match state.tab {
             TuningTab::GeometryTires => {
-                draw_section_header(content_x, cy, content_w, "COMPOSÉ PNEUMATIQUE (7 GOMMES)", accent);
-                cy += 18.0;
+                draw_section_header(content_x, cy, content_w, "COMPOSÉ PNEUMATIQUE (7 GOMMES)", accent, s);
+                cy += 22.0 * s;
                 // 7 tire compound pills across 2 clean rows (4 + 3)
                 let cols_r1 = 4;
-                let pill_gap = 4.0;
+                let pill_gap = 5.0 * s;
                 let pw1 = (content_w - pill_gap * (cols_r1 - 1) as f32) / cols_r1 as f32;
-                let ph = 21.0;
+                let ph = 27.0 * s;
                 let active_tires = if state.comparing_stock {
                     state.stock.tires
                 } else {
@@ -2034,7 +2088,7 @@ pub(super) fn tick_and_draw(
                         (content_w - pill_gap * (cols_in_row - 1) as f32) / cols_in_row as f32
                     };
                     let bx = content_x + col as f32 * (pw + pill_gap);
-                    let by = cy + row as f32 * (ph + 4.0);
+                    let by = cy + row as f32 * (ph + 5.0 * s);
                     let sel = active_tires == tire;
                     let is_stock = state.stock.tires == tire;
                     if draw_pill_button(
@@ -2048,6 +2102,7 @@ pub(super) fn tick_and_draw(
                         mx,
                         my,
                         clicked && in_list,
+                        s,
                     ) && !state.comparing_stock
                     {
                         state.working.tires = tire;
@@ -2057,30 +2112,31 @@ pub(super) fn tick_and_draw(
                         dirty = true;
                     }
                     if is_stock && !sel {
-                        draw_circle(bx + pw - 5.0, by + 5.0, 2.0, COL_TEXT_DIM);
+                        draw_circle(bx + pw - 6.0 * s, by + 6.0 * s, 2.6 * s, COL_TEXT_DIM);
                     }
                     if in_list && hit(mx, my, bx, by, pw, ph) {
                         state.ui.hovered_tooltip = Some("Change la gomme à chaud (adhérence surface, empreinte de contact et profil sculpture).");
                     }
                 }
-                cy += ph * 2.0 + 10.0;
+                cy += ph * 2.0 + 13.0 * s;
             }
             TuningTab::TransmissionDiffs => {
-                draw_section_header(content_x, cy, content_w, "ARCHITECTURE TRANSMISSION", accent);
-                cy += 18.0;
+                draw_section_header(content_x, cy, content_w, "ARCHITECTURE TRANSMISSION", accent, s);
+                cy += 22.0 * s;
                 let layouts = [
                     (DriveLayout::Awd, "AWD · 4×4 Intégrale"),
                     (DriveLayout::Rwd, "RWD · Propulsion"),
                     (DriveLayout::Fwd, "FWD · Traction"),
                 ];
-                let pw = (content_w - 8.0) / 3.0;
+                let pw = (content_w - 10.0 * s) / 3.0;
+                let ph = 28.0 * s;
                 let cur_layout = if state.comparing_stock {
                     state.stock.drive_layout
                 } else {
                     state.working.drive_layout
                 };
                 for (i, (lay, lbl)) in layouts.iter().enumerate() {
-                    let bx = content_x + i as f32 * (pw + 4.0);
+                    let bx = content_x + i as f32 * (pw + 5.0 * s);
                     let short = if compact {
                         match lay {
                             DriveLayout::Awd => "AWD 4×4",
@@ -2094,69 +2150,73 @@ pub(super) fn tick_and_draw(
                         bx,
                         cy,
                         pw,
-                        22.0,
+                        ph,
                         short,
                         cur_layout == *lay,
                         accent,
                         mx,
                         my,
                         clicked && in_list,
+                        s,
                     ) && !state.comparing_stock
                     {
                         state.working.drive_layout = *lay;
                         dirty = true;
                     }
-                    if in_list && hit(mx, my, bx, cy, pw, 22.0) {
+                    if in_list && hit(mx, my, bx, cy, pw, ph) {
                         state.ui.hovered_tooltip = Some("Convertit la transmission en AWD, RWD ou FWD à chaud (arbres et différentiels mis à jour).");
                     }
                 }
-                cy += 28.0;
+                cy += ph + 8.0 * s;
             }
             TuningTab::EngineTurbo => {
-                draw_section_header(content_x, cy, content_w, "SURALIMENTATION TURBO", accent);
-                cy += 18.0;
+                draw_section_header(content_x, cy, content_w, "SURALIMENTATION TURBO", accent, s);
+                cy += 22.0 * s;
                 let cur_turbo = if state.comparing_stock {
                     state.stock.turbo
                 } else {
                     state.working.turbo
                 };
-                let pw = (content_w - 4.0) * 0.5;
+                let pw = (content_w - 5.0 * s) * 0.5;
+                let ph = 27.0 * s;
                 if draw_pill_button(
                     content_x,
                     cy,
                     pw,
-                    21.0,
+                    ph,
                     "TURBO ACTIVÉ (WRC)",
                     cur_turbo,
                     accent,
                     mx,
                     my,
                     clicked && in_list,
+                    s,
                 ) && !state.comparing_stock
                 {
                     state.working.turbo = true;
                     dirty = true;
                 }
                 if draw_pill_button(
-                    content_x + pw + 4.0,
+                    content_x + pw + 5.0 * s,
                     cy,
                     pw,
-                    21.0,
+                    ph,
                     "ATMOSPHÉRIQUE (OFF)",
                     !cur_turbo,
                     Color::new(0.32, 0.72, 0.96, 1.0),
                     mx,
                     my,
                     clicked && in_list,
+                    s,
                 ) && !state.comparing_stock
                 {
                     state.working.turbo = false;
                     dirty = true;
                 }
-                if in_list && hit(mx, my, content_x, cy, content_w, 21.0) {
+                if in_list && hit(mx, my, content_x, cy, content_w, ph) {
                     state.ui.hovered_tooltip = Some("Active ou coupe la suralimentation turbo (supprime le temps de réponse et la courbe de boost).");
                 }
-                cy += 27.0;
+                cy += ph + 8.0 * s;
             }
             _ => {}
         }
@@ -2202,8 +2262,8 @@ pub(super) fn tick_and_draw(
                 ),
             };
 
-        draw_section_header(content_x, cy, content_w, std_title, accent);
-        cy += 17.0;
+        draw_section_header(content_x, cy, content_w, std_title, accent, s);
+        cy += 22.0 * s;
 
         for spec in std_list {
             let (c, w_used) = draw_slider_row(
@@ -2224,6 +2284,7 @@ pub(super) fn tick_and_draw(
                 now,
                 in_list,
                 compact,
+                s,
             );
             dirty |= c;
             wheel_used_by_slider |= w_used;
@@ -2232,9 +2293,9 @@ pub(super) fn tick_and_draw(
 
         // Expert Section
         if state.expert_mode {
-            cy += 6.0;
-            draw_section_header(content_x, cy, content_w, exp_title, COL_AMBER);
-            cy += 17.0;
+            cy += 8.0 * s;
+            draw_section_header(content_x, cy, content_w, exp_title, COL_AMBER, s);
+            cy += 22.0 * s;
 
             // Extra boolean toggle for Transmission Expert: Centre Diff Handbrake Disconnect
             if state.tab == TuningTab::TransmissionDiffs {
@@ -2248,26 +2309,28 @@ pub(super) fn tick_and_draw(
                 } else {
                     "[ ] Déconnexion essieu AR au frein à main (désactivé)"
                 };
+                let ph = 27.0 * s;
                 if draw_pill_button(
                     content_x,
-                    cy + 1.0,
+                    cy + 1.0 * s,
                     content_w,
-                    21.0,
+                    ph,
                     lbl,
                     hb_disc,
                     accent,
                     mx,
                     my,
                     clicked && in_list,
+                    s,
                 ) && !state.comparing_stock
                 {
                     state.working.centre_handbrake_disconnect = !state.working.centre_handbrake_disconnect;
                     dirty = true;
                 }
-                if in_list && hit(mx, my, content_x, cy, content_w, 22.0) {
+                if in_list && hit(mx, my, content_x, cy, content_w, ph + 2.0 * s) {
                     state.ui.hovered_tooltip = Some("Débraye l'essieu arrière dès qu'on tire le frein à main pour pivoter proprement en épingle.");
                 }
-                cy += 26.0;
+                cy += ph + 6.0 * s;
             }
 
             for spec in exp_list {
@@ -2289,6 +2352,7 @@ pub(super) fn tick_and_draw(
                     now,
                     in_list,
                     compact,
+                    s,
                 );
                 dirty |= c;
                 wheel_used_by_slider |= w_used;
@@ -2324,6 +2388,7 @@ pub(super) fn tick_and_draw(
                         now,
                         in_list,
                         compact,
+                        s,
                     );
                     dirty |= c;
                     wheel_used_by_slider |= w_used;
@@ -2341,69 +2406,72 @@ pub(super) fn tick_and_draw(
                 let f_nm = snap.brake_torque_nm * (snap.front_brake_share_pct * 0.01);
                 let r_nm = snap.brake_torque_nm * (1.0 - snap.front_brake_share_pct * 0.01);
                 let t90 = snap.steering_response_s * std::f32::consts::LN_10 * 1000.0;
-                draw_rounded_rect(content_x, cy + 2.0, content_w, 54.0, 5.0, COL_PLOT_BG);
-                draw_rounded_rect_lines(content_x, cy + 2.0, content_w, 54.0, 5.0, 1.0, COL_PLOT_BORDER);
+                let card_h = 72.0 * s;
+                draw_rounded_rect(content_x, cy + 2.0 * s, content_w, card_h, 6.0 * s, COL_PLOT_BG);
+                draw_rounded_rect_lines(content_x, cy + 2.0 * s, content_w, card_h, 6.0 * s, (1.0 * s).max(1.0), COL_PLOT_BORDER);
                 draw_text(
                     &format!("Couple frein par roue AV : {:.0} Nm · AR : {:.0} Nm", f_nm * 0.5, r_nm * 0.5),
-                    content_x + 8.0,
-                    cy + 18.0,
-                    10.0,
+                    content_x + 10.0 * s,
+                    cy + 23.0 * s,
+                    13.2 * s,
                     COL_TEXT_HI,
                 );
                 draw_text(
                     &format!("Temps montée 90% direction : {:.0} ms · Braquage live : {:.1}°", t90, car.steering.to_degrees()),
-                    content_x + 8.0,
-                    cy + 34.0,
-                    10.0,
+                    content_x + 10.0 * s,
+                    cy + 44.0 * s,
+                    12.8 * s,
                     COL_TEXT_MID,
                 );
                 draw_text(
                     &format!("Couple route crémaillère : {:.1} Nm · Course crémaillère : {:.1} mm", car.last_steering_road_torque, car.rack_mm),
-                    content_x + 8.0,
-                    cy + 49.0,
-                    9.5,
+                    content_x + 10.0 * s,
+                    cy + 65.0 * s,
+                    12.2 * s,
                     COL_TEXT_DIM,
                 );
-                cy += 60.0;
+                cy += card_h + 8.0 * s;
             }
         }
 
-        let content_total_h = (cy + scroll) - list_y + 8.0;
+        let content_total_h = (cy + scroll) - list_y + 10.0 * s;
         let max_scroll = (content_total_h - list_h).max(0.0);
         pop_2d_scissor();
 
         // Scroll wheel over list when not tweaking a slider
         if in_list && !wheel_used_by_slider && wheel_y.abs() > 0.01 {
-            state.ui.scroll_y[tab_idx] = (state.ui.scroll_y[tab_idx] - wheel_y * 34.0).clamp(0.0, max_scroll);
+            state.ui.scroll_y[tab_idx] = (state.ui.scroll_y[tab_idx] - wheel_y * 42.0 * s).clamp(0.0, max_scroll);
         } else {
             state.ui.scroll_y[tab_idx] = state.ui.scroll_y[tab_idx].clamp(0.0, max_scroll);
         }
 
         // Sleek scrollbar indicator
         if max_scroll > 1.0 {
-            let sb_x = ix + iw - scrollbar_w - 4.0;
-            let sb_y = list_y + 6.0;
-            let sb_h = list_h - 12.0;
-            let thumb_h = (sb_h * (list_h / content_total_h)).clamp(22.0, sb_h);
+            let sb_x = ix + iw - scrollbar_w - 5.0 * s;
+            let sb_y = list_y + 7.0 * s;
+            let sb_h = list_h - 14.0 * s;
+            let thumb_h = (sb_h * (list_h / content_total_h)).clamp(28.0 * s, sb_h);
             let thumb_y = sb_y + (sb_h - thumb_h) * (state.ui.scroll_y[tab_idx] / max_scroll);
-            draw_rounded_rect(sb_x, sb_y, scrollbar_w, sb_h, 3.0, Color::new(0.08, 0.11, 0.16, 0.8));
-            draw_rounded_rect(sb_x, thumb_y, scrollbar_w, thumb_h, 3.0, with_alpha(accent, 0.72));
+            draw_rounded_rect(sb_x, sb_y, scrollbar_w, sb_h, 4.0 * s, Color::new(0.08, 0.11, 0.16, 0.8));
+            draw_rounded_rect(sb_x, thumb_y, scrollbar_w, thumb_h, 4.0 * s, with_alpha(accent, 0.72));
         }
     }
 
     // -----------------------------------------------------------------------
     // 6. BOTTOM ENGINEER TOOLTIP / TOAST FOOTER BAR
     // -----------------------------------------------------------------------
-    let foot_y = panel_y + panel_h - footer_h - 4.0;
-    draw_rounded_rect(ix, foot_y, iw, footer_h, 5.0, Color::new(0.032, 0.044, 0.068, 0.94));
-    draw_rounded_rect_lines(ix, foot_y, iw, footer_h, 5.0, 1.0, COL_PLOT_BORDER);
+    let foot_y = panel_y + panel_h - footer_h - 5.0 * s;
+    draw_rounded_rect(ix, foot_y, iw, footer_h, 5.5 * s, Color::new(0.032, 0.044, 0.068, 0.94));
+    draw_rounded_rect_lines(ix, foot_y, iw, footer_h, 5.5 * s, (1.0 * s).max(1.0), COL_PLOT_BORDER);
 
+    let foot_fs = 13.0 * s;
+    let foot_ty = foot_y + footer_h * 0.5 + foot_fs * 0.34;
     let mut toast_drawn = false;
     if let Some((msg, until, ok)) = &state.ui.toast {
         if now <= *until {
             let col = if *ok { COL_GREEN } else { COL_RED };
-            draw_circle(ix + 10.0, foot_y + footer_h * 0.5, 3.0, col);
-            draw_text(msg, ix + 18.0, foot_y + 16.5, 10.0, col);
+            draw_circle(ix + 12.0 * s, foot_y + footer_h * 0.5, 3.6 * s, col);
+            draw_text(msg, ix + 22.0 * s, foot_ty, foot_fs, col);
             toast_drawn = true;
         } else {
             state.ui.toast = None;
@@ -2413,9 +2481,9 @@ pub(super) fn tick_and_draw(
         let tip = state.ui.hovered_tooltip.unwrap_or(
             "Glisser (+Maj = fin) · Molette = pas · Clic droit = Stock · Double-clic = saisie clavier",
         );
-        draw_circle(ix + 10.0, foot_y + footer_h * 0.5, 2.5, accent);
-        push_2d_scissor(ix + 15.0, foot_y + 2.0, iw - 20.0, footer_h - 4.0);
-        draw_text(tip, ix + 18.0, foot_y + 16.5, 9.5, COL_TEXT_MID);
+        draw_circle(ix + 12.0 * s, foot_y + footer_h * 0.5, 3.0 * s, accent);
+        push_2d_scissor(ix + 18.0 * s, foot_y + 2.0 * s, iw - 24.0 * s, footer_h - 4.0 * s);
+        draw_text(tip, ix + 22.0 * s, foot_ty, foot_fs, COL_TEXT_MID);
         pop_2d_scissor();
     }
 
@@ -2452,6 +2520,7 @@ fn draw_torque_point_slider(
     now: f64,
     in_viewport: bool,
     compact: bool,
+    s: f32,
 ) -> (bool, bool) {
     let min = 0.0_f32;
     let max = 1000.0_f32;
@@ -2470,16 +2539,20 @@ fn draw_torque_point_slider(
         state.ui.hovered_tooltip = Some("Point de la courbe de couple de base (avant multiplicateur %). Glissable aussi sur le graphe.");
     }
 
-    let label_w = if compact { w * 0.37 } else { (w * 0.32).clamp(134.0, 186.0) };
-    let val_area_w = if compact { 104.0 } else { 126.0 };
-    let delta_pill_w = if compact { 40.0 } else { 46.0 };
-    let bar_x = x + label_w + 4.0;
-    let bar_w = (w - label_w - val_area_w - 10.0).max(54.0);
-    let bar_y = y + (row_h - 10.0) * 0.5;
-    let bar_h = 10.0_f32;
-    let val_x = bar_x + bar_w + 6.0;
-    let track_hovered = in_viewport && hit(mx, my, bar_x - 4.0, y, bar_w + 8.0, row_h);
-    let val_hovered = in_viewport && hit(mx, my, val_x - 2.0, y, val_area_w + 2.0, row_h);
+    let label_w = if compact {
+        w * 0.36
+    } else {
+        (w * 0.31).clamp(165.0 * s, 235.0 * s)
+    };
+    let delta_pill_w = if compact { 52.0 * s } else { 60.0 * s };
+    let val_area_w = if compact { 142.0 * s } else { 172.0 * s };
+    let bar_x = x + label_w + 6.0 * s;
+    let bar_w = (w - label_w - val_area_w - 12.0 * s).max(60.0 * s);
+    let bar_h = 12.0 * s;
+    let bar_y = y + (row_h - bar_h) * 0.5;
+    let val_x = bar_x + bar_w + 8.0 * s;
+    let track_hovered = in_viewport && hit(mx, my, bar_x - 5.0 * s, y, bar_w + 10.0 * s, row_h);
+    let val_hovered = in_viewport && hit(mx, my, val_x - 3.0 * s, y, val_area_w + 3.0 * s, row_h);
 
     let mut changed = false;
     let mut wheel_consumed = false;
@@ -2487,7 +2560,7 @@ fn draw_torque_point_slider(
     let is_editing = state.ui.editing_id == Some(id);
 
     if row_hovered || is_dragging || is_editing {
-        draw_rounded_rect(x, y + 1.0, w, row_h - 2.0, 4.5, Color::new(0.11, 0.15, 0.22, 0.45));
+        draw_rounded_rect(x, y + 1.0 * s, w, row_h - 2.0 * s, 5.0 * s, Color::new(0.11, 0.15, 0.22, 0.45));
     }
     if row_hovered && right_clicked && !state.comparing_stock {
         state.working.base_torque_nm[idx][1] = stock_val;
@@ -2554,36 +2627,46 @@ fn draw_torque_point_slider(
     };
     let norm = ((cur_val - min) / (max - min)).clamp(0.0, 1.0);
     let stock_norm = ((stock_val - min) / (max - min)).clamp(0.0, 1.0);
-    let text_y = y + row_h * 0.5 + 4.0;
+    let fs = 14.8 * s;
+    let text_y = y + row_h * 0.5 + fs * 0.34;
     if modified {
-        draw_circle(x + 5.5, y + row_h * 0.5, 2.5, COL_AMBER);
+        draw_circle(x + 6.5 * s, y + row_h * 0.5, 3.2 * s, COL_AMBER);
     }
-    draw_text(label, x + 12.0, text_y, 10.0, if modified { COL_TEXT_HI } else { COL_TEXT_MID });
-    draw_rounded_rect(bar_x, bar_y, bar_w, bar_h, 5.0, Color::new(0.04, 0.06, 0.095, 0.96));
-    draw_rounded_rect_lines(bar_x, bar_y, bar_w, bar_h, 5.0, 1.0, COL_PLOT_BORDER);
+    draw_text(label, x + 14.5 * s, text_y, fs, if modified { COL_TEXT_HI } else { COL_TEXT_MID });
+    draw_rounded_rect(bar_x, bar_y, bar_w, bar_h, 6.0 * s, Color::new(0.04, 0.06, 0.095, 0.96));
+    draw_rounded_rect_lines(bar_x, bar_y, bar_w, bar_h, 6.0 * s, (1.0 * s).max(1.0), COL_PLOT_BORDER);
     let fill_w = (bar_w * norm).max(0.0);
-    if fill_w > 2.0 {
-        draw_rounded_rect(bar_x + 1.0, bar_y + 1.0, (fill_w - 2.0).max(2.0), bar_h - 2.0, 4.0, with_alpha(accent, 0.80));
+    if fill_w > 2.5 * s {
+        draw_rounded_rect(bar_x + 1.0 * s, bar_y + 1.0 * s, (fill_w - 2.0 * s).max(2.5 * s), bar_h - 2.0 * s, 5.0 * s, with_alpha(accent, 0.80));
     }
     let sx = bar_x + bar_w * stock_norm;
-    draw_line(sx, bar_y - 2.0, sx, bar_y + bar_h + 2.0, 1.2, Color::new(0.85, 0.90, 0.98, 0.55));
-    let tx = (bar_x + bar_w * norm).clamp(bar_x + 4.0, bar_x + bar_w - 4.0);
-    draw_rounded_rect(tx - 3.0, bar_y - 2.0, 6.0, bar_h + 4.0, 3.0, COL_TEXT_HI);
+    draw_line(sx, bar_y - 2.5 * s, sx, bar_y + bar_h + 2.5 * s, 1.6 * s, Color::new(0.85, 0.90, 0.98, 0.55));
+    let thumb_w = 8.5 * s;
+    let tx = (bar_x + bar_w * norm).clamp(bar_x + thumb_w * 0.5, bar_x + bar_w - thumb_w * 0.5);
+    draw_rounded_rect(tx - thumb_w * 0.5, bar_y - 3.0 * s, thumb_w, bar_h + 6.0 * s, 4.2 * s, COL_TEXT_HI);
 
     if state.ui.editing_id == Some(id) {
-        draw_rounded_rect(val_x, y + 3.0, val_area_w - 2.0, row_h - 6.0, 4.0, Color::new(0.08, 0.13, 0.22, 0.98));
-        draw_rounded_rect_lines(val_x, y + 3.0, val_area_w - 2.0, row_h - 6.0, 4.0, 1.3, accent);
-        draw_text(&format!("{}|", state.ui.editing_buf), val_x + 5.0, text_y, 10.5, COL_TEXT_HI);
+        draw_rounded_rect(val_x, y + 3.0 * s, val_area_w - 2.0 * s, row_h - 6.0 * s, 4.5 * s, Color::new(0.08, 0.13, 0.22, 0.98));
+        draw_rounded_rect_lines(val_x, y + 3.0 * s, val_area_w - 2.0 * s, row_h - 6.0 * s, 4.5 * s, 1.5 * s, accent);
+        draw_text(&format!("{}|", state.ui.editing_buf), val_x + 6.0 * s, text_y, fs, COL_TEXT_HI);
     } else {
         let v_str = format!("{cur_val:.0} Nm");
-        let num_right = val_x + val_area_w - delta_pill_w - 4.0;
-        draw_text_right(&v_str, num_right, text_y, 10.0, COL_TEXT_HI);
+        let num_right = val_x + val_area_w - delta_pill_w - 6.0 * s;
+        draw_text_right(&v_str, num_right, text_y, 14.2 * s, COL_TEXT_HI);
         if let Some(dtxt) = format_delta(cur_val, stock_val, DeltaStyle::Signed { unit: "", decimals: 0 }) {
             let dcol = if cur_val > stock_val { COL_GREEN } else { COL_AMBER };
             let px = val_x + val_area_w - delta_pill_w;
-            draw_rounded_rect(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, with_alpha(dcol, 0.16));
-            draw_rounded_rect_lines(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, 0.9, with_alpha(dcol, 0.52));
-            draw_text_centered(&dtxt, px + (delta_pill_w - 1.0) * 0.5, text_y - 0.5, 9.0, dcol);
+            let ph = row_h - 8.0 * s;
+            draw_rounded_rect(px, y + 4.0 * s, delta_pill_w - 1.0 * s, ph, 4.0 * s, with_alpha(dcol, 0.18));
+            draw_rounded_rect_lines(px, y + 4.0 * s, delta_pill_w - 1.0 * s, ph, 4.0 * s, (1.0 * s).max(1.0), with_alpha(dcol, 0.56));
+            draw_text_centered_fit(
+                &dtxt,
+                px + (delta_pill_w - 1.0 * s) * 0.5,
+                y + row_h * 0.5 + (12.2 * s) * 0.33,
+                delta_pill_w - 6.0 * s,
+                12.2 * s,
+                dcol,
+            );
         }
     }
 
@@ -2602,21 +2685,25 @@ fn draw_preset_drawer(
     my: f32,
     clicked: bool,
     now: f64,
+    s: f32,
 ) -> bool {
-    draw_rounded_rect(x, y, w, h, 7.0, COL_PLOT_BG);
-    draw_rounded_rect_lines(x, y, w, h, 7.0, 1.2, with_alpha(accent, 0.6));
+    draw_rounded_rect(x, y, w, h, 7.5 * s, COL_PLOT_BG);
+    draw_rounded_rect_lines(x, y, w, h, 7.5 * s, (1.25 * s).max(1.1), with_alpha(accent, 0.6));
 
-    let ix = x + 10.0;
-    let iw = w - 20.0;
-    let mut cy = y + 10.0;
+    let ix = x + 12.0 * s;
+    let iw = w - 24.0 * s;
+    let mut cy = y + 12.0 * s;
     let mut changed = false;
 
-    draw_section_header(ix, cy, iw, &format!("PRESETS JSON · {}", state.car_id.to_uppercase()), accent);
-    cy += 20.0;
+    draw_section_header(ix, cy, iw, &format!("PRESETS JSON · {}", state.car_id.to_uppercase()), accent, s);
+    cy += 24.0 * s;
 
     // Preset name input + Save + Export SDK
-    let input_w = (iw - 178.0).max(110.0);
-    let input_hovered = hit(mx, my, ix, cy, input_w, 24.0);
+    let save_w = 96.0 * s;
+    let sdk_w = 116.0 * s;
+    let input_h = 31.0 * s;
+    let input_w = (iw - save_w - sdk_w - 14.0 * s).max(110.0 * s);
+    let input_hovered = hit(mx, my, ix, cy, input_w, input_h);
     if input_hovered && clicked {
         state.ui.editing_preset_name = true;
         state.ui.editing_id = None;
@@ -2639,14 +2726,14 @@ fn draw_preset_drawer(
         }
     }
 
-    draw_rounded_rect(ix, cy, input_w, 24.0, 5.0, Color::new(0.06, 0.09, 0.14, 0.96));
+    draw_rounded_rect(ix, cy, input_w, input_h, 5.5 * s, Color::new(0.06, 0.09, 0.14, 0.96));
     draw_rounded_rect_lines(
         ix,
         cy,
         input_w,
-        24.0,
-        5.0,
-        if state.ui.editing_preset_name { 1.4 } else { 1.0 },
+        input_h,
+        5.5 * s,
+        if state.ui.editing_preset_name { (1.5 * s).max(1.3) } else { (1.0 * s).max(1.0) },
         if state.ui.editing_preset_name { accent } else { COL_PLOT_BORDER },
     );
     let blink = state.ui.editing_preset_name && (((now * 2.5) as i64) % 2 == 0);
@@ -2655,10 +2742,11 @@ fn draw_preset_drawer(
     } else {
         state.ui.preset_name_buf.clone()
     };
-    draw_text(&disp, ix + 7.0, cy + 16.0, 10.5, COL_TEXT_HI);
+    let input_fs = 14.5 * s;
+    draw_text(&disp, ix + 9.0 * s, cy + input_h * 0.5 + input_fs * 0.34, input_fs, COL_TEXT_HI);
 
-    let save_x = ix + input_w + 6.0;
-    if draw_pill_button(save_x, cy, 74.0, 24.0, "Sauver", true, COL_GREEN, mx, my, clicked) {
+    let save_x = ix + input_w + 7.0 * s;
+    if draw_pill_button(save_x, cy, save_w, input_h, "Sauver", true, COL_GREEN, mx, my, clicked, s) {
         let name = if state.ui.preset_name_buf.trim().is_empty() {
             "setup-1".to_owned()
         } else {
@@ -2669,9 +2757,9 @@ fn draw_preset_drawer(
             Err(e) => state.push_toast(e, now, false),
         }
     }
-    let sdk_x = save_x + 80.0;
-    let sdk_w = (ix + iw - sdk_x).max(60.0);
-    if draw_pill_button(sdk_x, cy, sdk_w, 24.0, "Export SDK", false, COL_AMBER, mx, my, clicked) {
+    let sdk_x = save_x + save_w + 7.0 * s;
+    let sdk_eff_w = (ix + iw - sdk_x).max(60.0 * s);
+    if draw_pill_button(sdk_x, cy, sdk_eff_w, input_h, "Export SDK", false, COL_AMBER, mx, my, clicked, s) {
         let name = if state.ui.preset_name_buf.trim().is_empty() {
             "export".to_owned()
         } else {
@@ -2682,51 +2770,54 @@ fn draw_preset_drawer(
             Err(e) => state.push_toast(e, now, false),
         }
     }
-    cy += 32.0;
+    cy += input_h + 10.0 * s;
 
     // Quick actions: Reset all to Stock / Close drawer
-    let half_w = (iw - 6.0) * 0.5;
-    if draw_pill_button(ix, cy, half_w, 22.0, "Tout réinitialiser (Stock)", false, COL_RED, mx, my, clicked) {
+    let half_w = (iw - 7.0 * s) * 0.5;
+    let btn_h = 29.0 * s;
+    if draw_pill_button(ix, cy, half_w, btn_h, "Tout réinitialiser (Stock)", false, COL_RED, mx, my, clicked, s) {
         state.working = state.stock;
         state.comparing_stock = false;
         state.active_preset = None;
         changed = true;
         state.push_toast("Réglages remis aux valeurs Stock", now, true);
     }
-    if draw_pill_button(ix + half_w + 6.0, cy, half_w, 22.0, "Retour aux réglages", false, accent, mx, my, clicked) {
+    if draw_pill_button(ix + half_w + 7.0 * s, cy, half_w, btn_h, "Retour aux réglages", false, accent, mx, my, clicked, s) {
         state.ui.preset_drawer_open = false;
         state.ui.editing_preset_name = false;
     }
-    cy += 30.0;
+    cy += btn_h + 12.0 * s;
 
-    draw_section_header(ix, cy, iw, "PRESETS ENREGISTRÉS", COL_TEXT_MID);
-    cy += 18.0;
+    draw_section_header(ix, cy, iw, "PRESETS ENREGISTRÉS", COL_TEXT_MID, s);
+    cy += 24.0 * s;
 
     let presets_snapshot = state.presets.clone();
     if presets_snapshot.is_empty() {
         draw_text(
             "Aucun preset sauvegardé pour cette voiture.",
-            ix + 4.0,
-            cy + 14.0,
-            10.0,
+            ix + 4.0 * s,
+            cy + 18.0 * s,
+            14.0 * s,
             COL_TEXT_DIM,
         );
         draw_text(
             "Emplacement : Config/live-setups/<car_id>/",
-            ix + 4.0,
-            cy + 29.0,
-            9.5,
+            ix + 4.0 * s,
+            cy + 38.0 * s,
+            13.0 * s,
             COL_TEXT_DIM,
         );
     } else {
-        let max_y = y + h - 26.0;
+        let max_y = y + h - 32.0 * s;
+        let del_w = 54.0 * s;
+        let item_h = 29.0 * s;
         for name in &presets_snapshot {
-            if cy + 24.0 > max_y {
+            if cy + item_h > max_y {
                 break;
             }
             let is_active = state.active_preset.as_deref() == Some(name.as_str());
-            let load_w = iw - 42.0;
-            if draw_pill_button(ix, cy, load_w, 22.0, name, is_active, accent, mx, my, clicked) {
+            let load_w = iw - del_w - 6.0 * s;
+            if draw_pill_button(ix, cy, load_w, item_h, name, is_active, accent, mx, my, clicked, s) {
                 match state.load_preset(name) {
                     Ok(()) => {
                         state.ui.preset_name_buf = name.clone();
@@ -2737,13 +2828,13 @@ fn draw_preset_drawer(
                     Err(e) => state.push_toast(e, now, false),
                 }
             }
-            if draw_pill_button(ix + load_w + 4.0, cy, 38.0, 22.0, "Sup", false, COL_RED, mx, my, clicked) {
+            if draw_pill_button(ix + load_w + 6.0 * s, cy, del_w, item_h, "Sup", false, COL_RED, mx, my, clicked, s) {
                 match state.delete_preset(name) {
                     Ok(()) => state.push_toast(format!("Preset '{name}' supprimé"), now, true),
                     Err(e) => state.push_toast(e, now, false),
                 }
             }
-            cy += 26.0;
+            cy += item_h + 6.0 * s;
         }
     }
 
