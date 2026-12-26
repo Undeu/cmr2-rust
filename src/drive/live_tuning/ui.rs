@@ -1727,10 +1727,11 @@ pub(super) fn tick_and_draw(
     } else {
         state.car_name.clone()
     };
-    draw_text(
+    draw_text_fit(
         &subtitle,
         ix + 11.0 * s,
         y + 30.0 * s,
+        (title_max_x - (ix + 11.0 * s)).max(40.0 * s),
         12.2 * s,
         if state.comparing_stock { COL_AMBER } else { COL_TEXT_MID },
     );

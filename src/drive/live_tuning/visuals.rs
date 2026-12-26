@@ -214,7 +214,7 @@ fn draw_suspension_visuals(
         left_w,
         h,
         "AMORTISSEUR F(v)",
-        Some("AV Cyan · AR Ambre"),
+        Some(if compact { "AV · AR" } else { "AV Cyan · AR Ambre" }),
         accent,
         s,
     );
