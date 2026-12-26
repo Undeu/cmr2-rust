@@ -218,9 +218,9 @@ fn draw_suspension_visuals(
         accent,
         s,
     );
-    let px = x + 48.0 * s;
+    let px = x + 52.0 * s;
     let py = y + 29.0 * s;
-    let pw = (left_w - 58.0 * s).max(40.0);
+    let pw = (left_w - 62.0 * s).max(40.0);
     let ph = (h - 50.0 * s).max(36.0);
     let v_max = 1.4_f32;
     let f_max = (snap.damper_force_at(0, v_max).abs())
@@ -270,10 +270,14 @@ fn draw_suspension_visuals(
         draw_aa_polyline(&pts, 2.4 * s, col);
         let kc = snap.axles[axle].compression_knee_mps;
         let kr = -snap.axles[axle].rebound_knee_mps;
-        let pc = to_pt(kc, snap.damper_force_at(axle, kc));
-        let pr = to_pt(kr, snap.damper_force_at(axle, kr));
-        draw_circle(pc.x, pc.y, 3.0 * s, with_alpha(col, 0.85));
-        draw_circle(pr.x, pr.y, 3.0 * s, with_alpha(col, 0.85));
+        if kc <= v_max * 0.98 {
+            let pc = to_pt(kc, snap.damper_force_at(axle, kc));
+            draw_circle(pc.x, pc.y, 3.0 * s, with_alpha(col, 0.85));
+        }
+        if kr >= -v_max * 0.98 {
+            let pr = to_pt(kr, snap.damper_force_at(axle, kr));
+            draw_circle(pr.x, pr.y, 3.0 * s, with_alpha(col, 0.85));
+        }
     }
 
     for i in 0..4 {

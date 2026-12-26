@@ -63,6 +63,16 @@ fn draw_text_centered(text: &str, cx: f32, y: f32, size: f32, color: Color) {
     draw_text(text, cx - w * 0.5, y, size, color);
 }
 
+fn draw_text_fit(text: &str, x: f32, y: f32, max_w: f32, size: f32, color: Color) {
+    let measured = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
+    let eff = if measured > max_w && measured > 1.0 {
+        (size * (max_w / measured)).max(9.0)
+    } else {
+        size
+    };
+    draw_text(text, x, y, eff, color);
+}
+
 fn draw_text_centered_fit(text: &str, cx: f32, y: f32, max_w: f32, size: f32, color: Color) {
     let measured = measure_text(text, None, size.round().max(1.0) as u16, 1.0).width;
     let eff = if measured > max_w && measured > 1.0 {
@@ -2466,24 +2476,27 @@ pub(super) fn tick_and_draw(
 
     let foot_fs = 13.0 * s;
     let foot_ty = foot_y + footer_h * 0.5 + foot_fs * 0.34;
+    let foot_max_w = (iw - 30.0 * s).max(60.0);
     let mut toast_drawn = false;
     if let Some((msg, until, ok)) = &state.ui.toast {
         if now <= *until {
             let col = if *ok { COL_GREEN } else { COL_RED };
             draw_circle(ix + 12.0 * s, foot_y + footer_h * 0.5, 3.6 * s, col);
-            draw_text(msg, ix + 22.0 * s, foot_ty, foot_fs, col);
+            draw_text_fit(msg, ix + 22.0 * s, foot_ty, foot_max_w, foot_fs, col);
             toast_drawn = true;
         } else {
             state.ui.toast = None;
         }
     }
     if !toast_drawn {
-        let tip = state.ui.hovered_tooltip.unwrap_or(
-            "Glisser (+Maj = fin) · Molette = pas · Clic droit = Stock · Double-clic = saisie clavier",
-        );
+        let tip = state.ui.hovered_tooltip.unwrap_or(if compact {
+            "Glisser (+Maj=fin) · Molette · Clic droit=Stock · 2×clic=saisie"
+        } else {
+            "Glisser (+Maj = fin) · Molette = pas · Clic droit = Stock · Double-clic = saisie clavier"
+        });
         draw_circle(ix + 12.0 * s, foot_y + footer_h * 0.5, 3.0 * s, accent);
         push_2d_scissor(ix + 18.0 * s, foot_y + 2.0 * s, iw - 24.0 * s, footer_h - 4.0 * s);
-        draw_text(tip, ix + 22.0 * s, foot_ty, foot_fs, COL_TEXT_MID);
+        draw_text_fit(tip, ix + 22.0 * s, foot_ty, foot_max_w, foot_fs, COL_TEXT_MID);
         pop_2d_scissor();
     }
 
