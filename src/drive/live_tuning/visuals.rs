@@ -215,10 +215,10 @@ fn draw_suspension_visuals(
         Some("AV Cyan · AR Ambre"),
         accent,
     );
-    let px = x + 34.0;
-    let py = y + 24.0;
-    let pw = (left_w - 44.0).max(40.0);
-    let ph = (h - 42.0).max(36.0);
+    let px = x + 40.0;
+    let py = y + 25.0;
+    let pw = (left_w - 50.0).max(40.0);
+    let ph = (h - 44.0).max(36.0);
     let v_max = 1.4_f32;
     let f_max = (snap.damper_force_at(0, v_max).abs())
         .max(snap.damper_force_at(0, -v_max).abs())
@@ -558,9 +558,11 @@ fn draw_geometry_visuals(
             );
         }
 
-        // Pressure center crosshair
+        // Pressure center crosshair + INT / EXT shoulder indicators
         let pcx = cx + fp.pressure_center_m * scale;
         draw_circle(pcx, cy, 3.0, COL_TEXT_HI);
+        draw_text("INT", right_x + 8.0, cy + 3.0, 8.5, COL_TEXT_DIM);
+        draw_text_right("EXT", right_x + right_w - 8.0, cy + 3.0, 8.5, COL_TEXT_DIM);
 
         draw_text_centered(
             &format!(
@@ -736,7 +738,7 @@ fn draw_transmission_visuals(
     draw_plot_frame(right_x, y, right_w, h, "3 DIFFÉRENTIELS", Some(layout_str), accent);
 
     let cx = right_x + right_w * 0.5;
-    let top_y = y + 36.0;
+    let top_y = y + 40.0;
     let bot_y = y + h - 24.0;
     let mid_y = (top_y + bot_y) * 0.5;
     let track_half = (right_w * 0.32).clamp(24.0, 52.0);
@@ -802,7 +804,7 @@ fn draw_transmission_visuals(
         -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (0.15 + 0.85 * f_lock),
         front_col,
     );
-    draw_text_centered(&format!("AV {:.0}Nm", snap.axle_diff[0][0]), cx, top_y - 11.0, 9.0, front_col);
+    draw_text_centered(&format!("AV {:.0}Nm", snap.axle_diff[0][0]), cx, top_y - 12.0, 8.5, front_col);
 
     // Centre Diff node with hydraulic pressure ring
     let c_press = if snap.drive_layout == DriveLayout::Awd {
@@ -810,14 +812,14 @@ fn draw_transmission_visuals(
     } else {
         0.0
     };
-    draw_circle(cx, mid_y, 12.0, Color::new(0.07, 0.10, 0.15, 1.0));
-    draw_circle_outline(cx, mid_y, 11.5, 1.2, COL_PLOT_BORDER);
+    draw_circle(cx, mid_y, 16.5, Color::new(0.055, 0.08, 0.125, 1.0));
+    draw_circle_outline(cx, mid_y, 15.8, 1.2, COL_PLOT_BORDER);
     if c_press > 0.01 {
         draw_ring_arc(
             cx,
             mid_y,
-            8.0,
-            12.0,
+            12.8,
+            16.2,
             -std::f32::consts::FRAC_PI_2,
             -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * c_press,
             accent,
@@ -828,7 +830,7 @@ fn draw_transmission_visuals(
         DriveLayout::Fwd => "100/0".to_owned(),
         DriveLayout::Rwd => "0/100".to_owned(),
     };
-    draw_text_centered(&split_txt, cx, mid_y + 3.5, 9.0, COL_TEXT_HI);
+    draw_text_centered(&split_txt, cx, mid_y + 3.0, 8.5, COL_TEXT_HI);
 
     // Rear Diff node
     let r_lock = (car.powertrain.diff_torque[2].abs() / 160.0).clamp(0.0, 1.0);
@@ -842,7 +844,7 @@ fn draw_transmission_visuals(
         -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (0.15 + 0.85 * r_lock),
         rear_col,
     );
-    draw_text_centered(&format!("AR {:.0}Nm", snap.axle_diff[1][0]), cx, bot_y + 18.0, 9.0, rear_col);
+    draw_text_centered(&format!("AR {:.0}Nm", snap.axle_diff[1][0]), cx, bot_y + 18.0, 8.5, rear_col);
 }
 
 // ---------------------------------------------------------------------------
@@ -947,10 +949,11 @@ fn draw_engine_visuals(
     if !mouse_down {
         state.ui.dragging_dyno_node = None;
     }
-    let scale = (state.working.torque_multiplier_pct * 0.01).max(0.1);
+    let view_scale = (snap.torque_multiplier_pct * 0.01).max(0.1);
+    let edit_scale = (state.working.torque_multiplier_pct * 0.01).max(0.1);
     for idx in 1..TORQUE_CURVE_POINTS {
         let rpm = snap.base_torque_nm[idx][0];
-        let eff_tq = snap.base_torque_nm[idx][1] * scale;
+        let eff_tq = snap.base_torque_nm[idx][1] * view_scale;
         let pt = to_tq(rpm, eff_tq);
         let hovered = !state.comparing_stock && (vec2(mx, my).distance(pt) <= 8.0);
         if hovered && clicked {
@@ -960,7 +963,7 @@ fn draw_engine_visuals(
         if is_drag && mouse_down && !state.comparing_stock {
             let norm_y = (1.0 - (my - py) / ph.max(1.0)).clamp(0.0, 1.0);
             let new_eff_tq = norm_y * max_tq;
-            let new_base = (new_eff_tq / scale).clamp(0.0, 1200.0);
+            let new_base = (new_eff_tq / edit_scale).clamp(0.0, 1200.0);
             if (new_base - state.working.base_torque_nm[idx][1]).abs() > 0.5 {
                 state.working.base_torque_nm[idx][1] = new_base.round();
                 changed = true;
@@ -1062,28 +1065,30 @@ fn draw_brakes_steering_visuals(
 
     let cx = x + left_w * 0.5;
     let top_y = y + 36.0;
-    let bot_y = y + h - 34.0;
+    let bot_y = y + h - 46.0;
     let track_half = (left_w * 0.28).clamp(22.0, 44.0);
     let pedal = car.powertrain.service_brake_pedal();
 
     // Car body outline (top-down)
     draw_rounded_rect(
-        cx - track_half * 0.85,
-        top_y - 10.0,
-        track_half * 1.70,
-        (bot_y - top_y) + 20.0,
-        12.0,
+        cx - track_half * 0.80,
+        top_y - 8.0,
+        track_half * 1.60,
+        (bot_y - top_y) + 16.0,
+        10.0,
         Color::new(0.08, 0.11, 0.17, 0.90),
     );
     draw_rounded_rect_lines(
-        cx - track_half * 0.85,
-        top_y - 10.0,
-        track_half * 1.70,
-        (bot_y - top_y) + 20.0,
-        12.0,
+        cx - track_half * 0.80,
+        top_y - 8.0,
+        track_half * 1.60,
+        (bot_y - top_y) + 16.0,
+        10.0,
         1.2,
         COL_PLOT_BORDER,
     );
+    draw_text_centered("AV", cx, top_y + 4.0, 9.0, COL_TEXT_DIM);
+    draw_text_centered("AR", cx, bot_y + 2.0, 9.0, COL_TEXT_DIM);
 
     // 4 Glowing Brake Discs sized & lit by Front/Rear share
     let f_ratio = (f_pct / 100.0).clamp(0.2, 0.9);
@@ -1218,26 +1223,36 @@ fn draw_chassis_aero_visuals(
     // Ground plane
     draw_line(x + 14.0, gnd_y, x + w - 14.0, gnd_y, 1.4, COL_AXIS);
 
-    let wheel_r = (0.32 * px_per_m).clamp(11.0, 22.0);
-    let body_lift = (snap.ride_height_mm * 0.001 * px_per_m).clamp(-10.0, 10.0);
+    let wheel_r = (0.32 * px_per_m).clamp(11.0, 21.0);
+    let body_lift = (snap.ride_height_mm * 0.001 * px_per_m).clamp(-8.0, 8.0);
     let sill_y = gnd_y - wheel_r * 0.65 - body_lift;
-    let roof_y = (sill_y - (h - 56.0).clamp(32.0, 56.0)).max(y + 26.0);
-    let hood_y = sill_y - (sill_y - roof_y) * 0.56;
+    let roof_y = (sill_y - (h - 68.0).clamp(28.0, 46.0)).max(y + 42.0);
+    let hood_y = sill_y - (sill_y - roof_y) * 0.52;
 
     // Sleek WRC Hatchback Silhouette (facing RIGHT: rear on left, front on right)
     let body_pts = [
         vec2(rear_x - wheel_r * 1.15, sill_y),
         vec2(rear_x - wheel_r * 1.25, hood_y - 4.0),
-        vec2(rear_x - wheel_r * 0.85, roof_y + 2.0),
+        vec2(rear_x - wheel_r * 0.82, roof_y + 2.0),
         vec2(rear_x + wb_px * 0.44, roof_y),
         vec2(front_x - wb_px * 0.24, hood_y),
         vec2(front_x + wheel_r * 1.25, hood_y + 7.0),
-        vec2(front_x + wheel_r * 1.30, sill_y),
+        vec2(front_x + wheel_r * 1.32, sill_y),
     ];
-    draw_filled_polygon(&body_pts, Color::new(0.11, 0.17, 0.25, 0.85));
+    draw_filled_polygon(&body_pts, Color::new(0.10, 0.16, 0.24, 0.88));
+    // Side cabin glass window cutaway for instant WRC hatchback identity
+    let glass_pts = [
+        vec2(rear_x - wheel_r * 0.65, hood_y - 2.0),
+        vec2(rear_x - wheel_r * 0.45, roof_y + 5.0),
+        vec2(rear_x + wb_px * 0.40, roof_y + 4.0),
+        vec2(front_x - wb_px * 0.27, hood_y - 2.0),
+    ];
+    draw_filled_polygon(&glass_pts, Color::new(0.22, 0.58, 0.78, 0.24));
+    let glass_line = [glass_pts[0], glass_pts[1], glass_pts[2], glass_pts[3], glass_pts[0]];
+    draw_aa_polyline(&glass_line, 1.1, with_alpha(accent, 0.45));
     let mut outline = body_pts.to_vec();
     outline.push(body_pts[0]);
-    draw_aa_polyline(&outline, 1.8, with_alpha(accent, 0.85));
+    draw_aa_polyline(&outline, 1.8, with_alpha(accent, 0.88));
 
     // Rear WRC spoiler
     let wing_pts = [
@@ -1266,14 +1281,16 @@ fn draw_chassis_aero_visuals(
     draw_text(
         &format!("CG {:.0}% AV · {:.2}m", snap.front_weight_share_pct, avg_cg_h),
         (cg_x - 42.0).clamp(x + 10.0, x + w - 115.0),
-        (cg_y - 11.0).max(y + 28.0),
+        (cg_y - 11.0).max(y + 30.0),
         9.5,
         cg_col,
     );
 
-    // Front & Rear Aero Downforce Arrows
-    let draw_down_arrow = |ax: f32, top: f32, force_n: f32, label: &str| {
-        let len = (10.0 + (force_n / 1200.0).clamp(0.0, 1.0) * 28.0).min(top - (y + 24.0)).max(8.0);
+    // Front & Rear Aero Downforce Arrows (labels positioned cleanly clear of header)
+    let draw_down_arrow = |ax: f32, top: f32, force_n: f32, label: &str, label_right: bool| {
+        let len = (10.0 + (force_n / 1200.0).clamp(0.0, 1.0) * 22.0)
+            .min((top - (y + 26.0)).max(8.0))
+            .max(8.0);
         let y0 = top - len;
         let col = Color::new(0.24, 0.86, 0.98, 0.95);
         draw_line(ax, y0, ax, top, 2.2, col);
@@ -1281,19 +1298,25 @@ fn draw_chassis_aero_visuals(
             &[vec2(ax, top + 3.0), vec2(ax - 4.5, top - 4.0), vec2(ax + 4.5, top - 4.0)],
             col,
         );
-        draw_text_centered(label, ax, (y0 - 3.0).max(y + 26.0), 9.0, col);
+        if label_right {
+            draw_text(label, ax + 6.0, y0 + 8.0, 9.0, col);
+        } else {
+            draw_text_centered(label, ax, (y0 - 3.0).max(y + 30.0), 9.0, col);
+        }
     };
     draw_down_arrow(
-        front_x + wheel_r * 0.4,
+        front_x + wheel_r * 0.35,
         hood_y - 2.0,
         snap.aero_n_at_150_kmh[0],
         &format!("{:.0}N", snap.aero_n_at_150_kmh[0]),
+        false,
     );
     draw_down_arrow(
-        rear_x - wheel_r * 0.9,
-        roof_y - 6.0,
+        rear_x - wheel_r * 0.95,
+        roof_y - 4.0,
         snap.aero_n_at_150_kmh[1],
         &format!("{:.0}N", snap.aero_n_at_150_kmh[1]),
+        true,
     );
 
     // Horizontal drag arrow on nose

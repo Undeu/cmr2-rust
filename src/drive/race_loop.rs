@@ -1051,6 +1051,7 @@ pub(super) fn render_race_frame(
         if session.dev.damage_overlay
             && matches!(signal, RaceInput::Run)
             && session.replay.finish.is_none()
+            && !session.sim.live_tuning.is_open()
         {
             development::draw_damage_overlay(&session.sim.damage);
         }

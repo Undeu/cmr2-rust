@@ -209,10 +209,11 @@ fn draw_slider_row(
         state.ui.hovered_tooltip = Some(spec.tooltip);
     }
 
-    let label_w = if compact { w * 0.39 } else { (w * 0.34).clamp(138.0, 195.0) };
-    let val_area_w = if compact { 92.0 } else { 114.0 };
+    let label_w = if compact { w * 0.37 } else { (w * 0.32).clamp(134.0, 186.0) };
+    let val_area_w = if compact { 104.0 } else { 126.0 };
+    let delta_pill_w = if compact { 40.0 } else { 46.0 };
     let bar_x = x + label_w + 4.0;
-    let bar_w = (w - label_w - val_area_w - 10.0).max(58.0);
+    let bar_w = (w - label_w - val_area_w - 10.0).max(54.0);
     let bar_y = y + (row_h - 10.0) * 0.5;
     let bar_h = 10.0_f32;
     let val_x = bar_x + bar_w + 6.0;
@@ -398,17 +399,19 @@ fn draw_slider_row(
         } else {
             format!("{} {}", format_num(cur_val, spec.decimals), spec.unit)
         };
+        let num_right = val_x + val_area_w - delta_pill_w - 4.0;
+        draw_text_right(&v_str, num_right, text_y, 10.0, COL_TEXT_HI);
         let delta_now = format_delta(cur_val, stock_val, spec.delta);
         if let Some(dtxt) = delta_now {
-            draw_text(&v_str, val_x, text_y, 10.0, COL_TEXT_HI);
             let dcol = if cur_val > stock_val {
                 COL_GREEN
             } else {
                 COL_AMBER
             };
-            draw_text_right(&dtxt, val_x + val_area_w - 2.0, text_y, 9.5, dcol);
-        } else {
-            draw_text_right(&v_str, val_x + val_area_w - 2.0, text_y, 10.5, COL_TEXT_HI);
+            let px = val_x + val_area_w - delta_pill_w;
+            draw_rounded_rect(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, with_alpha(dcol, 0.16));
+            draw_rounded_rect_lines(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, 0.9, with_alpha(dcol, 0.52));
+            draw_text_centered(&dtxt, px + (delta_pill_w - 1.0) * 0.5, text_y - 0.5, 9.0, dcol);
         }
     }
 
@@ -1719,211 +1722,177 @@ pub(super) fn tick_and_draw(
     }
 
     // -----------------------------------------------------------------------
-    // 3. MASTER CONTROL BAR (Pause, LIVE/STAGED + Appliquer, A/B, Std/Exp, Restart, Dock, Presets)
+    // 3. MASTER CONTROL BAR (evenly balanced across panel width)
     // -----------------------------------------------------------------------
     let ctrl_h = 22.0;
     let gap = 4.0;
     let staged_pending = state.has_staged_changes();
-    let mut cx = ix;
+    let has_apply = !state.live_mode;
+    let single_row = !compact && !has_apply;
+    if single_row {
+        let weights = [0.95_f32, 0.90, 1.00, 1.08, 1.48, 1.02, 1.08];
+        let sum_w: f32 = weights.iter().sum();
+        let avail = iw - gap * (weights.len() - 1) as f32;
+        let ws: [f32; 7] = std::array::from_fn(|i| avail * weights[i] / sum_w);
+        let mut cx = ix;
+        if draw_pill_button(
+            cx, y, ws[0], ctrl_h,
+            if state.paused_by_workshop { "Repr." } else { "Pause" },
+            state.paused_by_workshop, COL_AMBER, mx, my, clicked,
+        ) {
+            state.paused_by_workshop = !state.paused_by_workshop;
+        }
+        if hit(mx, my, cx, y, ws[0], ctrl_h) {
+            state.ui.hovered_tooltip = Some("Fige ou reprend la spéciale tout en gardant l'atelier ouvert.");
+        }
+        cx += ws[0] + gap;
 
-    let pause_w = if compact { 52.0 } else { 62.0 };
-    if draw_pill_button(
-        cx,
-        y,
-        pause_w,
-        ctrl_h,
-        if state.paused_by_workshop { "Repr." } else { "Pause" },
-        state.paused_by_workshop,
-        COL_AMBER,
-        mx,
-        my,
-        clicked,
-    ) {
-        state.paused_by_workshop = !state.paused_by_workshop;
-    }
-    if hit(mx, my, cx, y, pause_w, ctrl_h) {
-        state.ui.hovered_tooltip = Some("Fige ou reprend la spéciale tout en gardant l'atelier ouvert.");
-    }
-    cx += pause_w + gap;
+        if draw_pill_button(cx, y, ws[1], ctrl_h, "LIVE", true, COL_GREEN, mx, my, clicked) {
+            state.live_mode = false;
+        }
+        if hit(mx, my, cx, y, ws[1], ctrl_h) {
+            state.ui.hovered_tooltip = Some("LIVE : chaque curseur s'applique au tick 120 Hz. Cliquer pour passer en STAGED.");
+        }
+        cx += ws[1] + gap;
 
-    let live_w = if compact { 52.0 } else { 60.0 };
-    if draw_pill_button(
-        cx,
-        y,
-        live_w,
-        ctrl_h,
-        if state.live_mode { "LIVE" } else { "STAGED" },
-        state.live_mode,
-        if state.live_mode { COL_GREEN } else { COL_AMBER },
-        mx,
-        my,
-        clicked,
-    ) {
-        state.live_mode = !state.live_mode;
-        if state.live_mode {
+        let ab_lbl = if state.comparing_stock { "A/B:Ref" } else { "A/B:Mod" };
+        if draw_pill_button(cx, y, ws[2], ctrl_h, ab_lbl, state.comparing_stock, COL_AMBER, mx, my, clicked) {
+            state.comparing_stock = !state.comparing_stock;
             force_apply_now = true;
         }
-    }
-    if hit(mx, my, cx, y, live_w, ctrl_h) {
-        state.ui.hovered_tooltip = Some("LIVE : chaque curseur s'applique au tick 120 Hz. STAGED : prépare plusieurs réglages avant d'Appliquer.");
-    }
-    cx += live_w + gap;
+        if hit(mx, my, cx, y, ws[2], ctrl_h) {
+            state.ui.hovered_tooltip = Some("Bascule instantanément entre ton setup modifié et la référence Stock capturée au chargement.");
+        }
+        cx += ws[2] + gap;
 
-    if !state.live_mode {
-        let apply_w = if compact { 58.0 } else { 68.0 };
         if draw_pill_button(
-            cx,
-            y,
-            apply_w,
-            ctrl_h,
-            "Appliquer",
-            staged_pending,
-            COL_GREEN,
-            mx,
-            my,
-            clicked,
+            cx, y, ws[3], ctrl_h,
+            if state.expert_mode { "Expert" } else { "Standard" },
+            state.expert_mode, accent, mx, my, clicked,
         ) {
-            state.commit_staged(spawn, car, previous_car, axles, terrain, is_paused);
-            state.push_toast("Setup appliqué à chaud !", now, true);
+            state.expert_mode = !state.expert_mode;
+            state.ui.scroll_y[state.tab.index()] = 0.0;
         }
-        if hit(mx, my, cx, y, apply_w, ctrl_h) {
-            state.ui.hovered_tooltip = Some("Applique en une fois tous les paramètres préparés en mode STAGED.");
+        if hit(mx, my, cx, y, ws[3], ctrl_h) {
+            state.ui.hovered_tooltip = Some("Standard : réglages essentiels. Expert : tous les paramètres ingénieur.");
         }
-        cx += apply_w + gap;
-    }
+        cx += ws[3] + gap;
 
-    let ab_w = if compact { 44.0 } else { 58.0 };
-    let ab_lbl = if state.comparing_stock {
-        "A/B:Ref"
-    } else if compact {
-        "A/B"
-    } else {
-        "A/B:Mod"
-    };
-    if draw_pill_button(
-        cx,
-        y,
-        ab_w,
-        ctrl_h,
-        ab_lbl,
-        state.comparing_stock,
-        COL_AMBER,
-        mx,
-        my,
-        clicked,
-    ) {
-        state.comparing_stock = !state.comparing_stock;
-        force_apply_now = true;
-    }
-    if hit(mx, my, cx, y, ab_w, ctrl_h) {
-        state.ui.hovered_tooltip = Some("Bascule instantanément entre ton setup modifié et la référence Stock capturée au chargement.");
-    }
-    cx += ab_w + gap;
-
-    let exp_w = if compact { 56.0 } else { 64.0 };
-    if draw_pill_button(
-        cx,
-        y,
-        exp_w,
-        ctrl_h,
-        if state.expert_mode { "Expert" } else { "Standard" },
-        state.expert_mode,
-        accent,
-        mx,
-        my,
-        clicked,
-    ) {
-        state.expert_mode = !state.expert_mode;
-        state.ui.scroll_y[state.tab.index()] = 0.0;
-    }
-    if hit(mx, my, cx, y, exp_w, ctrl_h) {
-        state.ui.hovered_tooltip = Some("Standard : réglages essentiels. Expert : tous les paramètres ingénieur (butées, rampes, courbe 10 pts, inerties).");
-    }
-    cx += exp_w + gap;
-
-    // Right-aligned controls on the control bar (or wrapped if compact & crowded)
-    let rem_w = (ix + iw) - cx;
-    let need_second_row = rem_w < 168.0;
-    if need_second_row {
-        y += ctrl_h + 4.0;
-        cx = ix;
-    }
-
-    let restart_w = if compact { 82.0 } else { 94.0 };
-    let restart_lbl = if state.keep_on_restart {
-        "[x] Restart"
-    } else {
-        "[ ] Restart"
-    };
-    if draw_pill_button(
-        cx,
-        y,
-        restart_w,
-        ctrl_h,
-        restart_lbl,
-        state.keep_on_restart,
-        accent,
-        mx,
-        my,
-        clicked,
-    ) {
-        state.keep_on_restart = !state.keep_on_restart;
-        if state.keep_on_restart {
-            let active = state.active_physics_snapshot();
-            active.apply_to_spawn(spawn, axles);
-        } else {
-            state.stock.apply_to_spawn(spawn, axles);
+        let restart_lbl = if state.keep_on_restart { "[x] Restart" } else { "[ ] Restart" };
+        if draw_pill_button(cx, y, ws[4], ctrl_h, restart_lbl, state.keep_on_restart, accent, mx, my, clicked) {
+            state.keep_on_restart = !state.keep_on_restart;
+            if state.keep_on_restart {
+                let active = state.active_physics_snapshot();
+                active.apply_to_spawn(spawn, axles);
+            } else {
+                state.stock.apply_to_spawn(spawn, axles);
+            }
         }
-    }
-    if hit(mx, my, cx, y, restart_w, ctrl_h) {
-        state.ui.hovered_tooltip = Some("Garder au redémarrage : synchronise la pose de départ pour conserver le setup après Restart (R).");
-    }
-    cx += restart_w + gap;
+        if hit(mx, my, cx, y, ws[4], ctrl_h) {
+            state.ui.hovered_tooltip = Some("Garder au redémarrage : synchronise la pose de départ pour conserver le setup après Restart (R).");
+        }
+        cx += ws[4] + gap;
 
-    let dock_w = if compact { 56.0 } else { 62.0 };
-    if !portrait {
-        if draw_pill_button(
-            cx,
-            y,
-            dock_w,
-            ctrl_h,
-            state.dock.label(),
-            state.dock != DockMode::Left,
-            accent,
-            mx,
-            my,
-            clicked,
-        ) {
+        if draw_pill_button(cx, y, ws[5], ctrl_h, state.dock.label(), state.dock != DockMode::Left, accent, mx, my, clicked) {
             state.dock = state.dock.next();
         }
-        if hit(mx, my, cx, y, dock_w, ctrl_h) {
+        if hit(mx, my, cx, y, ws[5], ctrl_h) {
             state.ui.hovered_tooltip = Some("Bascule l'ancrage Gauche / Droite / Compact pour observer la voiture à côté du panneau.");
         }
-        cx += dock_w + gap;
-    }
+        cx += ws[5] + gap;
 
-    let preset_w = (ix + iw - cx).clamp(58.0, 92.0);
-    if draw_pill_button(
-        ix + iw - preset_w,
-        y,
-        preset_w,
-        ctrl_h,
-        "Presets",
-        state.ui.preset_drawer_open,
-        accent,
-        mx,
-        my,
-        clicked,
-    ) {
-        state.ui.preset_drawer_open = !state.ui.preset_drawer_open;
-        if state.ui.preset_drawer_open {
-            state.refresh_presets();
-        } else {
-            state.ui.editing_preset_name = false;
+        if draw_pill_button(cx, y, ws[6], ctrl_h, "Presets", state.ui.preset_drawer_open, accent, mx, my, clicked) {
+            state.ui.preset_drawer_open = !state.ui.preset_drawer_open;
+            if state.ui.preset_drawer_open {
+                state.refresh_presets();
+            } else {
+                state.ui.editing_preset_name = false;
+            }
         }
-    }
-    if hit(mx, my, ix + iw - preset_w, y, preset_w, ctrl_h) {
-        state.ui.hovered_tooltip = Some("Charger/sauver des presets JSON par voiture, remettre Stock, ou exporter vers le format SDK.");
+        if hit(mx, my, cx, y, ws[6], ctrl_h) {
+            state.ui.hovered_tooltip = Some("Charger/sauver des presets JSON par voiture, remettre Stock, ou exporter vers le format SDK.");
+        }
+    } else {
+        let r1_cols = if has_apply { 5 } else { 4 };
+        let r1_w = (iw - gap * (r1_cols - 1) as f32) / r1_cols as f32;
+        let mut cx = ix;
+        if draw_pill_button(
+            cx, y, r1_w, ctrl_h,
+            if state.paused_by_workshop { "Repr." } else { "Pause" },
+            state.paused_by_workshop, COL_AMBER, mx, my, clicked,
+        ) {
+            state.paused_by_workshop = !state.paused_by_workshop;
+        }
+        cx += r1_w + gap;
+
+        if draw_pill_button(
+            cx, y, r1_w, ctrl_h,
+            if state.live_mode { "LIVE" } else { "STAGED" },
+            state.live_mode,
+            if state.live_mode { COL_GREEN } else { COL_AMBER },
+            mx, my, clicked,
+        ) {
+            state.live_mode = !state.live_mode;
+            if state.live_mode {
+                force_apply_now = true;
+            }
+        }
+        cx += r1_w + gap;
+
+        if has_apply {
+            if draw_pill_button(cx, y, r1_w, ctrl_h, "Appliquer", staged_pending, COL_GREEN, mx, my, clicked) {
+                state.commit_staged(spawn, car, previous_car, axles, terrain, is_paused);
+                state.push_toast("Setup appliqué à chaud !", now, true);
+            }
+            cx += r1_w + gap;
+        }
+
+        let ab_lbl = if state.comparing_stock { "A/B:Ref" } else { "A/B:Mod" };
+        if draw_pill_button(cx, y, r1_w, ctrl_h, ab_lbl, state.comparing_stock, COL_AMBER, mx, my, clicked) {
+            state.comparing_stock = !state.comparing_stock;
+            force_apply_now = true;
+        }
+        cx += r1_w + gap;
+
+        if draw_pill_button(
+            cx, y, r1_w, ctrl_h,
+            if state.expert_mode { "Expert" } else { "Standard" },
+            state.expert_mode, accent, mx, my, clicked,
+        ) {
+            state.expert_mode = !state.expert_mode;
+            state.ui.scroll_y[state.tab.index()] = 0.0;
+        }
+
+        y += ctrl_h + 4.0;
+        let r2_cols = if portrait { 2 } else { 3 };
+        let r2_w = (iw - gap * (r2_cols - 1) as f32) / r2_cols as f32;
+        let mut cx2 = ix;
+        let restart_lbl = if state.keep_on_restart { "[x] Garder Restart" } else { "[ ] Garder Restart" };
+        if draw_pill_button(cx2, y, r2_w, ctrl_h, restart_lbl, state.keep_on_restart, accent, mx, my, clicked) {
+            state.keep_on_restart = !state.keep_on_restart;
+            if state.keep_on_restart {
+                let active = state.active_physics_snapshot();
+                active.apply_to_spawn(spawn, axles);
+            } else {
+                state.stock.apply_to_spawn(spawn, axles);
+            }
+        }
+        cx2 += r2_w + gap;
+
+        if !portrait {
+            if draw_pill_button(cx2, y, r2_w, ctrl_h, state.dock.label(), state.dock != DockMode::Left, accent, mx, my, clicked) {
+                state.dock = state.dock.next();
+            }
+            cx2 += r2_w + gap;
+        }
+        if draw_pill_button(cx2, y, r2_w, ctrl_h, "Presets / SDK", state.ui.preset_drawer_open, accent, mx, my, clicked) {
+            state.ui.preset_drawer_open = !state.ui.preset_drawer_open;
+            if state.ui.preset_drawer_open {
+                state.refresh_presets();
+            } else {
+                state.ui.editing_preset_name = false;
+            }
+        }
     }
 
     y += ctrl_h + 6.0;
@@ -2501,10 +2470,11 @@ fn draw_torque_point_slider(
         state.ui.hovered_tooltip = Some("Point de la courbe de couple de base (avant multiplicateur %). Glissable aussi sur le graphe.");
     }
 
-    let label_w = if compact { w * 0.39 } else { (w * 0.34).clamp(138.0, 195.0) };
-    let val_area_w = if compact { 92.0 } else { 114.0 };
+    let label_w = if compact { w * 0.37 } else { (w * 0.32).clamp(134.0, 186.0) };
+    let val_area_w = if compact { 104.0 } else { 126.0 };
+    let delta_pill_w = if compact { 40.0 } else { 46.0 };
     let bar_x = x + label_w + 4.0;
-    let bar_w = (w - label_w - val_area_w - 10.0).max(58.0);
+    let bar_w = (w - label_w - val_area_w - 10.0).max(54.0);
     let bar_y = y + (row_h - 10.0) * 0.5;
     let bar_h = 10.0_f32;
     let val_x = bar_x + bar_w + 6.0;
@@ -2606,11 +2576,14 @@ fn draw_torque_point_slider(
         draw_text(&format!("{}|", state.ui.editing_buf), val_x + 5.0, text_y, 10.5, COL_TEXT_HI);
     } else {
         let v_str = format!("{cur_val:.0} Nm");
+        let num_right = val_x + val_area_w - delta_pill_w - 4.0;
+        draw_text_right(&v_str, num_right, text_y, 10.0, COL_TEXT_HI);
         if let Some(dtxt) = format_delta(cur_val, stock_val, DeltaStyle::Signed { unit: "", decimals: 0 }) {
-            draw_text(&v_str, val_x, text_y, 10.0, COL_TEXT_HI);
-            draw_text_right(&dtxt, val_x + val_area_w - 2.0, text_y, 9.5, if cur_val > stock_val { COL_GREEN } else { COL_AMBER });
-        } else {
-            draw_text_right(&v_str, val_x + val_area_w - 2.0, text_y, 10.5, COL_TEXT_HI);
+            let dcol = if cur_val > stock_val { COL_GREEN } else { COL_AMBER };
+            let px = val_x + val_area_w - delta_pill_w;
+            draw_rounded_rect(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, with_alpha(dcol, 0.16));
+            draw_rounded_rect_lines(px, y + 4.0, delta_pill_w - 1.0, row_h - 8.0, 3.5, 0.9, with_alpha(dcol, 0.52));
+            draw_text_centered(&dtxt, px + (delta_pill_w - 1.0) * 0.5, text_y - 0.5, 9.0, dcol);
         }
     }
 
