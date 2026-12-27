@@ -828,7 +828,7 @@ mod stage_tests {
         assert!(surface_remaps_for(Stage::FRANCE).contains(&(0, terrain::ASPHALT)));
         assert_eq!(surface_remaps_for(Stage::SWEDEN).len(), 9);
         assert_eq!(surface_remaps_for(Stage::AUSTRALIA).len(), 19);
-        assert_eq!(surface_remaps_for(Stage::KENYA).len(), 8);
+        assert_eq!(surface_remaps_for(Stage::KENYA).len(), 26);
         assert_eq!(surface_remaps_for(Stage::ITALY).len(), 8);
         assert_eq!(surface_remaps_for(Stage::UK).len(), 5);
     }

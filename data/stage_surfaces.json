@@ -142,14 +142,36 @@
       "default": {
         "0": "asphalt",
         "3": "gravel_road_a",
+        "8": "gravel_road_a",
         "16": "soil_shoulder_b",
         "17": "soil_shoulder_a",
+        "18": "soil_shoulder_a",
         "24": "soil_grass_edge_a",
+        "27": "soil_grass_edge_b",
+        "28": "soil_shoulder_b",
         "51": "soil_grass_edge_b",
         "52": "soil_shoulder_b",
-        "93": "gravel_road_a"
+        "53": "soil_grass_edge_b",
+        "54": "soil_grass_edge_b",
+        "55": "soil_grass_edge_b",
+        "56": "soil_grass_edge_b",
+        "57": "soil_shoulder_b",
+        "58": "shallow_water",
+        "60": "deep_water",
+        "69": "gravel_road_a",
+        "72": "soil_shoulder_a",
+        "84": "deep_water",
+        "91": "gravel_road_a",
+        "92": "gravel_road_a",
+        "93": "gravel_road_a",
+        "94": "gravel_road_a",
+        "95": "mud"
       },
-      "stages": {}
+      "stages": {
+        "2": {
+          "57": "soil_shoulder_a"
+        }
+      }
     },
     "ita": {
       "default": {

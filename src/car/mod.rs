@@ -160,7 +160,7 @@ pub(super) fn texture_names(data: &[u8]) -> Result<Vec<String>> {
         if stem.is_empty()
             || !stem
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'(' | b')'))
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'(' | b')'))
         {
             return Err("Nom de texture C3D invalide".into());
         }
