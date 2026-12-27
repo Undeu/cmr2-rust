@@ -1872,3 +1872,241 @@ fn italy_1_uncovered_embankments_block_car() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "audit temporaire des 6 rallyes PC incomplets"]
+fn audit_remaining_57_pc_stages_snapshot() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    let (car_model, _) = package.model()?;
+    let out_dir = std::path::PathBuf::from(
+        r"C:\Users\sylva\.gemini\antigravity\brain\7ec28922-4aa6-46a0-9b51-20c559b138f7\scratch",
+    );
+    std::fs::create_dir_all(&out_dir)?;
+
+    let countries = [
+        RallyCountry::France,
+        RallyCountry::Italy,
+        RallyCountry::Sweden,
+        RallyCountry::Australia,
+        RallyCountry::Kenya,
+        RallyCountry::Uk,
+    ];
+
+    for rally in countries {
+        let hit_path = game
+            .join("Game/Tracks")
+            .join(rally.folder())
+            .join(format!("{}hit.bfl", rally.code()));
+        let hit_bytes = decode(&hit_path)?;
+        let hit_entries = archive(&hit_bytes)?;
+        let invis_dds = hit_entries.get("invis.dds").copied();
+
+        let mut report = serde_json::Map::new();
+        for num in 1..=rally.stage_count() {
+            let stage = Stage::new(rally, num);
+            let entry = match DriveData::load_installed(&game, true, stage) {
+                Err(err) => serde_json::json!({
+                    "load_ok": false,
+                    "load_error": err.to_string(),
+                }),
+                Ok(mut data) => {
+                    let mut unknown_counts: std::collections::BTreeMap<u16, usize> =
+                        std::collections::BTreeMap::new();
+                    for (_, surf) in data.terrain.acoustic_mesh().1 {
+                        if terrain::SurfaceKind::from_id(surf) == terrain::SurfaceKind::Default {
+                            *unknown_counts.entry(surf).or_default() += 1;
+                        }
+                    }
+                    let unknown_surface_ids: Vec<serde_json::Value> = unknown_counts
+                        .into_iter()
+                        .map(|(id, faces)| serde_json::json!({"id": id, "faces": faces}))
+                        .collect();
+
+                    let (invis_ground_faces, invis_scenery_faces) = if let Some(invis) = invis_dds {
+                        let gf: usize = data
+                            .stage
+                            .ground
+                            .iter()
+                            .filter(|m| m.texture.as_slice() == invis)
+                            .map(|m| m.vertices.len() / 3)
+                            .sum();
+                        let sf: usize = data
+                            .stage
+                            .scenery
+                            .iter()
+                            .filter(|m| m.texture.as_slice() == invis)
+                            .map(|m| m.cells.values().map(|v| v.len() / 3).sum::<usize>())
+                            .sum();
+                        (gf, sf)
+                    } else {
+                        (0, 0)
+                    };
+
+                    let start_surface = data.ground.surface;
+                    let start_is_road = terrain::is_road(start_surface);
+                    let start_car =
+                        Car::at_start(data.position, data.heading, data.ground, car_model.axles);
+                    let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
+                    let spawn_overlaps_obstacle =
+                        nearby.overlaps(&car_model.collider, start_car.pose());
+
+                    // Corridor sweep along route_track (same box as map_sdk/audit.rs)
+                    let mut road_corridor_obstacles = Vec::new();
+                    let mut route_length_m = 0.0_f32;
+                    if let Some(track) = &data.route_track {
+                        route_length_m = track.length();
+                        let steps = route_length_m.ceil().max(1.0) as usize;
+                        let mut prev_pos: Option<Vec3> = None;
+                        let mut last_hit_station = -100.0_f32;
+                        for i in 0..=steps {
+                            let s = (i as f32).min(route_length_m);
+                            let sample = track.sample(s);
+                            let fwd = sample.forward;
+                            let left = vec2(fwd.y, -fwd.x);
+                            let ref_y = prev_pos.map_or(sample.position.y, |p| p.y);
+                            let Some(hit_g) = data.terrain.ground(sample.position.xz(), ref_y)
+                            else {
+                                continue;
+                            };
+                            let pos = vec3(sample.position.x, hit_g.height, sample.position.z);
+                            if let Some(ppos) = prev_pos {
+                                let sweep = pos - ppos;
+                                let fwd3 = vec3(fwd.x, 0.0, fwd.y);
+                                let left3 = vec3(left.x, 0.0, left.y);
+                                let half_l = 0.12_f32;
+                                let corners = [
+                                    ppos - left3 * 1.05 - fwd3 * half_l + Vec3::Y * 0.28,
+                                    ppos + left3 * 1.05 - fwd3 * half_l + Vec3::Y * 0.28,
+                                    ppos + left3 * 1.05 - fwd3 * half_l + Vec3::Y * 1.85,
+                                    ppos - left3 * 1.05 - fwd3 * half_l + Vec3::Y * 1.85,
+                                    ppos - left3 * 1.05 + fwd3 * half_l + Vec3::Y * 0.28,
+                                    ppos + left3 * 1.05 + fwd3 * half_l + Vec3::Y * 0.28,
+                                    ppos + left3 * 1.05 + fwd3 * half_l + Vec3::Y * 1.85,
+                                    ppos - left3 * 1.05 + fwd3 * half_l + Vec3::Y * 1.85,
+                                ];
+                                if let Some(hit) = nearby.panel_box_hit(&corners, sweep) {
+                                    if s - last_hit_station >= 5.0
+                                        && road_corridor_obstacles.len() < 25
+                                    {
+                                        let lat = (hit.point.xz() - pos.xz()).dot(left);
+                                        road_corridor_obstacles.push(serde_json::json!({
+                                            "station_m": (s * 10.0).round() / 10.0,
+                                            "lateral_offset_m": (lat * 100.0).round() / 100.0,
+                                            "position": [
+                                                (hit.point.x * 100.0).round() / 100.0,
+                                                (hit.point.y * 100.0).round() / 100.0,
+                                                (hit.point.z * 100.0).round() / 100.0,
+                                            ]
+                                        }));
+                                        last_hit_station = s;
+                                    }
+                                }
+                            }
+                            prev_pos = Some(pos);
+                        }
+                    }
+
+                    // Walk route to finish
+                    let mut route_points = 0usize;
+                    let mut route_finished = false;
+                    let mut route_progress = 0.0_f32;
+                    let mut splits_count = 0usize;
+                    let mut cod_calls_count = 0usize;
+                    if let Some(route) = &mut data.route {
+                        let points = route.polyline_xz();
+                        route_points = points.len();
+                        let mut previous = data.position.xz();
+                        let mut elapsed = 0.0_f32;
+                        'walk: for &next in &points {
+                            let from = previous;
+                            for step in 1..=10 {
+                                let current = from.lerp(next, step as f32 / 10.0);
+                                elapsed += 0.05;
+                                cod_calls_count +=
+                                    usize::from(route.next_call(previous, 22.0).is_some());
+                                if route.update(previous, current, elapsed) {
+                                    route_finished = true;
+                                    break 'walk;
+                                }
+                                previous = current;
+                            }
+                        }
+                        route_progress = route.progress();
+                        splits_count = route.split_times().len();
+                    }
+
+                    // Ground color coverage
+                    let colors = ground_color::GroundColors::new(&data.stage.ground)?;
+                    let ground_colors_start_ok = colors
+                        .at(data.position.with_y(data.ground.height))
+                        .is_some();
+                    let mut checked = 0usize;
+                    let mut matched = 0usize;
+                    for material in &data.stage.ground {
+                        for face in material.vertices.chunks_exact(3).step_by(20) {
+                            let center = face.iter().map(|v| v.position).sum::<Vec3>() / 3.0;
+                            if let Some(ground) = data.terrain.ground(center.xz(), center.y) {
+                                checked += 1;
+                                matched +=
+                                    usize::from(colors.at(center.with_y(ground.height)).is_some());
+                            }
+                        }
+                    }
+                    let ground_colors_pct = if checked > 0 {
+                        (matched as f64 * 1000.0 / checked as f64).round() / 10.0
+                    } else {
+                        0.0
+                    };
+
+                    serde_json::json!({
+                        "load_ok": true,
+                        "unknown_surface_ids": unknown_surface_ids,
+                        "invis_ground_faces": invis_ground_faces,
+                        "invis_scenery_faces": invis_scenery_faces,
+                        "ground_non_empty": data.stage.ground.iter().any(|m| !m.vertices.is_empty()),
+                        "scenery_non_empty": !data.stage.scenery.is_empty(),
+                        "start_surface": start_surface,
+                        "start_is_road": start_is_road,
+                        "start_position": [data.position.x, data.position.y, data.position.z],
+                        "start_heading_rad": data.heading,
+                        "spawn_overlaps_obstacle": spawn_overlaps_obstacle,
+                        "road_corridor_obstacles": road_corridor_obstacles,
+                        "route_points": route_points,
+                        "route_length_m": (route_length_m * 10.0).round() / 10.0,
+                        "route_finished": route_finished,
+                        "route_progress": (route_progress * 1000.0).round() / 1000.0,
+                        "splits_count": splits_count,
+                        "cod_calls_count": cod_calls_count,
+                        "ground_colors_start_ok": ground_colors_start_ok,
+                        "ground_colors_matched": matched,
+                        "ground_colors_checked": checked,
+                        "ground_colors_pct": ground_colors_pct,
+                        "road_cables_count": data.terrain.road_cables().len(),
+                    })
+                }
+            };
+            println!(
+                "{}: ok={} start_road={} overlap={} obs={} fin={} splits={} calls={} gc={}% unk={} invis={}/{} len={}m",
+                stage.name(),
+                entry["load_ok"],
+                entry["start_is_road"],
+                entry["spawn_overlaps_obstacle"],
+                entry["road_corridor_obstacles"].as_array().map_or(0, Vec::len),
+                entry["route_finished"],
+                entry["splits_count"],
+                entry["cod_calls_count"],
+                entry["ground_colors_pct"],
+                entry["unknown_surface_ids"].as_array().map_or(0, Vec::len),
+                entry["invis_ground_faces"],
+                entry["invis_scenery_faces"],
+                entry["route_length_m"],
+            );
+            report.insert(num.to_string(), entry);
+        }
+        let path = out_dir.join(format!("audit_rust_{}.json", rally.code()));
+        std::fs::write(&path, serde_json::to_string_pretty(&serde_json::Value::Object(report))?)?;
+    }
+    Ok(())
+}
