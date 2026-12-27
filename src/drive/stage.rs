@@ -152,8 +152,9 @@ impl RallyCountry {
             Self::France => 10,
             Self::Sweden => 11,
             Self::Australia => 10,
+            Self::Kenya => 11,
             Self::Italy => 10,
-            Self::Kenya | Self::Uk => 1,
+            Self::Uk => 1,
         }
     }
 
@@ -245,7 +246,7 @@ impl Stage {
     pub(crate) const ITALY: Self = Self::new(RallyCountry::Italy, 1);
     pub(crate) const UK: Self = Self::new(RallyCountry::Uk, 1);
 
-    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1..sweden-11, australia-1..australia-10, kenya-1, italy-1..italy-10, uk-1";
+    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1..sweden-11, australia-1..australia-10, kenya-1..kenya-11, italy-1..italy-10, uk-1";
 
     pub(crate) const fn new(rally: RallyCountry, number: u8) -> Self {
         Self { rally, number }
@@ -772,7 +773,17 @@ mod stage_tests {
         );
         assert_eq!(Stage::from_cli_id("australia-11"), None);
         assert_eq!(Stage::from_cli_id("kenya-1"), Some(Stage::KENYA));
-        assert_eq!(Stage::from_cli_id("kenya-2"), None);
+        assert_eq!(
+            Stage::from_cli_id("kenya-2"),
+            Some(Stage::new(RallyCountry::Kenya, 2))
+        );
+        assert_eq!(
+            Stage::from_cli_id("kenya-11"),
+            Some(Stage::new(RallyCountry::Kenya, 11))
+        );
+        assert_eq!(Stage::from_cli_id("kenya-12"), None);
+        assert_eq!(Stage::from_cli_id("uk-1"), Some(Stage::UK));
+        assert_eq!(Stage::from_cli_id("uk-2"), None);
         assert_eq!(Stage::from_cli_id("italy-1"), Some(Stage::ITALY));
         assert_eq!(
             Stage::from_cli_id("italy-2"),
