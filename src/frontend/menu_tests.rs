@@ -153,14 +153,14 @@ use super::*;
         assert_eq!(france_rally.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
         // Countries with only ES01 implemented are playable for ES01 in Single Rally.
-        let australia_rally = Selection {
-            country: 4,
+        let kenya_rally = Selection {
+            country: 5,
             stage: 0,
             mode: 0x0d,
             ..Selection::default()
         };
-        assert_eq!(australia_rally.rally_stages(), &[0]);
-        assert!(australia_rally.playable());
+        assert_eq!(kenya_rally.rally_stages(), &[0]);
+        assert!(kenya_rally.playable());
 
         let mut progress = SingleRallyProgress::default();
         progress.record_stage(DriveStage::FINLAND, 142.5);
@@ -447,6 +447,47 @@ use super::*;
     }
 
     #[test]
+    fn australia_stages_1_to_10_wire_difficulty_service_packs_and_shared_setups() {
+        let mut selection = Selection {
+            country: 4,
+            stage: 0,
+            mode: 0x0d,
+            difficulty: 0,
+            ..Selection::default()
+        };
+        let expected: Vec<DriveStage> = (1..=10)
+            .map(|n| DriveStage::new(crate::drive::RallyCountry::Australia, n))
+            .collect();
+        for (idx, stage) in expected.iter().copied().enumerate() {
+            assert_eq!(selection.drive_stage(idx), Some(stage));
+        }
+        assert_eq!(selection.drive_stage(10), None);
+        assert_eq!(selection.rally_stages(), &[0, 1, 2, 3]);
+        selection.difficulty = 1;
+        assert_eq!(selection.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7]);
+        selection.difficulty = 2;
+        assert_eq!(selection.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        for idx in 0..10 {
+            selection.stage = idx;
+            assert!(selection.playable());
+            let want_service = matches!(idx, 1 | 3 | 5 | 7);
+            assert_eq!(selection.service_after_stage(idx), want_service, "australia stage {idx}");
+            let expected_day = (idx / 4 + 1).min(3);
+            assert_eq!(
+                selection.service_pack(),
+                format!("SetupRep/1024/ausDay{expected_day}.bfl")
+            );
+        }
+        let mut settings = Settings::default();
+        let mut custom = DriveStage::AUSTRALIA.default_206_setup();
+        custom.adjust(Adjustment::Suspension, 2);
+        settings.set_setup(None, DriveStage::new(crate::drive::RallyCountry::Australia, 5), custom);
+        for stage in expected {
+            assert_eq!(settings.saved_setup(None, stage), Some(custom));
+        }
+    }
+
+    #[test]
     fn france_206_stock_setup_and_saved_edits_are_independent_of_finland() {
         let mut settings: Settings = serde_json::from_str(
             r#"{"car_setup":{"tires":"wet_gravel","gearing":-5,"suspension":8}}"#,
@@ -677,7 +718,7 @@ use super::*;
                 ..Selection::default()
             };
             assert_eq!(selection.drive_stage(0), Some(stage));
-            if matches!(country, 1 | 6) {
+            if matches!(country, 1 | 4 | 6) {
                 assert_eq!(
                     selection.drive_stage(1),
                     Some(DriveStage::new(crate::drive::RallyCountry::from_index(country).unwrap(), 2))
@@ -693,7 +734,7 @@ use super::*;
             assert!(selection.playable());
             selection.mode = 0x0f;
             selection.stage = 1;
-            assert_eq!(selection.playable(), matches!(country, 1 | 6));
+            assert_eq!(selection.playable(), matches!(country, 1 | 4 | 6));
 
         let stock_206 = stage.default_206_setup();
         let stock_stratos = stage.default_car_setup(Some("stratos"), Default::default());

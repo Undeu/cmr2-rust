@@ -1344,6 +1344,13 @@ fn loads_installed_sweden_2_to_11_and_follows_route_to_finish() -> Result<()> {
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "requiert les données de l’installation PC"]
+fn loads_installed_australia_2_to_10_and_follows_route_to_finish() -> Result<()> {
+    verify_installed_country_stages(RallyCountry::Australia, 2..=10, |_| 8)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
 fn loads_installed_first_stages_of_other_rallies_and_follows_route_to_finish() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;

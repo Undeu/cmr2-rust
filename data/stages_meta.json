@@ -50,16 +50,16 @@
     { "location": "Karlstad", "hour": "15.10", "length_km": "2.6km", "surfaces": [["snow", 100]], "map_pos": [0.45, 0.72], "temp_c": -2, "temp_frac": 0.26, "forecast": ["clear", "clear", "clear"] }
   ],
   "aus": [
-    { "location": "Langley Park", "hour": "08.30", "length_km": "4.9km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.36, 0.62], "temp_c": 26, "temp_frac": 0.70, "forecast": ["bright", "clear", "clear"] },
-    { "location": "Bunnings", "hour": "11.00", "length_km": "5.1km", "surfaces": [["gravel", 85], ["sand", 15]], "map_pos": [0.40, 0.66], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "bright", "clear"] },
-    { "location": "Mundaring", "hour": "14.00", "length_km": "4.7km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.42, 0.58], "temp_c": 31, "temp_frac": 0.80, "forecast": ["bright", "clear", "clear"] },
-    { "location": "Helena", "hour": "16.30", "length_km": "4.8km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.44, 0.60], "temp_c": 27, "temp_frac": 0.72, "forecast": ["clear", "clear", "clear"] },
-    { "location": "Sotico", "hour": "09.00", "length_km": "5.0km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.38, 0.68], "temp_c": 25, "temp_frac": 0.68, "forecast": ["bright", "clear", "clear"] },
-    { "location": "Stirling", "hour": "11.45", "length_km": "4.9km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.46, 0.70], "temp_c": 30, "temp_frac": 0.78, "forecast": ["bright", "clear", "clear"] },
-    { "location": "Murray Pines", "hour": "14.30", "length_km": "5.2km", "surfaces": [["gravel", 85], ["sand", 15]], "map_pos": [0.42, 0.72], "temp_c": 28, "temp_frac": 0.74, "forecast": ["clear", "cloudy", "clear"] },
-    { "location": "Harvey Weir", "hour": "17.15", "length_km": "4.6km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.40, 0.74], "temp_c": 24, "temp_frac": 0.66, "forecast": ["clear", "clear", "clear"] },
-    { "location": "Bannister", "hour": "09.30", "length_km": "5.0km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.48, 0.64], "temp_c": 26, "temp_frac": 0.70, "forecast": ["bright", "clear", "clear"] },
-    { "location": "Perth", "hour": "13.00", "length_km": "2.1km", "surfaces": [["gravel", 70], ["tarmac", 30]], "map_pos": [0.36, 0.60], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "clear", "clear"] }
+    { "location": "Langley Park", "hour": "08.30", "length_km": "5.1km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.36, 0.62], "temp_c": 26, "temp_frac": 0.70, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Bunnings", "hour": "11.00", "length_km": "4.4km", "surfaces": [["gravel", 85], ["sand", 15]], "map_pos": [0.40, 0.66], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "bright", "clear"] },
+    { "location": "Mundaring", "hour": "14.00", "length_km": "5.0km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.42, 0.58], "temp_c": 31, "temp_frac": 0.80, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Helena", "hour": "16.30", "length_km": "5.5km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.44, 0.60], "temp_c": 27, "temp_frac": 0.72, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Sotico", "hour": "09.00", "length_km": "5.3km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.38, 0.68], "temp_c": 25, "temp_frac": 0.68, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Stirling", "hour": "11.45", "length_km": "2.1km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.46, 0.70], "temp_c": 30, "temp_frac": 0.78, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Murray Pines", "hour": "14.30", "length_km": "5.3km", "surfaces": [["gravel", 85], ["sand", 15]], "map_pos": [0.42, 0.72], "temp_c": 28, "temp_frac": 0.74, "forecast": ["clear", "cloudy", "clear"] },
+    { "location": "Harvey Weir", "hour": "17.15", "length_km": "5.3km", "surfaces": [["gravel", 90], ["sand", 10]], "map_pos": [0.40, 0.74], "temp_c": 24, "temp_frac": 0.66, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Bannister", "hour": "09.30", "length_km": "4.9km", "surfaces": [["gravel", 95], ["sand", 5]], "map_pos": [0.48, 0.64], "temp_c": 26, "temp_frac": 0.70, "forecast": ["bright", "clear", "clear"] },
+    { "location": "Perth", "hour": "13.00", "length_km": "2.0km", "surfaces": [["gravel", 70], ["tarmac", 30]], "map_pos": [0.36, 0.60], "temp_c": 29, "temp_frac": 0.76, "forecast": ["bright", "clear", "clear"] }
   ],
   "ken": [
     { "location": "Kajiado", "hour": "17.45", "length_km": "5.2km", "surfaces": [["gravel", 70], ["sand", 30]], "map_pos": [0.54, 0.66], "temp_c": 28, "temp_frac": 0.74, "forecast": ["bright", "clear", "clear"] },

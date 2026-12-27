@@ -112,13 +112,31 @@
     },
     "aus": {
       "default": {
+        "0": "asphalt",
+        "1": "asphalt",
         "2": "gravel_road_a",
+        "5": "gravel_road_a",
+        "7": "soil_shoulder_a",
+        "12": "gravel_road_b",
         "25": "soil_grass_edge_b",
+        "29": "rock",
         "33": "soil_grass_edge_b",
+        "34": "soil_grass_edge_b",
         "42": "soil_shoulder_a",
-        "83": "soil_shoulder_a"
+        "70": "shallow_water",
+        "71": "mud",
+        "81": "rock",
+        "83": "soil_shoulder_a",
+        "84": "deep_water",
+        "85": "shallow_water",
+        "89": "deep_water",
+        "90": "shallow_water"
       },
-      "stages": {}
+      "stages": {
+        "2": {
+          "71": "soil_shoulder_a"
+        }
+      }
     },
     "ken": {
       "default": {
