@@ -1878,12 +1878,15 @@ fn italy_1_uncovered_embankments_block_car() -> Result<()> {
 #[ignore = "audit temporaire des 6 rallyes PC incomplets"]
 fn audit_remaining_57_pc_stages_snapshot() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
-    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
-    let (car_model, _) = package.model()?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)
+        .map_err(|e| format!("Package::load failed: {e}"))?;
+    let (car_model, _) = package
+        .model()
+        .map_err(|e| format!("package.model failed: {e}"))?;
     let out_dir = std::path::PathBuf::from(
         r"C:\Users\sylva\.gemini\antigravity\brain\7ec28922-4aa6-46a0-9b51-20c559b138f7\scratch",
     );
-    std::fs::create_dir_all(&out_dir)?;
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("create_dir_all failed: {e}"))?;
 
     let countries = [
         RallyCountry::France,
@@ -1899,7 +1902,8 @@ fn audit_remaining_57_pc_stages_snapshot() -> Result<()> {
             .join("Game/Tracks")
             .join(rally.folder())
             .join(format!("{}hit.bfl", rally.code()));
-        let hit_bytes = decode(&hit_path)?;
+        let hit_bytes = decode(&hit_path)
+            .map_err(|e| format!("decode {} failed: {e}", hit_path.display()))?;
         let hit_entries = archive(&hit_bytes)?;
         let invis_dds = hit_entries.get("invis.dds").copied();
 
