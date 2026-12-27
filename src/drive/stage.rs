@@ -150,8 +150,9 @@ impl RallyCountry {
             Self::Finland => 10,
             Self::Greece => 11,
             Self::France => 10,
+            Self::Sweden => 11,
             Self::Italy => 10,
-            Self::Sweden | Self::Australia | Self::Kenya | Self::Uk => 1,
+            Self::Australia | Self::Kenya | Self::Uk => 1,
         }
     }
 
@@ -243,7 +244,7 @@ impl Stage {
     pub(crate) const ITALY: Self = Self::new(RallyCountry::Italy, 1);
     pub(crate) const UK: Self = Self::new(RallyCountry::Uk, 1);
 
-    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1, australia-1, kenya-1, italy-1..italy-10, uk-1";
+    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1..sweden-11, australia-1, kenya-1, italy-1..italy-10, uk-1";
 
     pub(crate) const fn new(rally: RallyCountry, number: u8) -> Self {
         Self { rally, number }
@@ -472,10 +473,21 @@ impl DriveData {
             eprintln!("Spéciale PC : {uncovered} faces de talus hors HPC ajoutées aux obstacles");
         }
         let (mut position, mut heading) = start_pose(entry("bsp")?)?;
-        let mut ground = terrain
-            .ground(position.xz(), position.y)
-            .ok_or_else(|| format!("Sol absent au départ de {}", selected.name()))?;
         let cat_bytes = entry("cat")?;
+        let mut ground = match terrain.ground(position.xz(), position.y) {
+            Some(g) => g,
+            None => {
+                // Some PC archives (e.g. swe06.bsp) store an identity matrix at (0, 0, 0);
+                // fall back to the first CAT route pose when no HPC ground exists at BSP.
+                let (lane_xz, lane_heading) = route::first_lane_pose(cat_bytes)?;
+                let lane_ground = terrain
+                    .ground(lane_xz, 0.0)
+                    .ok_or_else(|| format!("Sol absent au départ de {}", selected.name()))?;
+                position = vec3(lane_xz.x, lane_ground.height, lane_xz.y);
+                heading = lane_heading;
+                lane_ground
+            }
+        };
         if championship_calendar::ChampionshipCalendar::wrc_2000()
             .stage_for(Some(selected))
             .stage
@@ -739,8 +751,17 @@ mod stage_tests {
         );
         assert_eq!(Stage::from_cli_id("france-11"), None);
         assert_eq!(Stage::from_cli_id("sweden-1"), Some(Stage::SWEDEN));
-        assert_eq!(Stage::from_cli_id("sweden-2"), None);
+        assert_eq!(
+            Stage::from_cli_id("sweden-2"),
+            Some(Stage::new(RallyCountry::Sweden, 2))
+        );
+        assert_eq!(
+            Stage::from_cli_id("sweden-11"),
+            Some(Stage::new(RallyCountry::Sweden, 11))
+        );
+        assert_eq!(Stage::from_cli_id("sweden-12"), None);
         assert_eq!(Stage::from_cli_id("australia-1"), Some(Stage::AUSTRALIA));
+        assert_eq!(Stage::from_cli_id("australia-2"), None);
         assert_eq!(Stage::from_cli_id("kenya-1"), Some(Stage::KENYA));
         assert_eq!(Stage::from_cli_id("italy-1"), Some(Stage::ITALY));
         assert_eq!(
@@ -795,7 +816,7 @@ mod stage_tests {
         assert_eq!(surface_remaps_for(Stage::GREECE).len(), 23);
         assert_eq!(surface_remaps_for(Stage::FRANCE).len(), 10);
         assert!(surface_remaps_for(Stage::FRANCE).contains(&(0, terrain::ASPHALT)));
-        assert_eq!(surface_remaps_for(Stage::SWEDEN).len(), 6);
+        assert_eq!(surface_remaps_for(Stage::SWEDEN).len(), 9);
         assert_eq!(surface_remaps_for(Stage::AUSTRALIA).len(), 5);
         assert_eq!(surface_remaps_for(Stage::KENYA).len(), 8);
         assert_eq!(surface_remaps_for(Stage::ITALY).len(), 8);

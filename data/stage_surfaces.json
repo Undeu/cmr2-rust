@@ -99,8 +99,11 @@
     "swe": {
       "default": {
         "45": "rock",
+        "61": "packed_snow",
         "62": "grainy_snow",
         "63": "packed_snow",
+        "64": "snow_bank",
+        "65": "ice",
         "66": "snow_bank",
         "68": "snow_field",
         "82": "snow_scrub"
