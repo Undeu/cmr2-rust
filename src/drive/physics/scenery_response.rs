@@ -49,6 +49,7 @@ impl Car {
         let mut clip_planes = [Vec3::ZERO; MAX_SLIDE_ITERATIONS];
         let mut clip_count = 0usize;
         let mut finished = false;
+        let mut seam_nudge_budget = 0.035_f32;
         for _ in 0..MAX_SLIDE_ITERATIONS {
             if travel.length_squared() < 1e-10 {
                 finished = true;
@@ -107,6 +108,9 @@ impl Car {
                 };
                 let mut seam_cleared = false;
                 for offset in SEAM_CLEARANCE_STEPS {
+                    if offset > seam_nudge_budget {
+                        break;
+                    }
                     let shift = impact.response_normal * offset;
                     let nudged = self.position + shift;
                     let nudged_pose = CarPose {
@@ -125,6 +129,7 @@ impl Car {
                         };
                     if cleared {
                         self.position = nudged;
+                        seam_nudge_budget -= offset;
                         seam_cleared = true;
                         break;
                     }

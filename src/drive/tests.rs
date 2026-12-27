@@ -2202,7 +2202,6 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
             };
             let prev_pos = car.position;
             let prev_speed = car.horizontal_speed();
-            let pre_hit = nearby.cast(&geometry.collider, car.pose(), car.velocity * STEP);
             car.step(
                 Controls {
                     steer,
@@ -2217,53 +2216,42 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
             let delta = car.position - prev_pos;
             let ds = delta.length();
             let expected_ds = prev_speed * STEP;
-            if tick <= 16 {
-                let hit_str = match pre_hit {
-                    Some(h) => format!(
-                        "t={:.4} n=({:+.3},{:+.3},{:+.3}) rn=({:+.3},{:+.3},{:+.3}) dot={:.3} pt=({:.3},{:.3},{:.3})",
-                        h.time,
-                        h.normal.x,
-                        h.normal.y,
-                        h.normal.z,
-                        h.response_normal.x,
-                        h.response_normal.y,
-                        h.response_normal.z,
-                        h.response_normal.dot(h.normal),
-                        h.point.x,
-                        h.point.y,
-                        h.point.z,
-                    ),
-                    None => "none".to_string(),
-                };
-                println!(
-                    "r4 tick={tick:02} pos=({:.3},{:.3},{:.3}) v=({:+.2},{:+.2},{:+.2}) d=({:+.4},{:+.4},{:+.4}) ds={ds:.4}/{expected_ds:.4} spd={:.1} yr={:+.3} h={} b={} hit=[{hit_str}]",
-                    car.position.x,
-                    car.position.y,
-                    car.position.z,
-                    car.velocity.x,
-                    car.velocity.y,
-                    car.velocity.z,
-                    delta.x,
-                    delta.y,
-                    delta.z,
-                    car.horizontal_speed() * 3.6,
-                    car.angular_speed.y,
-                    car.scenery_hits,
-                    u8::from(car.scenery_blocked_pose),
+            assert!(
+                !nearby.overlaps(&geometry.collider, car.pose()),
+                "run 4 tick {tick} : overlap persistant"
+            );
+            assert!(
+                delta.z > 0.0,
+                "run 4 tick {tick} : recul parasite dz={:+.4}",
+                delta.z
+            );
+            if prev_speed > 8.0 {
+                assert!(
+                    ds <= expected_ds * 1.40,
+                    "run 4 tick {tick} : saut latéral excessif ds={ds:.4} vs expected={expected_ds:.4} (hits={})",
+                    car.scenery_hits
                 );
-            }
-            if prev_speed > 8.0 && ds < expected_ds * 0.55 {
-                crawl_streak += 1;
-            } else {
-                crawl_streak = 0;
+                if ds < expected_ds * 0.55 {
+                    crawl_streak += 1;
+                } else {
+                    crawl_streak = 0;
+                }
+                assert!(
+                    crawl_streak < 3,
+                    "run 4 tick {tick} : rampement multi-ticks ds={ds:.4} vs expected={expected_ds:.4} (hits={})",
+                    car.scenery_hits
+                );
             }
             if car.scenery_blocked_pose {
                 blocked_streak += 1;
+                assert!(
+                    blocked_streak < 3,
+                    "run 4 tick {tick} : scenery_blocked_pose persistant"
+                );
             } else {
                 blocked_streak = 0;
             }
         }
-        println!("r4 diagnostic summary: final crawl_streak={crawl_streak} blocked_streak={blocked_streak}");
     }
 
     // 2. run 2 t=75.900 (f9-002 guardrail) & run 1 t=44.250 (f9-001).
@@ -2292,11 +2280,11 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
         ),
     ] {
         let mut car = init_car(pos, vel, heading, pitch, roll, ang)?;
-        let start_spd = car.horizontal_speed() * 3.6;
+        let mut crawl_streak = 0usize;
+        let mut blocked_streak = 0usize;
         for tick in 0..15 {
             let prev_pos = car.position;
             let prev_speed = car.horizontal_speed();
-            let pre_hit = nearby.cast(&geometry.collider, car.pose(), car.velocity * STEP);
             car.step(
                 Controls {
                     steer,
@@ -2308,42 +2296,31 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
                 &geometry.collider,
                 axles,
             );
-            let delta = car.position - prev_pos;
-            let ds = delta.length();
+            let ds = (car.position - prev_pos).length();
             let expected_ds = prev_speed * STEP;
-            let hit_str = match pre_hit {
-                Some(h) => format!(
-                    "t={:.4} n=({:+.3},{:+.3},{:+.3}) rn=({:+.3},{:+.3},{:+.3}) dot={:.3}",
-                    h.time,
-                    h.normal.x,
-                    h.normal.y,
-                    h.normal.z,
-                    h.response_normal.x,
-                    h.response_normal.y,
-                    h.response_normal.z,
-                    h.response_normal.dot(h.normal),
-                ),
-                None => "none".to_string(),
-            };
-            println!(
-                "{label} tick={tick:02} pos=({:.3},{:.3},{:.3}) v=({:+.2},{:+.2},{:+.2}) ds={ds:.4}/{expected_ds:.4} spd={:.1} yr={:+.3} h={} b={} hit=[{hit_str}]",
-                car.position.x,
-                car.position.y,
-                car.position.z,
-                car.velocity.x,
-                car.velocity.y,
-                car.velocity.z,
-                car.horizontal_speed() * 3.6,
-                car.angular_speed.y,
-                car.scenery_hits,
-                u8::from(car.scenery_blocked_pose),
+            assert!(
+                !nearby.overlaps(&geometry.collider, car.pose()),
+                "{label} tick {tick} : overlap persistant"
             );
+            if prev_speed > 8.0 && ds < expected_ds * 0.55 {
+                crawl_streak += 1;
+            } else {
+                crawl_streak = 0;
+            }
+            assert!(
+                crawl_streak < 3,
+                "{label} tick {tick} : rampement multi-ticks ds={ds:.4} vs expected={expected_ds:.4}"
+            );
+            if car.scenery_blocked_pose {
+                blocked_streak += 1;
+                assert!(
+                    blocked_streak < 4,
+                    "{label} tick {tick} : scenery_blocked_pose persistant"
+                );
+            } else {
+                blocked_streak = 0;
+            }
         }
-        println!(
-            "{label} summary: spd {start_spd:.1} -> {:.1} km/h, yr={:+.3}",
-            car.horizontal_speed() * 3.6,
-            car.angular_speed.y
-        );
     }
 
     // 3. Impreza run 1 t=99.142
@@ -2379,10 +2356,11 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
         car.powertrain
             .set_rolling(car.wheels.map(|wheel| wheel.spin_rate));
         car.update_wheel_poses(imp_axles);
+        let mut crawl_streak = 0usize;
+        let mut blocked_streak = 0usize;
         for tick in 0..10 {
             let prev_pos = car.position;
             let prev_speed = car.horizontal_speed();
-            let pre_hit = nearby.cast(&imp_geom.collider, car.pose(), car.velocity * STEP);
             car.step(
                 Controls {
                     accelerate: 1.0,
@@ -2395,33 +2373,28 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
             );
             let ds = (car.position - prev_pos).length();
             let expected_ds = prev_speed * STEP;
-            let hit_str = match pre_hit {
-                Some(h) => format!(
-                    "t={:.4} n=({:+.3},{:+.3},{:+.3}) rn=({:+.3},{:+.3},{:+.3}) dot={:.3}",
-                    h.time,
-                    h.normal.x,
-                    h.normal.y,
-                    h.normal.z,
-                    h.response_normal.x,
-                    h.response_normal.y,
-                    h.response_normal.z,
-                    h.response_normal.dot(h.normal),
-                ),
-                None => "none".to_string(),
-            };
-            println!(
-                "impreza tick={tick:02} pos=({:.3},{:.3},{:.3}) v=({:+.2},{:+.2},{:+.2}) ds={ds:.4}/{expected_ds:.4} spd={:.1} yr={:+.3} h={} b={} hit=[{hit_str}]",
-                car.position.x,
-                car.position.y,
-                car.position.z,
-                car.velocity.x,
-                car.velocity.y,
-                car.velocity.z,
-                car.horizontal_speed() * 3.6,
-                car.angular_speed.y,
-                car.scenery_hits,
-                u8::from(car.scenery_blocked_pose),
+            assert!(
+                !nearby.overlaps(&imp_geom.collider, car.pose()),
+                "impreza tick {tick} : overlap persistant"
             );
+            if prev_speed > 8.0 && ds < expected_ds * 0.55 {
+                crawl_streak += 1;
+            } else {
+                crawl_streak = 0;
+            }
+            assert!(
+                crawl_streak < 3,
+                "impreza tick {tick} : rampement multi-ticks ds={ds:.4} vs expected={expected_ds:.4}"
+            );
+            if car.scenery_blocked_pose {
+                blocked_streak += 1;
+                assert!(
+                    blocked_streak < 4,
+                    "impreza tick {tick} : scenery_blocked_pose persistant"
+                );
+            } else {
+                blocked_streak = 0;
+            }
         }
     }
 
