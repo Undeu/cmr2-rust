@@ -146,16 +146,7 @@ impl RallyCountry {
 
     /// Number of validated playable stages in the current data-driven table.
     pub(crate) const fn supported_stage_count(self) -> u8 {
-        match self {
-            Self::Finland => 10,
-            Self::Greece => 11,
-            Self::France => 10,
-            Self::Sweden => 11,
-            Self::Australia => 10,
-            Self::Kenya => 11,
-            Self::Italy => 10,
-            Self::Uk => 1,
-        }
+        self.stage_count()
     }
 
     pub(crate) const fn is_tarmac(self) -> bool {
@@ -246,7 +237,7 @@ impl Stage {
     pub(crate) const ITALY: Self = Self::new(RallyCountry::Italy, 1);
     pub(crate) const UK: Self = Self::new(RallyCountry::Uk, 1);
 
-    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1..sweden-11, australia-1..australia-10, kenya-1..kenya-11, italy-1..italy-10, uk-1";
+    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1..sweden-11, australia-1..australia-10, kenya-1..kenya-11, italy-1..italy-10, uk-1..uk-11";
 
     pub(crate) const fn new(rally: RallyCountry, number: u8) -> Self {
         Self { rally, number }
@@ -783,7 +774,15 @@ mod stage_tests {
         );
         assert_eq!(Stage::from_cli_id("kenya-12"), None);
         assert_eq!(Stage::from_cli_id("uk-1"), Some(Stage::UK));
-        assert_eq!(Stage::from_cli_id("uk-2"), None);
+        assert_eq!(
+            Stage::from_cli_id("uk-2"),
+            Some(Stage::new(RallyCountry::Uk, 2))
+        );
+        assert_eq!(
+            Stage::from_cli_id("uk-11"),
+            Some(Stage::new(RallyCountry::Uk, 11))
+        );
+        assert_eq!(Stage::from_cli_id("uk-12"), None);
         assert_eq!(Stage::from_cli_id("italy-1"), Some(Stage::ITALY));
         assert_eq!(
             Stage::from_cli_id("italy-2"),
@@ -841,7 +840,7 @@ mod stage_tests {
         assert_eq!(surface_remaps_for(Stage::AUSTRALIA).len(), 19);
         assert_eq!(surface_remaps_for(Stage::KENYA).len(), 26);
         assert_eq!(surface_remaps_for(Stage::ITALY).len(), 8);
-        assert_eq!(surface_remaps_for(Stage::UK).len(), 5);
+        assert_eq!(surface_remaps_for(Stage::UK).len(), 18);
     }
 }
 

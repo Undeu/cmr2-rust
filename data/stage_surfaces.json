@@ -193,8 +193,21 @@
     "uk": {
       "default": {
         "0": "asphalt",
+        "15": "gravel_road_a",
+        "20": "mud",
+        "23": "grass_verge_a",
         "24": "grass_verge_a",
+        "31": "soil_shoulder_a",
+        "45": "grass_verge_a",
+        "59": "soil_shoulder_c",
+        "60": "deep_water",
+        "70": "shallow_water",
+        "73": "gravel_road_a",
+        "74": "grass_verge_a",
+        "75": "soil_grass_edge_b",
         "80": "soil_shoulder_c",
+        "84": "deep_water",
+        "86": "deep_water",
         "89": "deep_water",
         "90": "soil_shoulder_c"
       },

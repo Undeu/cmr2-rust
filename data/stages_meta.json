@@ -87,16 +87,16 @@
     { "location": "Imperia", "hour": "12.00", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
   ],
   "uk": [
-    { "location": "Cardiff", "hour": "08.00", "length_km": "4.8km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.44, 0.74], "temp_c": 8, "temp_frac": 0.38, "forecast": ["cloudy", "drizzle", "rain"] },
-    { "location": "St Gwynno", "hour": "10.30", "length_km": "5.0km", "surfaces": [["gravel", 55], ["mud", 45]], "map_pos": [0.42, 0.70], "temp_c": 7, "temp_frac": 0.36, "forecast": ["drizzle", "rain", "cloudy"] },
+    { "location": "Cardiff", "hour": "08.00", "length_km": "3.9km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.44, 0.74], "temp_c": 8, "temp_frac": 0.38, "forecast": ["cloudy", "drizzle", "rain"] },
+    { "location": "St Gwynno", "hour": "10.30", "length_km": "2.8km", "surfaces": [["gravel", 55], ["mud", 45]], "map_pos": [0.42, 0.70], "temp_c": 7, "temp_frac": 0.36, "forecast": ["drizzle", "rain", "cloudy"] },
     { "location": "Tyle", "hour": "13.15", "length_km": "4.9km", "surfaces": [["gravel", 65], ["mud", 35]], "map_pos": [0.44, 0.68], "temp_c": 9, "temp_frac": 0.40, "forecast": ["cloudy", "drizzle", "cloudy"] },
-    { "location": "Rhondda", "hour": "15.45", "length_km": "5.1km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.43, 0.72], "temp_c": 8, "temp_frac": 0.38, "forecast": ["rain", "drizzle", "cloudy"] },
-    { "location": "Crychan", "hour": "08.30", "length_km": "5.2km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.42, 0.62], "temp_c": 6, "temp_frac": 0.34, "forecast": ["cloudy", "cloudy", "drizzle"] },
+    { "location": "Rhondda", "hour": "15.45", "length_km": "3.9km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.43, 0.72], "temp_c": 8, "temp_frac": 0.38, "forecast": ["rain", "drizzle", "cloudy"] },
+    { "location": "Crychan", "hour": "08.30", "length_km": "4.9km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.42, 0.62], "temp_c": 6, "temp_frac": 0.34, "forecast": ["cloudy", "cloudy", "drizzle"] },
     { "location": "Halfway", "hour": "11.00", "length_km": "4.7km", "surfaces": [["gravel", 65], ["mud", 35]], "map_pos": [0.44, 0.64], "temp_c": 8, "temp_frac": 0.38, "forecast": ["drizzle", "cloudy", "cloudy"] },
     { "location": "Hafren", "hour": "14.00", "length_km": "5.0km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.42, 0.56], "temp_c": 7, "temp_frac": 0.36, "forecast": ["cloudy", "rain", "rain"] },
-    { "location": "Sweet Lamb", "hour": "16.30", "length_km": "4.6km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.41, 0.58], "temp_c": 6, "temp_frac": 0.34, "forecast": ["rain", "drizzle", "cloudy"] },
+    { "location": "Sweet Lamb", "hour": "16.30", "length_km": "2.1km", "surfaces": [["gravel", 70], ["mud", 30]], "map_pos": [0.41, 0.58], "temp_c": 6, "temp_frac": 0.34, "forecast": ["rain", "drizzle", "cloudy"] },
     { "location": "Myherin", "hour": "09.00", "length_km": "5.1km", "surfaces": [["gravel", 65], ["mud", 35]], "map_pos": [0.40, 0.60], "temp_c": 7, "temp_frac": 0.36, "forecast": ["cloudy", "drizzle", "cloudy"] },
-    { "location": "Margam", "hour": "12.00", "length_km": "4.8km", "surfaces": [["gravel", 55], ["mud", 45]], "map_pos": [0.41, 0.74], "temp_c": 9, "temp_frac": 0.40, "forecast": ["drizzle", "cloudy", "clear"] },
-    { "location": "Cardiff Bay", "hour": "15.00", "length_km": "2.0km", "surfaces": [["tarmac", 70], ["gravel", 30]], "map_pos": [0.44, 0.76], "temp_c": 10, "temp_frac": 0.42, "forecast": ["cloudy", "cloudy", "clear"] }
+    { "location": "Margam", "hour": "12.00", "length_km": "5.1km", "surfaces": [["gravel", 55], ["mud", 45]], "map_pos": [0.41, 0.74], "temp_c": 9, "temp_frac": 0.40, "forecast": ["drizzle", "cloudy", "clear"] },
+    { "location": "Cardiff Bay", "hour": "15.00", "length_km": "2.5km", "surfaces": [["tarmac", 70], ["gravel", 30]], "map_pos": [0.44, 0.76], "temp_c": 10, "temp_frac": 0.42, "forecast": ["cloudy", "cloudy", "clear"] }
   ]
 }
