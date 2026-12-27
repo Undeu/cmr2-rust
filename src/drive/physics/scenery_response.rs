@@ -121,9 +121,7 @@ impl Car {
                     let cleared = candidate_travel.length_squared() < 1e-10
                         || match obstacles.cast(collider, nudged_pose, candidate_travel) {
                             None => true,
-                            Some(next) => {
-                                next.time > 0.15 || next.normal.dot(impact.response_normal) > 0.7
-                            }
+                            Some(next) => next.time > 0.25,
                         };
                     if cleared {
                         self.position = nudged;

@@ -2074,11 +2074,37 @@ fn frontal_contact_at_the_bumper_pitches_the_car_after_impact() {
     assert!(car.angular_speed.x > 0.25, "{}", car.angular_speed);
     let mut peak_pitch = car.pitch;
     let mut peak_load = 0.0_f32;
-    for _ in 0..48 {
+    println!(
+        "t=06 p={:.4} wx={:.4} v=({:.2},{:.2},{:.2}) y={:.4} load={:.1} h={} b={}",
+        car.pitch,
+        car.angular_speed.x,
+        car.velocity.x,
+        car.velocity.y,
+        car.velocity.z,
+        car.position.y,
+        car.suspension_contacts[0].tire_load,
+        car.scenery_hits,
+        u8::from(car.scenery_blocked_pose),
+    );
+    for t in 7..55 {
         assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
         assert!(!nearby.overlaps(&collider, car.pose()));
         peak_pitch = peak_pitch.max(car.pitch);
         peak_load = peak_load.max(car.suspension_contacts[0].tire_load);
+        if t <= 22 || t % 5 == 0 {
+            println!(
+                "t={t:02} p={:.4} wx={:.4} v=({:.2},{:.2},{:.2}) y={:.4} load={:.1} h={} b={}",
+                car.pitch,
+                car.angular_speed.x,
+                car.velocity.x,
+                car.velocity.y,
+                car.velocity.z,
+                car.position.y,
+                car.suspension_contacts[0].tire_load,
+                car.scenery_hits,
+                u8::from(car.scenery_blocked_pose),
+            );
+        }
     }
     assert!(peak_pitch > 0.04, "{peak_pitch}");
     assert!(peak_load > 4_000.0, "{peak_load}");
