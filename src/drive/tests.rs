@@ -2108,7 +2108,7 @@ fn italy_10_apex_grass_and_kenya_11_bridge_deck_regressions() -> Result<()> {
             &geometry.collider,
             axles,
         );
-        total_hits += car.scenery_hits;
+        total_hits += usize::from(car.scenery_hits);
         max_vy = max_vy.max(car.velocity.y.abs());
     }
     assert_eq!(
