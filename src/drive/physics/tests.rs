@@ -3334,7 +3334,7 @@ fn low_yaw_rate_and_pitched_rotational_wall_contact_applies_impulse_and_releases
     let ground = Ground {
         height: 0.0,
         normal: Vec3::Y,
-        surface: ASPHALT,
+        surface: crate::drive::terrain::ASPHALT,
     };
 
     // Sub-case (a): low yaw rate (0.8 rad/s <= 1.5) swings front corner into wall.
