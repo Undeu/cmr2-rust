@@ -271,6 +271,34 @@ impl Terrain {
         self.road_cables = cables;
     }
 
+    pub fn add_face(&mut self, vertices: [Vec3; 3], surface: u16) {
+        let start = self.vertices.len();
+        self.vertices.extend(vertices);
+        let indices = [start, start + 1, start + 2];
+        let [a, b, c] = vertices.map(|v| v.xz());
+        let min = cell(a.min(b).min(c));
+        let max = cell(a.max(b).max(c));
+        if self.faces.is_empty() {
+            self.grid_min = min;
+            self.grid_max = max;
+        } else {
+            self.grid_min = self.grid_min.min(min);
+            self.grid_max = self.grid_max.max(max);
+        }
+        let face_index = self.faces.len();
+        for x in min.x..=max.x {
+            for z in min.y..=max.y {
+                self.cells.entry(ivec2(x, z)).or_default().push(face_index);
+            }
+        }
+        self.faces.push(Face {
+            indices,
+            surface,
+            triangle: Triangle::new(vertices),
+            first_cell: min,
+        });
+    }
+
     #[cfg(test)]
     pub fn road_cables(&self) -> &[RoadCable] {
         &self.road_cables

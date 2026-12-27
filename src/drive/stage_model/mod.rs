@@ -10,7 +10,10 @@ use super::{
     obstacles::Obstacles,
     poles::{PoleFace, split_pole_with_profile},
     props::Prop,
-    terrain::{RoadCable, Terrain},
+    terrain::{
+        ASPHALT, GRASS_VERGE_A, GRAVEL_ROAD_A, ROCK, RoadCable, SNOW_FIELD, SOIL_SHOULDER_A,
+        Terrain,
+    },
     texture_mask::{TextureMask, TexturedVertex},
     track_to_world,
 };
@@ -28,6 +31,7 @@ const TERRAIN_WALL_MAX_NORMAL_Y: f32 = 0.35;
 const TERRAIN_WALL_MIN_HEIGHT_M: f32 = 0.30;
 const UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y: f32 = 0.85;
 const UNCOVERED_TERRAIN_HPC_TOLERANCE_M: f32 = 1.5;
+const UNCOVERED_DRIVABLE_VERTEX_TOLERANCE_M: f32 = 0.50;
 const START_CABLE_HALF_WIDTH_M: f32 = 0.075;
 const START_CABLE_HEIGHT_M: f32 = 0.014;
 const SKY_HORIZON_Y: f32 = 50.0;
@@ -331,6 +335,86 @@ impl StageModel {
             }
         }
         Ok(added)
+    }
+
+    pub fn add_uncovered_drivable_ground(&self, terrain: &mut Terrain) -> usize {
+        let mut pending = Vec::new();
+        for material in &self.ground {
+            let surface = inferred_ground_surface(&material.name);
+            for tri in material.vertices.chunks_exact(3) {
+                let [a, b, c] = [tri[0].position, tri[1].position, tri[2].position];
+                let normal = (b - a).cross(c - a);
+                let len_sq = normal.length_squared();
+                let area_xz = (b - a).xz().perp_dot((c - a).xz()).abs();
+                if len_sq <= 1e-8 || area_xz < 0.001 {
+                    continue;
+                }
+                let abs_ny = (normal.y / len_sq.sqrt()).abs();
+                if abs_ny < UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y {
+                    continue;
+                }
+                let centroid = (a + b + c) / 3.0;
+                if terrain.heights_at(centroid.xz()).is_empty() {
+                    pending.push(([a, b, c], surface));
+                }
+            }
+        }
+        let mut added = 0usize;
+        for _ in 0..2 {
+            let mut to_add = Vec::new();
+            let mut remaining = Vec::with_capacity(pending.len());
+            for (tri, surface) in pending {
+                let centroid = (tri[0] + tri[1] + tri[2]) / 3.0;
+                if !terrain.heights_at(centroid.xz()).is_empty() {
+                    continue;
+                }
+                let attached = tri.iter().any(|&v| {
+                    terrain
+                        .ground(v.xz(), v.y)
+                        .is_some_and(|g| (g.height - v.y).abs() < UNCOVERED_DRIVABLE_VERTEX_TOLERANCE_M)
+                });
+                if attached {
+                    to_add.push((tri, surface));
+                } else {
+                    remaining.push((tri, surface));
+                }
+            }
+            if to_add.is_empty() {
+                break;
+            }
+            added += to_add.len();
+            for (tri, surface) in to_add {
+                terrain.add_face(tri, surface);
+            }
+            pending = remaining;
+        }
+        added
+    }
+}
+
+fn inferred_ground_surface(name: &str) -> u16 {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("gr") || lower.contains("grass") {
+        GRASS_VERGE_A
+    } else if lower.starts_with("sn") || lower.starts_with("sw") || lower.contains("snow") {
+        SNOW_FIELD
+    } else if lower.starts_with("t_")
+        || lower.starts_with("t3")
+        || lower.starts_with("tl")
+        || lower.starts_with("tc")
+        || lower.starts_with("tj")
+    {
+        ASPHALT
+    } else if lower.starts_with("g_")
+        || lower.starts_with("gm_")
+        || lower.starts_with("dt_")
+        || lower.starts_with("rd_")
+    {
+        GRAVEL_ROAD_A
+    } else if lower.starts_with("rk") || lower.starts_with("rck") || lower.starts_with("st") {
+        ROCK
+    } else {
+        SOIL_SHOULDER_A
     }
 }
 
@@ -757,34 +841,47 @@ fn enrich_placed_objects(
                     extract_road_cables(mask, triangle, road_cables);
                 }
             } else if !woody_billboard && !cap {
-                let (_, scale) = billboard.unwrap_or((Vec3::ZERO, Vec3::ONE));
-                let textured = triangle.map(|vertex| TexturedVertex {
-                    position: vertex.position * scale,
-                    uv: vertex.uv,
-                });
-                let insert = |face| {
-                    if let Some(prop) = prop {
-                        if let Some(foot) = pole_foot {
-                            obstacles.insert_pole(prop, face, foot, stump);
+                let is_bridge_deck = billboard.is_none()
+                    && (name.starts_with("brg_") || name.starts_with("bdg_"))
+                    && {
+                        let n = (triangle[1].position - triangle[0].position)
+                            .cross(triangle[2].position - triangle[0].position);
+                        let len_sq = n.length_squared();
+                        len_sq > 1e-8
+                            && (n.y / len_sq.sqrt()).abs() >= UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y
+                    };
+                if !is_bridge_deck {
+                    let (_, scale) = billboard.unwrap_or((Vec3::ZERO, Vec3::ONE));
+                    let textured = triangle.map(|vertex| TexturedVertex {
+                        position: vertex.position * scale,
+                        uv: vertex.uv,
+                    });
+                    let insert = |face| {
+                        if let Some(prop) = prop {
+                            if let Some(foot) = pole_foot {
+                                obstacles.insert_pole(prop, face, foot, stump);
+                            } else {
+                                obstacles.insert_prop(prop, face);
+                            }
+                        } else if backdrops && is_shrub(name) {
+                            obstacles.insert_brush(face);
                         } else {
-                            obstacles.insert_prop(prop, face);
+                            obstacles.insert(face, billboard.map(|(anchor, _)| anchor));
                         }
-                    } else if backdrops && is_shrub(name) {
-                        obstacles.insert_brush(face);
+                    };
+                    if (prop.is_none()
+                        && billboard.is_none()
+                        && is_continuous_barrier(name, backdrops))
+                        || (backdrops
+                            && (is_shrub(name)
+                                || name.starts_with("tre_")
+                                || name.starts_with("tsh_")))
+                        || pole_foot.is_some()
+                    {
+                        mask.clip_bounds(textured, insert);
                     } else {
-                        obstacles.insert(face, billboard.map(|(anchor, _)| anchor));
+                        mask.clip(textured, insert);
                     }
-                };
-                if (prop.is_none() && billboard.is_none() && is_continuous_barrier(name, backdrops))
-                    || (backdrops
-                        && (is_shrub(name)
-                            || name.starts_with("tre_")
-                            || name.starts_with("tsh_")))
-                    || pole_foot.is_some()
-                {
-                    mask.clip_bounds(textured, insert);
-                } else {
-                    mask.clip(textured, insert);
                 }
             }
             if billboard.is_none() {
@@ -1443,6 +1540,113 @@ mod tests {
         assert_eq!(added, 1, "expected only the uncovered slope to be added");
         assert_eq!(obstacles.face_count(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn enrich_placed_objects_skips_horizontal_bridge_deck_but_keeps_parapet() -> Result<()> {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        let make_tri = |pts: [Vec3; 3]| {
+            pts.map(|position| StageVertex {
+                position,
+                normal: Vec3::Y,
+                uv: Vec2::ZERO,
+            })
+        };
+        let deck = make_tri([
+            vec3(0.0, 5.0, 0.0),
+            vec3(4.0, 5.0, 0.0),
+            vec3(0.0, 5.0, 4.0),
+        ]);
+        let parapet = make_tri([
+            vec3(0.0, 5.0, 0.0),
+            vec3(0.0, 6.0, 0.0),
+            vec3(0.0, 5.0, 4.0),
+        ]);
+        let bank = ParsedObjectBank {
+            texture_names: vec!["brg_wo2a".to_owned(), "brg_wo2c".to_owned()],
+            objects: vec![ParsedObject {
+                cell: IVec2::ZERO,
+                flags: 0,
+                billboard: None,
+                faces: vec![(0, deck), (1, parapet)],
+            }],
+        };
+        let mut textures = BTreeMap::new();
+        textures.insert("brg_wo2a.dds", png.as_slice());
+        textures.insert("brg_wo2c.dds", png.as_slice());
+        let mut scenery = BTreeMap::new();
+        let mut obstacles = Obstacles::default();
+        let mut masks = BTreeMap::new();
+        let mut props = Vec::new();
+        let mut road_cables = Vec::new();
+        let mut cloth_banners = Vec::new();
+        enrich_placed_objects(
+            bank,
+            &textures,
+            &mut scenery,
+            &mut obstacles,
+            &mut masks,
+            &mut props,
+            &mut road_cables,
+            &mut cloth_banners,
+            true,
+        )?;
+        assert_eq!(obstacles.face_count(), 1, "only vertical parapet should be solid");
+        Ok(())
+    }
+
+    #[test]
+    fn add_uncovered_drivable_ground_adds_connected_flat_verge_only() {
+        let make_tri = |pts: [Vec3; 3]| {
+            pts.map(|position| StageVertex {
+                position,
+                normal: Vec3::Y,
+                uv: Vec2::ZERO,
+            })
+        };
+        let road = [
+            vec3(0.0, 10.0, 0.0),
+            vec3(4.0, 10.0, 0.0),
+            vec3(0.0, 10.0, 4.0),
+        ];
+        // Shares edge (4,10,0)-(0,10,4) with the HPC road -> MUST be added as GRASS_VERGE_A.
+        let connected_verge = [
+            vec3(4.0, 10.0, 0.0),
+            vec3(4.0, 10.0, 4.0),
+            vec3(0.0, 10.0, 4.0),
+        ];
+        // High disconnected plateau (+5 m) -> MUST NOT be added.
+        let high_plateau = [
+            vec3(4.0, 15.0, 0.0),
+            vec3(8.0, 15.0, 0.0),
+            vec3(4.0, 15.0, 4.0),
+        ];
+        let mut verts = Vec::new();
+        verts.extend(make_tri(road));
+        verts.extend(make_tri(connected_verge));
+        verts.extend(make_tri(high_plateau));
+        let model = StageModel {
+            ground: vec![GroundMaterial {
+                name: "gr3_t4".to_owned(),
+                repeat: false,
+                texture: Vec::new(),
+                vertices: verts,
+            }],
+            scenery: Vec::new(),
+            cloth_banners: Vec::new(),
+            props: Vec::new(),
+            road_cables: Vec::new(),
+            sky: None,
+        };
+        let mut terrain = Terrain::from_geometry(road.to_vec(), [(ASPHALT, vec![[0, 1, 2]])]);
+        let added = model.add_uncovered_drivable_ground(&mut terrain);
+        assert_eq!(added, 1, "only connected uncovered verge should be added");
+        let verge = terrain.ground(vec2(3.0, 3.0), 10.0).expect("verge ground");
+        assert_eq!(verge.surface, GRASS_VERGE_A);
+        assert!((verge.height - 10.0).abs() < 0.01);
+        assert!(terrain.ground(vec2(5.0, 1.0), 15.0).is_none());
     }
 
     #[test]

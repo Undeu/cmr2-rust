@@ -465,6 +465,10 @@ impl DriveData {
         if std::env::var_os("CMR2_VERBOSE").is_some() {
             eprintln!("Spéciale PC : {uncovered} faces de talus hors HPC ajoutées aux obstacles");
         }
+        let uncovered_ground = stage.add_uncovered_drivable_ground(&mut terrain);
+        if std::env::var_os("CMR2_VERBOSE").is_some() {
+            eprintln!("Spéciale PC : {uncovered_ground} faces de sol plat hors HPC ajoutées au terrain");
+        }
         let (mut position, mut heading) = start_pose(entry("bsp")?)?;
         let cat_bytes = entry("cat")?;
         let mut ground = match terrain.ground(position.xz(), position.y) {

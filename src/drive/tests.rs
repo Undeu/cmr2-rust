@@ -2030,3 +2030,94 @@ fn italy_1_uncovered_embankments_block_car() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn italy_10_apex_grass_and_kenya_11_bridge_deck_regressions() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+
+    // 1. Italie 10 : la bande d'herbe plate gr3_t4 en bord de corde doit être portée par Terrain.
+    let ita10 = DriveData::load_installed(
+        &game,
+        false,
+        Stage {
+            rally: RallyCountry::Italy,
+            number: 10,
+        },
+    )?;
+    for (x, z, expected_y) in [
+        (-1799.5, 733.0, 18.60),
+        (-1821.5, 698.0, 18.34),
+        (-1826.5, 684.0, 18.42),
+    ] {
+        let g = ita10
+            .terrain
+            .ground(vec2(x, z), expected_y)
+            .ok_or_else(|| format!("Sol absent sur l’herbe de corde d’Italie 10 en ({x}, {z})"))?;
+        assert_eq!(
+            g.surface,
+            terrain::GRASS_VERGE_A,
+            "surface inattendue en ({x}, {z}) : {}",
+            g.surface
+        );
+        assert!(
+            (g.height - expected_y).abs() < 0.35,
+            "hauteur inattendue en ({x}, {z}) : {:.2} vs {:.2}",
+            g.height,
+            expected_y
+        );
+    }
+
+    // 2. Kenya 11 : le passage du premier pont ne doit déclencher aucun choc de tablier.
+    let ken11_stage = Stage {
+        rally: RallyCountry::Kenya,
+        number: 11,
+    };
+    let ken11 = DriveData::load_installed(&game, false, ken11_stage)?;
+    let setup = ken11_stage.default_206_setup();
+    let (geometry, _) = package.model_for_tires(setup.tires)?;
+    let mut axles = geometry.axles;
+    axles.apply_suspension_setup(setup);
+    let start_xz = vec2(-595.0, 456.4);
+    let target_xz = vec2(-612.0, 463.2);
+    let dir = (target_xz - start_xz).normalize();
+    let heading = dir.x.atan2(dir.y);
+    let ground = ken11
+        .terrain
+        .ground(start_xz, 4.8)
+        .ok_or("Sol absent avant le premier pont de Kenya 11")?;
+    let mut car = Car::at_start_with_setup(
+        vec3(start_xz.x, ground.height, start_xz.y),
+        heading,
+        ground,
+        axles,
+        setup,
+        package.vehicle.powertrain(setup),
+    );
+    car.set_rolling_velocity(dir * (70.0 / 3.6), axles);
+    let nearby = ken11.obstacles.at(BillboardBasis::new(Vec3::Z));
+    let mut max_vy = 0.0_f32;
+    let mut total_hits = 0usize;
+    for _ in 0..120 {
+        car.step(
+            Controls::default(),
+            &ken11.terrain,
+            nearby,
+            &geometry.collider,
+            axles,
+        );
+        total_hits += car.scenery_hits;
+        max_vy = max_vy.max(car.velocity.y.abs());
+    }
+    assert_eq!(
+        total_hits, 0,
+        "Kenya 11 premier pont : choc de tablier détecté ({total_hits} impacts)"
+    );
+    assert!(
+        max_vy < 0.6,
+        "Kenya 11 premier pont : rebond vertical brutal (max |vy| = {max_vy:.3} m/s)"
+    );
+    Ok(())
+}

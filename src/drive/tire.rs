@@ -122,8 +122,8 @@ pub(super) const fn surface_properties(kind: SurfaceKind) -> SurfaceProperties {
             is_winter_snow: false,
             dry_asphalt_eligible: false,
             stud_peak: 0.0,
-            linear_drag: 28.0,
-            quad_drag: 1.2,
+            linear_drag: 3.5,
+            quad_drag: 0.12,
             rolling_resistance_scale: 2.8,
         },
         SurfaceKind::ShallowWater => SurfaceProperties {
@@ -1823,8 +1823,8 @@ mod tests {
         let shallow_fast = drag_at(shallow_wet, 20.0, load);
         let mud_fast = drag_at(mud_wet, 20.0, load);
         assert!(deep_slow > 0.0 && deep_fast > deep_slow * 2.0);
-        assert!(deep_fast > shallow_fast && shallow_fast > 0.0);
-        assert!(mud_fast > 0.0);
+        assert!(deep_fast > shallow_fast && shallow_fast > mud_fast && mud_fast > 0.0);
+        assert!(mud_fast < 250.0, "mud drag at 20 m/s should stay drivable, got {mud_fast}");
         assert_eq!(drag_at(deep_wet, 20.0, 0.0), 0.0);
         assert_eq!(drag_at(Surface::from_id(ASPHALT, Tires::DryTarmac), 20.0, load), 0.0);
 
