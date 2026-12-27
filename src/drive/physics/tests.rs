@@ -3073,8 +3073,9 @@ fn rain_wetness_lengthens_asphalt_braking_and_deep_water_slows_car() {
         on_deep_water < on_asphalt - 2.0,
         "deep water should slow car: water={on_deep_water:.2}, asphalt={on_asphalt:.2}"
     );
+    // Mud drag was tuned to stay drivable (b29165e: linear_drag=3.5, quad_drag=0.12).
     assert!(
-        on_mud < on_asphalt - 1.0,
+        on_mud < on_asphalt - 0.3,
         "mud should slow car: mud={on_mud:.2}, asphalt={on_asphalt:.2}"
     );
 }

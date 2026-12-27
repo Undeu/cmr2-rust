@@ -1023,32 +1023,63 @@ impl Car {
             self.velocity * STEP + pre_shift,
             axles,
         );
+        self.update_wheel_poses(axles);
         let new_rotation = if let Some(hit_frac) = first_hit_fraction {
-            body_rotation
+            let post_rot = body_rotation
                 * Quat::from_scaled_axis(
                     mid_spin * (hit_frac * STEP) + self.angular_speed * ((1.0 - hit_frac) * STEP),
-                )
+                );
+            let post_shift = (body_rotation * axles.center_of_mass
+                - post_rot * axles.center_of_mass)
+                - pre_shift;
+            let candidate_pos = if post_shift.length_squared() > 1e-12
+                && !obstacles.overlaps(
+                    collider,
+                    CarPose {
+                        position: self.position + post_shift,
+                        rotation: post_rot,
+                        wheels: self.wheel_poses,
+                    },
+                ) {
+                self.position + post_shift
+            } else {
+                self.position
+            };
+            let post_overlaps = obstacles.overlaps(
+                collider,
+                CarPose {
+                    position: candidate_pos,
+                    rotation: post_rot,
+                    wheels: self.wheel_poses,
+                },
+            );
+            if !post_overlaps {
+                self.position = candidate_pos;
+                post_rot
+            } else {
+                let impact_rot =
+                    body_rotation * Quat::from_scaled_axis(mid_spin * (hit_frac * STEP));
+                let impact_shift = (body_rotation * axles.center_of_mass
+                    - impact_rot * axles.center_of_mass)
+                    - pre_shift;
+                if impact_shift.length_squared() > 1e-12
+                    && !obstacles.overlaps(
+                        collider,
+                        CarPose {
+                            position: self.position + impact_shift,
+                            rotation: impact_rot,
+                            wheels: self.wheel_poses,
+                        },
+                    )
+                {
+                    self.position += impact_shift;
+                }
+                impact_rot
+            }
         } else {
             pre_rotation
         };
         self.set_rotation(new_rotation);
-        self.update_wheel_poses(axles);
-        if first_hit_fraction.is_some() {
-            let shift_correction = (body_rotation * axles.center_of_mass
-                - new_rotation * axles.center_of_mass)
-                - pre_shift;
-            if shift_correction.length_squared() > 1e-12
-                && !obstacles.overlaps(
-                    collider,
-                    CarPose {
-                        position: self.position + shift_correction,
-                        ..self.pose()
-                    },
-                )
-            {
-                self.position += shift_correction;
-            }
-        }
 
         self.scenery_blocked_pose = obstacles.overlaps(collider, self.pose());
         let stuck = self.scenery_blocked_pose && obstacles.overlaps(collider, previous.pose());
