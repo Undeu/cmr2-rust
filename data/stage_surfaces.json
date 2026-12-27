@@ -83,7 +83,16 @@
     },
     "fra": {
       "default": {
-        "0": "asphalt"
+        "0": "asphalt",
+        "1": "soil_shoulder_b",
+        "28": "soil_grass_edge_b",
+        "29": "soil_grass_edge_b",
+        "33": "soil_grass_edge_b",
+        "34": "soil_grass_edge_b",
+        "35": "soil_grass_edge_b",
+        "36": "rock",
+        "45": "rock",
+        "81": "grass_verge_a"
       },
       "stages": {}
     },

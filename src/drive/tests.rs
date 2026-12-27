@@ -870,35 +870,9 @@ fn collisions_on_installed_finland() -> Result<()> {
 #[ignore = "requiert les données de l’installation PC"]
 fn installed_ground_textures_supply_particle_colors() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
-    for stage in [
-        Stage::FINLAND,
-        Stage::new(crate::drive::RallyCountry::Finland, 2),
-        Stage::new(crate::drive::RallyCountry::Finland, 3),
-        Stage::new(crate::drive::RallyCountry::Finland, 4),
-        Stage::new(crate::drive::RallyCountry::Finland, 5),
-        Stage::new(crate::drive::RallyCountry::Finland, 6),
-        Stage::new(crate::drive::RallyCountry::Finland, 7),
-        Stage::new(crate::drive::RallyCountry::Finland, 8),
-        Stage::new(crate::drive::RallyCountry::Finland, 9),
-        Stage::new(crate::drive::RallyCountry::Finland, 10),
-        Stage::GREECE,
-        Stage::new(crate::drive::RallyCountry::Greece, 2),
-        Stage::new(crate::drive::RallyCountry::Greece, 3),
-        Stage::new(crate::drive::RallyCountry::Greece, 4),
-        Stage::new(crate::drive::RallyCountry::Greece, 5),
-        Stage::new(crate::drive::RallyCountry::Greece, 6),
-        Stage::new(crate::drive::RallyCountry::Greece, 7),
-        Stage::new(crate::drive::RallyCountry::Greece, 8),
-        Stage::new(crate::drive::RallyCountry::Greece, 9),
-        Stage::new(crate::drive::RallyCountry::Greece, 10),
-        Stage::new(crate::drive::RallyCountry::Greece, 11),
-        Stage::FRANCE,
-        Stage::SWEDEN,
-        Stage::AUSTRALIA,
-        Stage::KENYA,
-        Stage::ITALY,
-        Stage::UK,
-    ] {
+    for rally in RallyCountry::ALL {
+      for num in 1..=rally.supported_stage_count() {
+        let stage = Stage::new(rally, num);
         let data = DriveData::load_installed(&game, false, stage)?;
         let colors = ground_color::GroundColors::new(&data.stage.ground)?;
         assert!(
@@ -925,6 +899,7 @@ fn installed_ground_textures_supply_particle_colors() -> Result<()> {
             stage.name()
         );
         assert!(checked > 100 && matched * 100 / checked >= 95);
+      }
     }
     Ok(())
 }
@@ -1209,6 +1184,135 @@ fn loads_installed_greece_2_to_11_and_follows_route_to_finish() -> Result<()> {
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "requiert les données de l’installation PC"]
+fn loads_installed_france_2_to_10_and_follows_route_to_finish() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    let (car_model, _) = package.model()?;
+    let hit = decode(&game.join("Game/Tracks/France/frahit.bfl"))?;
+    let hit_entries = archive(&hit)?;
+    let invis_dds = hit_entries.get("invis.dds").copied();
+    for num in 2..=10 {
+        let stage = Stage::new(RallyCountry::France, num);
+        let data = DriveData::load_installed(&game, true, stage)?;
+        assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
+        assert!(!data.stage.scenery.is_empty());
+        assert!(
+            terrain::is_road(data.ground.surface),
+            "{} : le départ doit être sur la route (surface={})",
+            stage.name(),
+            data.ground.surface
+        );
+        let start_car = Car::at_start(data.position, data.heading, data.ground, car_model.axles);
+        assert!(
+            !data
+                .obstacles
+                .at(BillboardBasis::new(Vec3::Z))
+                .overlaps(&car_model.collider, start_car.pose()),
+            "{} : la voiture spawne dans un obstacle",
+            stage.name()
+        );
+        if let Some(invis) = invis_dds {
+            assert!(
+                data.stage
+                    .ground
+                    .iter()
+                    .all(|m| m.vertices.is_empty() || m.texture.as_slice() != invis),
+                "{} ne doit pas conserver de faces de sol invisibles",
+                stage.name()
+            );
+            assert!(
+                data.stage
+                    .scenery
+                    .iter()
+                    .all(|m| m.texture.as_slice() != invis),
+                "{} ne doit pas conserver de faces de décor invisibles",
+                stage.name()
+            );
+        }
+        let unknown = data.terrain.unknown_surface_ids();
+        assert!(
+            unknown.is_empty(),
+            "{} : surface HPC non mappée ({unknown:?})",
+            stage.name()
+        );
+        for (_, surface) in data.terrain.acoustic_mesh().1 {
+            assert_ne!(
+                terrain::SurfaceKind::from_id(surface),
+                terrain::SurfaceKind::Default,
+                "{} : surface acoustique non mappée ({surface})",
+                stage.name()
+            );
+        }
+        let colors = ground_color::GroundColors::new(&data.stage.ground)?;
+        assert!(
+            colors
+                .at(data.position.with_y(data.ground.height))
+                .is_some(),
+            "{} : ground_colors absent au départ",
+            stage.name()
+        );
+        let mut checked = 0usize;
+        let mut matched = 0usize;
+        for material in &data.stage.ground {
+            for face in material.vertices.chunks_exact(3).step_by(20) {
+                let center = face.iter().map(|v| v.position).sum::<Vec3>() / 3.0;
+                if let Some(ground) = data.terrain.ground(center.xz(), center.y) {
+                    checked += 1;
+                    matched += usize::from(colors.at(center.with_y(ground.height)).is_some());
+                }
+            }
+        }
+        assert!(
+            checked > 100 && matched * 100 / checked >= 95,
+            "{} : couverture ground_colors insuffisante ({matched}/{checked})",
+            stage.name()
+        );
+        let mut route = data.route.ok_or("Tracé chronométré absent")?;
+        let points = route.polyline_xz();
+        assert!(points.len() > 20, "{} : tracé trop court", stage.name());
+        let mut previous = data.position.xz();
+        let mut elapsed = 0.0;
+        let mut calls = 0;
+        let mut finished = false;
+        'walk: for &next in &points {
+            let from = previous;
+            for step in 1..=10 {
+                let current = from.lerp(next, step as f32 / 10.0);
+                elapsed += 0.05;
+                calls += usize::from(route.next_call(previous, 22.0).is_some());
+                if route.update(previous, current, elapsed) {
+                    finished = true;
+                    break 'walk;
+                }
+                previous = current;
+            }
+        }
+        assert!(finished, "{} : arrivée non atteinte", stage.name());
+        assert_eq!(route.progress(), 1.0);
+        assert_eq!(
+            route.split_times().len(),
+            8,
+            "{} : 8 temps partiels attendus",
+            stage.name()
+        );
+        assert!(
+            calls > 5,
+            "{} : trop peu d’annonces copilote ({calls})",
+            stage.name()
+        );
+        println!(
+            "{} : tracé validé ({} points, {} partiels, {calls} annonces, gc={matched}/{checked})",
+            stage.name(),
+            points.len(),
+            route.split_times().len(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
 fn loads_installed_first_stages_of_other_rallies_and_follows_route_to_finish() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
@@ -1241,28 +1345,12 @@ fn loads_installed_first_stages_of_other_rallies_and_follows_route_to_finish() -
                 "Grèce 1 ne doit pas conserver de faces de décor invisibles"
             );
         }
-        for (_, surface) in data.terrain.acoustic_mesh().1 {
-            assert!(
-                matches!(
-                    surface,
-                    13 | 19
-                        | 21
-                        | 22
-                        | 26
-                        | 32
-                        | 38
-                        | 46
-                        | 47
-                        | 48
-                        | 50
-                        | terrain::ASPHALT
-                        | terrain::ROCK
-                        | terrain::DEEP_WATER
-                ),
-                "{} : surface HPC non mappée ({surface})",
-                stage.name()
-            );
-        }
+        let unknown = data.terrain.unknown_surface_ids();
+        assert!(
+            unknown.is_empty(),
+            "{} : surface HPC non mappée ({unknown:?})",
+            stage.name()
+        );
         let setup = stage.default_206_setup();
         let (geometry, _) = package.model_for_tires(setup.tires)?;
         let mut axles = geometry.axles;

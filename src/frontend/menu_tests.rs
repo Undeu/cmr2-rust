@@ -137,15 +137,30 @@ use super::*;
             assert_eq!(greece_rally.drive_stage(i), Some(expected));
         }
 
-        // Countries with only ES01 implemented are playable for ES01 in Single Rally.
-        let france_rally = Selection {
+        // France supports Single Rally across all three difficulties (4 / 8 / 10 stages).
+        let mut france_rally = Selection {
             country: 2,
+            stage: 0,
+            mode: 0x0d,
+            difficulty: 0,
+            ..Selection::default()
+        };
+        assert_eq!(france_rally.rally_stages(), &[0, 1, 2, 3]);
+        assert!(france_rally.playable());
+        france_rally.difficulty = 1;
+        assert_eq!(france_rally.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7]);
+        france_rally.difficulty = 2;
+        assert_eq!(france_rally.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+        // Countries with only ES01 implemented are playable for ES01 in Single Rally.
+        let sweden_rally = Selection {
+            country: 3,
             stage: 0,
             mode: 0x0d,
             ..Selection::default()
         };
-        assert_eq!(france_rally.rally_stages(), &[0]);
-        assert!(france_rally.playable());
+        assert_eq!(sweden_rally.rally_stages(), &[0]);
+        assert!(sweden_rally.playable());
 
         let mut progress = SingleRallyProgress::default();
         progress.record_stage(DriveStage::FINLAND, 142.5);
@@ -245,6 +260,47 @@ use super::*;
     }
 
     #[test]
+    fn france_stages_1_to_10_wire_difficulty_service_packs_and_shared_setups() {
+        let mut selection = Selection {
+            country: 2,
+            stage: 0,
+            mode: 0x0d,
+            difficulty: 0,
+            ..Selection::default()
+        };
+        let expected: Vec<DriveStage> = (1..=10)
+            .map(|n| DriveStage::new(crate::drive::RallyCountry::France, n))
+            .collect();
+        for (idx, stage) in expected.iter().copied().enumerate() {
+            assert_eq!(selection.drive_stage(idx), Some(stage));
+        }
+        assert_eq!(selection.drive_stage(10), None);
+        assert_eq!(selection.rally_stages(), &[0, 1, 2, 3]);
+        selection.difficulty = 1;
+        assert_eq!(selection.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7]);
+        selection.difficulty = 2;
+        assert_eq!(selection.rally_stages(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        for idx in 0..10 {
+            selection.stage = idx;
+            assert!(selection.playable());
+            let want_service = matches!(idx, 1 | 3 | 5 | 7);
+            assert_eq!(selection.service_after_stage(idx), want_service, "france stage {idx}");
+            let expected_day = (idx / 4 + 1).min(3);
+            assert_eq!(
+                selection.service_pack(),
+                format!("SetupRep/1024/fraDay{expected_day}.bfl")
+            );
+        }
+        let mut settings = Settings::default();
+        let mut custom = DriveStage::FRANCE.default_206_setup();
+        custom.adjust(Adjustment::Suspension, 2);
+        settings.set_setup(None, DriveStage::new(crate::drive::RallyCountry::France, 5), custom);
+        for stage in expected {
+            assert_eq!(settings.saved_setup(None, stage), Some(custom));
+        }
+    }
+
+    #[test]
     fn france_briefing_and_records_use_the_selected_stage() -> crate::Result<()> {
         let mut selection = Selection {
             country: 2,
@@ -252,10 +308,13 @@ use super::*;
         };
         for mode in [0x0f, 0x10] {
             selection.mode = mode;
-            assert!(selection.playable());
+            for stage in 0..10 {
+                selection.stage = stage;
+                assert!(selection.playable(), "france stage {stage} mode {mode:#x}");
+            }
+            selection.stage = 10;
+            assert!(!selection.playable());
         }
-        selection.stage = 1;
-        assert!(!selection.playable());
 
         let mut record: Record =
             serde_json::from_str(r#"{"name":"Pilote","mode":356,"time":125.0}"#)?;

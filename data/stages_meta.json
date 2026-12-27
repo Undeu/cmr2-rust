@@ -28,13 +28,13 @@
     { "location": "Ajaccio", "hour": "09.00", "length_km": "5.1km", "surfaces": [["tarmac", 100]], "map_pos": [0.45, 0.58], "temp_c": 21, "temp_frac": 0.60, "forecast": ["clear", "clear", "cloudy"] },
     { "location": "Vero", "hour": "11.30", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.48, 0.52], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "cloudy", "cloudy"] },
     { "location": "Corte", "hour": "14.15", "length_km": "4.9km", "surfaces": [["tarmac", 95], ["gravel", 5]], "map_pos": [0.54, 0.44], "temp_c": 24, "temp_frac": 0.66, "forecast": ["cloudy", "clear", "clear"] },
-    { "location": "Calvi", "hour": "16.45", "length_km": "4.6km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.30], "temp_c": 20, "temp_frac": 0.58, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Calvi", "hour": "16.45", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.30], "temp_c": 20, "temp_frac": 0.58, "forecast": ["clear", "clear", "clear"] },
     { "location": "Bastia", "hour": "08.30", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.60, 0.24], "temp_c": 18, "temp_frac": 0.54, "forecast": ["cloudy", "drizzle", "cloudy"] },
     { "location": "Porto", "hour": "11.00", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.40, 0.42], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "cloudy"] },
     { "location": "Propriano", "hour": "14.30", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.48, 0.72], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "clear", "clear"] },
-    { "location": "Sartene", "hour": "17.00", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.52, 0.76], "temp_c": 19, "temp_frac": 0.56, "forecast": ["cloudy", "clear", "clear"] },
-    { "location": "Zonza", "hour": "09.15", "length_km": "5.2km", "surfaces": [["tarmac", 100]], "map_pos": [0.56, 0.66], "temp_c": 17, "temp_frac": 0.52, "forecast": ["cloudy", "cloudy", "clear"] },
-    { "location": "Bonifacio", "hour": "12.30", "length_km": "2.2km", "surfaces": [["tarmac", 100]], "map_pos": [0.58, 0.84], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
+    { "location": "Sartene", "hour": "17.00", "length_km": "1.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.52, 0.76], "temp_c": 19, "temp_frac": 0.56, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Zonza", "hour": "09.15", "length_km": "1.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.56, 0.66], "temp_c": 17, "temp_frac": 0.52, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Bonifacio", "hour": "12.30", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.58, 0.84], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
   ],
   "swe": [
     { "location": "Sagen", "hour": "08.45", "length_km": "5.1km", "surfaces": [["snow", 90], ["gravel", 10]], "map_pos": [0.46, 0.58], "temp_c": -6, "temp_frac": 0.18, "forecast": ["clear", "clear", "cloudy"] },

@@ -149,7 +149,8 @@ impl RallyCountry {
         match self {
             Self::Finland => 10,
             Self::Greece => 11,
-            Self::France | Self::Sweden | Self::Australia | Self::Kenya | Self::Italy | Self::Uk => 1,
+            Self::France => 10,
+            Self::Sweden | Self::Australia | Self::Kenya | Self::Italy | Self::Uk => 1,
         }
     }
 
@@ -241,7 +242,7 @@ impl Stage {
     pub(crate) const ITALY: Self = Self::new(RallyCountry::Italy, 1);
     pub(crate) const UK: Self = Self::new(RallyCountry::Uk, 1);
 
-    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1, sweden-1, australia-1, kenya-1, italy-1, uk-1";
+    pub(crate) const CLI_STAGE_LIST: &'static str = "finland-1..finland-10, greece-1..greece-11, france-1..france-10, sweden-1, australia-1, kenya-1, italy-1, uk-1";
 
     pub(crate) const fn new(rally: RallyCountry, number: u8) -> Self {
         Self { rally, number }
@@ -727,12 +728,21 @@ mod stage_tests {
             Some(Stage::new(RallyCountry::Greece, 11))
         );
         assert_eq!(Stage::from_cli_id("france-1"), Some(Stage::FRANCE));
+        assert_eq!(
+            Stage::from_cli_id("france-2"),
+            Some(Stage::new(RallyCountry::France, 2))
+        );
+        assert_eq!(
+            Stage::from_cli_id("france-10"),
+            Some(Stage::new(RallyCountry::France, 10))
+        );
+        assert_eq!(Stage::from_cli_id("france-11"), None);
         assert_eq!(Stage::from_cli_id("sweden-1"), Some(Stage::SWEDEN));
+        assert_eq!(Stage::from_cli_id("sweden-2"), None);
         assert_eq!(Stage::from_cli_id("australia-1"), Some(Stage::AUSTRALIA));
         assert_eq!(Stage::from_cli_id("kenya-1"), Some(Stage::KENYA));
         assert_eq!(Stage::from_cli_id("italy-1"), Some(Stage::ITALY));
         assert_eq!(Stage::from_cli_id("uk-1"), Some(Stage::UK));
-        assert_eq!(Stage::from_cli_id("france-2"), None);
         assert_eq!(Stage::from_cli_id("unknown"), None);
     }
 
@@ -773,7 +783,8 @@ mod stage_tests {
         assert_eq!(surface_remaps_for(Stage::FINLAND).len(), 0);
         assert_eq!(surface_remaps_for(Stage::new(RallyCountry::Finland, 2)).len(), 6);
         assert_eq!(surface_remaps_for(Stage::GREECE).len(), 23);
-        assert_eq!(surface_remaps_for(Stage::FRANCE), vec![(0, terrain::ASPHALT)]);
+        assert_eq!(surface_remaps_for(Stage::FRANCE).len(), 10);
+        assert!(surface_remaps_for(Stage::FRANCE).contains(&(0, terrain::ASPHALT)));
         assert_eq!(surface_remaps_for(Stage::SWEDEN).len(), 6);
         assert_eq!(surface_remaps_for(Stage::AUSTRALIA).len(), 5);
         assert_eq!(surface_remaps_for(Stage::KENYA).len(), 8);

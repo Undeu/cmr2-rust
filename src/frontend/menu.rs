@@ -920,17 +920,9 @@ impl Settings {
     pub fn saved_setup(&self, id: Option<&str>, stage: DriveStage) -> Option<CarSetup> {
         let car_key = id.unwrap_or(crate::drive::DEFAULT_CAR);
         let lookup = |s: DriveStage| self.setups.get(&(car_key.to_owned(), s)).copied();
+        let first = DriveStage::new(stage.rally, 1);
         let found = lookup(stage)
-            .or_else(|| {
-                (stage.is_finland_stage() && stage != DriveStage::FINLAND)
-                    .then(|| lookup(DriveStage::FINLAND))
-                    .flatten()
-            })
-            .or_else(|| {
-                (stage.is_greece_stage() && stage != DriveStage::GREECE)
-                    .then(|| lookup(DriveStage::GREECE))
-                    .flatten()
-            });
+            .or_else(|| (stage != first).then(|| lookup(first)).flatten());
         match id {
             None | Some(crate::drive::DEFAULT_CAR) => {
                 let stock = stage.default_206_setup();
@@ -944,10 +936,8 @@ impl Settings {
 
     pub fn set_setup(&mut self, id: Option<&str>, stage: DriveStage, setup: CarSetup) {
         let car_key = id.unwrap_or(crate::drive::DEFAULT_CAR).to_owned();
-        let target_stage = if (id.is_none() || id == Some(crate::drive::DEFAULT_CAR))
-            && stage.is_finland_stage()
-        {
-            DriveStage::FINLAND
+        let target_stage = if id.is_none() || id == Some(crate::drive::DEFAULT_CAR) {
+            DriveStage::new(stage.rally, 1)
         } else {
             stage
         };
@@ -1161,15 +1151,19 @@ impl Selection {
     }
 
     pub fn rally_stages(&self) -> &'static [usize] {
-        match (self.country, self.difficulty) {
-            (0, 0) => &[0, 1, 2, 3],
-            (0, 1) => &[0, 1, 2, 3, 4, 5, 6, 7],
-            (0, _) => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-            (1, 0) => &[0, 1, 2, 3],
-            (1, 1) => &[0, 1, 2, 3, 4, 5, 6, 7],
-            (1, _) => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-            _ if self.is_multi_stage() => &[0],
-            _ => &[],
+        let supported = crate::drive::RallyCountry::from_index(self.country)
+            .map_or(0, crate::drive::RallyCountry::supported_stage_count);
+        if supported >= 10 {
+            match self.difficulty {
+                0 => &[0, 1, 2, 3],
+                1 => &[0, 1, 2, 3, 4, 5, 6, 7],
+                _ if supported >= 11 => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+            }
+        } else if self.is_multi_stage() && supported >= 1 {
+            &[0]
+        } else {
+            &[]
         }
     }
 
