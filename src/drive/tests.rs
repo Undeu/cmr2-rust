@@ -2121,3 +2121,210 @@ fn italy_10_apex_grass_and_kenya_11_bridge_deck_regressions() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    let stage = Stage {
+        rally: RallyCountry::Italy,
+        number: 10,
+    };
+    let ita10 = DriveData::load_installed(&game, false, stage)?;
+    let setup = stage.default_206_setup();
+    let (geometry, _) = package.model_for_tires(setup.tires)?;
+    let mut axles = geometry.axles;
+    axles.apply_suspension_setup(setup);
+    let nearby = ita10.obstacles.at(BillboardBasis::new(Vec3::Z));
+
+    let init_car = |pos: Vec3,
+                    vel: Vec3,
+                    heading: f32,
+                    pitch: f32,
+                    roll: f32,
+                    ang: Vec3|
+     -> Result<Car> {
+        let ground = ita10
+            .terrain
+            .ground(pos.xz(), pos.y)
+            .ok_or_else(|| format!("Sol absent en {pos:?} sur Italie 10"))?;
+        let mut car = Car::at_start_with_setup(
+            pos,
+            heading,
+            ground,
+            axles,
+            setup,
+            package.vehicle.powertrain(setup),
+        );
+        car.position = pos;
+        car.heading = heading;
+        car.pitch = pitch;
+        car.roll = roll;
+        car.velocity = vel;
+        car.angular_speed = ang;
+        let forward = car.forward();
+        for (wheel, strut) in car.wheels.iter_mut().zip(axles.wheels) {
+            wheel.spin_rate = vel.xz().dot(forward) / strut.free_radius;
+        }
+        car.powertrain
+            .set_rolling(car.wheels.map(|wheel| wheel.spin_rate));
+        car.update_wheel_poses(axles);
+        Ok(car)
+    };
+
+    // 1. run 4 t=245.142 : multi-tick crawl / rollback against guardrail seam.
+    {
+        let mut car = init_car(
+            vec3(-919.596, 35.454, 602.886),
+            vec3(10.99, 1.99, 11.46),
+            1.4903,
+            -0.147,
+            -0.009,
+            vec3(-0.082, 1.230, -0.078),
+        )?;
+        let mut crawl_streak = 0usize;
+        let mut blocked_streak = 0usize;
+        for tick in 0..25 {
+            let (steer, throttle) = match tick {
+                0 => (-1.0, 0.97),
+                1 => (-1.0, 0.81),
+                2 => (-1.0, 0.68),
+                3 => (-0.98, 0.60),
+                4 => (-0.86, 0.41),
+                5 => (-0.74, 0.31),
+                6 => (-0.59, 0.23),
+                7 => (-0.43, 0.17),
+                8 => (-0.28, 0.11),
+                9 => (-0.13, 0.07),
+                _ => (0.0, 0.0),
+            };
+            let prev_pos = car.position;
+            let prev_speed = car.horizontal_speed();
+            car.step(
+                Controls {
+                    steer,
+                    accelerate: throttle,
+                    ..Controls::default()
+                },
+                &ita10.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            );
+            let delta = car.position - prev_pos;
+            let ds = delta.length();
+            let expected_ds = prev_speed * STEP;
+            println!(
+                "r4 tick={tick:02} pos=({:.3},{:.3},{:.3}) d=({:+.4},{:+.4},{:+.4}) ds={ds:.4}/{expected_ds:.4} spd={:.1} yr={:+.3} h={} b={}",
+                car.position.x,
+                car.position.y,
+                car.position.z,
+                delta.x,
+                delta.y,
+                delta.z,
+                car.horizontal_speed() * 3.6,
+                car.angular_speed.y,
+                car.scenery_hits,
+                u8::from(car.scenery_blocked_pose),
+            );
+            assert!(
+                !nearby.overlaps(&geometry.collider, car.pose()),
+                "run 4 tick {tick} : overlap persistant"
+            );
+            assert!(
+                delta.z > 0.0,
+                "run 4 tick {tick} : recul parasite dz={:+.4}",
+                delta.z
+            );
+            if prev_speed > 8.0 {
+                if ds < expected_ds * 0.55 {
+                    crawl_streak += 1;
+                } else {
+                    crawl_streak = 0;
+                }
+                assert!(
+                    crawl_streak < 3,
+                    "run 4 tick {tick} : rampement multi-ticks ds={ds:.4} vs expected={expected_ds:.4} (hits={})",
+                    car.scenery_hits
+                );
+            }
+            if car.scenery_blocked_pose {
+                blocked_streak += 1;
+                assert!(
+                    blocked_streak < 3,
+                    "run 4 tick {tick} : scenery_blocked_pose persistant"
+                );
+            } else {
+                blocked_streak = 0;
+            }
+        }
+    }
+
+    // 2. run 2 t=75.900 (f9-002 guardrail) & run 1 t=44.250 (f9-001).
+    for (label, pos, vel, heading, pitch, roll, ang, steer) in [
+        (
+            "run 2 f9-002",
+            vec3(-1834.394, 19.583, 653.666),
+            vec3(-5.85, -0.66, -16.69),
+            3.5767,
+            0.016,
+            0.087,
+            vec3(0.020, -0.543, -0.407),
+            -1.0,
+        ),
+        (
+            "run 1 f9-001",
+            vec3(-1707.604, 22.885, 182.751),
+            vec3(13.53, -0.35, -4.62),
+            0.8070,
+            -0.010,
+            -0.122,
+            vec3(0.173, -1.183, 0.276),
+            0.0,
+        ),
+    ] {
+        let mut car = init_car(pos, vel, heading, pitch, roll, ang)?;
+        let mut blocked_streak = 0usize;
+        let start_spd = car.horizontal_speed() * 3.6;
+        for tick in 0..25 {
+            car.step(
+                Controls {
+                    steer,
+                    ..Controls::default()
+                },
+                &ita10.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            );
+            println!(
+                "{label} tick={tick:02} pos=({:.3},{:.3},{:.3}) spd={:.1} yr={:+.3} h={} b={}",
+                car.position.x,
+                car.position.y,
+                car.position.z,
+                car.horizontal_speed() * 3.6,
+                car.angular_speed.y,
+                car.scenery_hits,
+                u8::from(car.scenery_blocked_pose),
+            );
+            if car.scenery_blocked_pose {
+                blocked_streak += 1;
+                assert!(
+                    blocked_streak < 4,
+                    "{label} tick {tick} : scenery_blocked_pose persistant"
+                );
+            } else {
+                blocked_streak = 0;
+            }
+        }
+        println!(
+            "{label} summary: spd {start_spd:.1} -> {:.1} km/h, yr={:+.3}",
+            car.horizontal_speed() * 3.6,
+            car.angular_speed.y
+        );
+    }
+
+    Ok(())
+}

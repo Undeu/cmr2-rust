@@ -7,8 +7,31 @@ use crate::drive::{
 };
 
 pub(super) const CONTACT_CLEARANCE: f32 = 0.0005;
-const SCENERY_FRICTION: f32 = 0.70;
+const SCENERY_FRICTION: f32 = 0.35;
 const POSE_SEARCH_ITERATIONS: usize = 8;
+const MAX_SLIDE_ITERATIONS: usize = 6;
+const SEAM_CLEARANCE_STEPS: [f32; 4] = [CONTACT_CLEARANCE * 2.0, 0.006, 0.016, 0.035];
+
+fn clip_travel_against_planes(mut travel: Vec3, planes: &[Vec3]) -> Vec3 {
+    let Some(&latest) = planes.last() else {
+        return travel;
+    };
+    travel -= latest * travel.dot(latest).min(0.0);
+    for &prior in &planes[..planes.len() - 1] {
+        if travel.dot(prior) < -1e-6 {
+            let crease = latest.cross(prior).normalize_or_zero();
+            if crease == Vec3::ZERO {
+                return Vec3::ZERO;
+            }
+            travel = crease * travel.dot(crease);
+            break;
+        }
+    }
+    if planes.iter().any(|&p| travel.dot(p) < -1e-5) {
+        return Vec3::ZERO;
+    }
+    travel
+}
 
 impl Car {
     pub(super) fn move_against_obstacles(
@@ -18,23 +41,37 @@ impl Car {
         old_pose: CarPose,
         mut travel: Vec3,
         axles: Axles,
-    ) {
-        // Spend the rest of the step sliding along the plane of contact.
+    ) -> Option<f32> {
+        // Spend the rest of the step sliding along the accumulated contact planes.
         let mut remaining = STEP;
-        for _ in 0..4 {
+        let mut elapsed_fraction = 0.0_f32;
+        let mut first_hit_fraction: Option<f32> = None;
+        let mut clip_planes = [Vec3::ZERO; MAX_SLIDE_ITERATIONS];
+        let mut clip_count = 0usize;
+        let mut finished = false;
+        for _ in 0..MAX_SLIDE_ITERATIONS {
+            if travel.length_squared() < 1e-10 {
+                finished = true;
+                break;
+            }
             let pose = CarPose {
                 position: self.position,
                 ..old_pose
             };
             let Some(impact) = obstacles.cast(collider, pose, travel) else {
                 self.position += travel;
+                finished = true;
                 break;
             };
-            self.scenery_hits += 1;
+            self.scenery_hits = self.scenery_hits.saturating_add(1);
+            let hit_step_fraction =
+                (elapsed_fraction + (1.0 - elapsed_fraction) * impact.time).clamp(0.0, 1.0);
+            first_hit_fraction.get_or_insert(hit_step_fraction);
             let approach = -travel.dot(impact.normal);
             let fraction = (impact.time - CONTACT_CLEARANCE / approach.max(1e-7)).max(0.0);
             let center_at_impact = pose.position + travel * impact.time;
             self.position += travel * fraction;
+            elapsed_fraction = hit_step_fraction;
             remaining *= 1.0 - impact.time;
             travel *= 1.0 - fraction;
             let center = center_at_impact + pose.rotation * axles.center_of_mass;
@@ -45,26 +82,89 @@ impl Car {
                 axles.chassis,
             );
             let smoothed = impact.response_normal.dot(impact.normal) < 0.95;
-            let slide_normal = if smoothed {
+            let mut slide_normal = if smoothed {
                 impact.response_normal
             } else {
                 impact.normal
             };
             travel += change * remaining;
-            travel -= slide_normal * travel.dot(slide_normal).min(0.0);
             if smoothed {
-                let nudged = self.position + impact.response_normal * (CONTACT_CLEARANCE * 2.0);
-                if !obstacles.overlaps(
-                    collider,
-                    CarPose {
+                let mut candidate_planes = clip_planes;
+                let mut candidate_count = clip_count;
+                if candidate_count < MAX_SLIDE_ITERATIONS
+                    && candidate_planes[..candidate_count]
+                        .iter()
+                        .all(|p| p.dot(slide_normal) <= 0.999)
+                {
+                    candidate_planes[candidate_count] = slide_normal;
+                    candidate_count += 1;
+                }
+                let candidate_travel =
+                    clip_travel_against_planes(travel, &candidate_planes[..candidate_count]);
+                let origin_pose = CarPose {
+                    position: self.position,
+                    ..old_pose
+                };
+                let mut seam_cleared = false;
+                for offset in SEAM_CLEARANCE_STEPS {
+                    let shift = impact.response_normal * offset;
+                    let nudged = self.position + shift;
+                    let nudged_pose = CarPose {
                         position: nudged,
                         ..old_pose
-                    },
-                ) {
-                    self.position = nudged;
+                    };
+                    if obstacles.cast(collider, origin_pose, shift).is_some()
+                        || obstacles.overlaps(collider, nudged_pose)
+                    {
+                        break;
+                    }
+                    let cleared = candidate_travel.length_squared() < 1e-10
+                        || match obstacles.cast(collider, nudged_pose, candidate_travel) {
+                            None => true,
+                            Some(next) => {
+                                next.time > 0.15 || next.normal.dot(impact.response_normal) > 0.7
+                            }
+                        };
+                    if cleared {
+                        self.position = nudged;
+                        seam_cleared = true;
+                        break;
+                    }
+                }
+                if !seam_cleared {
+                    // Protrusion or corner larger than seam clearance: react along the real normal.
+                    let fallback_change = self.apply_scenery_impulse(
+                        impact.point,
+                        center,
+                        impact.normal,
+                        axles.chassis,
+                    );
+                    travel += fallback_change * remaining;
+                    slide_normal = impact.normal;
                 }
             }
+            if clip_count < MAX_SLIDE_ITERATIONS
+                && clip_planes[..clip_count]
+                    .iter()
+                    .all(|p| p.dot(slide_normal) <= 0.999)
+            {
+                clip_planes[clip_count] = slide_normal;
+                clip_count += 1;
+            }
+            travel = clip_travel_against_planes(travel, &clip_planes[..clip_count]);
+            if travel.length_squared() < 1e-10 {
+                if clip_count >= 2 {
+                    self.velocity =
+                        clip_travel_against_planes(self.velocity, &clip_planes[..clip_count]);
+                }
+                finished = true;
+                break;
+            }
         }
+        if !finished && clip_count > 0 {
+            self.velocity = clip_travel_against_planes(self.velocity, &clip_planes[..clip_count]);
+        }
+        first_hit_fraction
     }
 
     fn apply_scenery_impulse(
@@ -300,24 +400,86 @@ impl Car {
         obstacles: NearbyObstacles<'_>,
         collider: &CarCollider,
         axles: Axles,
-    ) {
+    ) -> bool {
         let end = self.position;
         let start = CarPose {
             position: self.position,
             ..previous.pose()
         };
+        let mut position_rewound = false;
+        let mut start_contact: Option<(Vec3, Vec3)> = None;
         // A grazing translation can end up inside a triangle at float precision.
-        // Find a clear origin with the original shape before advancing its pose.
+        // Try a tiny safe lateral nudge before rewinding the position.
         if obstacles.overlaps(collider, start) {
-            let original = previous.pose();
-            let fraction = clear_fraction(|fraction| {
-                let pose = CarPose {
-                    position: original.position.lerp(end, fraction),
-                    ..original
-                };
-                obstacles.overlaps(collider, pose)
-            });
-            self.position = original.position.lerp(end, fraction);
+            let mut cleared = false;
+            if let Some((point, normal)) = obstacles.overlap_contact(collider, start) {
+                start_contact = Some((point, normal));
+                const MAX_START_NUDGE: f32 = 0.008;
+                let shift = normal * MAX_START_NUDGE;
+                if obstacles.cast(collider, start, shift).is_none()
+                    && !obstacles.overlaps(
+                        collider,
+                        CarPose {
+                            position: self.position + shift,
+                            ..start
+                        },
+                    )
+                {
+                    let mut blocked = 0.0_f32;
+                    let mut clear = 1.0_f32;
+                    for _ in 0..POSE_SEARCH_ITERATIONS {
+                        let mid = (blocked + clear) * 0.5;
+                        let test_pos = self.position + normal * (MAX_START_NUDGE * mid);
+                        if obstacles.overlaps(
+                            collider,
+                            CarPose {
+                                position: test_pos,
+                                ..start
+                            },
+                        ) {
+                            blocked = mid;
+                        } else {
+                            clear = mid;
+                        }
+                    }
+                    let dist = (MAX_START_NUDGE * clear + CONTACT_CLEARANCE).min(MAX_START_NUDGE);
+                    let nudged = self.position + normal * dist;
+                    if !obstacles.overlaps(
+                        collider,
+                        CarPose {
+                            position: nudged,
+                            ..start
+                        },
+                    ) {
+                        self.position = nudged;
+                        cleared = true;
+                    } else {
+                        let exact = self.position + normal * (MAX_START_NUDGE * clear);
+                        if !obstacles.overlaps(
+                            collider,
+                            CarPose {
+                                position: exact,
+                                ..start
+                            },
+                        ) {
+                            self.position = exact;
+                            cleared = true;
+                        }
+                    }
+                }
+            }
+            if !cleared {
+                let original = previous.pose();
+                let fraction = clear_fraction(|fraction| {
+                    let pose = CarPose {
+                        position: original.position.lerp(end, fraction),
+                        ..original
+                    };
+                    obstacles.overlaps(collider, pose)
+                });
+                self.position = original.position.lerp(end, fraction);
+                position_rewound = true;
+            }
         }
         let delta_angle = previous.rotation().angle_between(self.rotation());
         let fraction = clear_fraction(|fraction| {
@@ -330,31 +492,57 @@ impl Car {
         {
             clear_pose.position = previous.position;
             clear_pose = clear_pose.pose_at_fraction(previous, 0.0, axles);
+            position_rewound = true;
         }
-        let rotational_contact =
-            if fraction < 1.0 && delta_angle > 1e-4 && self.angular_speed.y.abs() > 1.5 {
-            let blocked_fraction = (fraction + 1.0 / (1 << POSE_SEARCH_ITERATIONS) as f32).min(1.0);
+        let rotational_contact = if fraction < 1.0 {
+            let blocked_fraction =
+                (fraction + 1.0 / (1 << POSE_SEARCH_ITERATIONS) as f32).min(1.0);
             let blocked_pose = self.pose_at_fraction(previous, blocked_fraction, axles);
             obstacles
-                .overlap_normal(collider, blocked_pose.pose())
-                .map(|normal| {
+                .overlap_contact(collider, blocked_pose.pose())
+                .map(|(overlap_point, normal)| {
                     if let Some(hit) = obstacles.cast(collider, clear_pose.pose(), -normal * 0.08) {
                         (hit.point, hit.response_normal)
                     } else {
-                        (blocked_pose.position, normal)
+                        (overlap_point, normal)
                     }
                 })
+        } else if position_rewound {
+            start_contact
         } else {
             None
         };
         *self = clear_pose;
         if let Some((point, response_normal)) = rotational_contact {
-            self.scenery_hits += 1;
             let center = self.position + self.rotation() * axles.center_of_mass;
-            self.apply_scenery_impulse(point, center, response_normal, axles.chassis);
+            let change =
+                self.apply_scenery_impulse(point, center, response_normal, axles.chassis);
+            if change != Vec3::ZERO || (fraction < 1.0 && delta_angle > 1e-4) {
+                self.scenery_hits = self.scenery_hits.saturating_add(1);
+            }
+            if position_rewound {
+                self.velocity -= response_normal * self.velocity.dot(response_normal).min(0.0);
+            }
+            if change != Vec3::ZERO || self.horizontal_speed() > 0.3 {
+                let shift = response_normal * (CONTACT_CLEARANCE * 2.0);
+                let pose = self.pose();
+                if obstacles.cast(collider, pose, shift).is_none()
+                    && !obstacles.overlaps(
+                        collider,
+                        CarPose {
+                            position: self.position + shift,
+                            ..pose
+                        },
+                    )
+                {
+                    self.position += shift;
+                }
+            }
         }
         // Prevent spring/gravity velocity windup ("catapult") when a wedged car cannot move.
-        if self.position.distance_squared(previous.position) < 1e-8 {
+        if self.position.distance_squared(previous.position) < 1e-8
+            && (fraction < 1.0 || position_rewound)
+        {
             self.velocity = vec3(
                 self.velocity.x * 0.7,
                 self.velocity.y * 0.5,
@@ -362,6 +550,7 @@ impl Car {
             );
             self.angular_speed *= 0.5;
         }
+        fraction < 1.0 || position_rewound
     }
 
     fn pose_at_fraction(self, previous: Self, fraction: f32, axles: Axles) -> Self {

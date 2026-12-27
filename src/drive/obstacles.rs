@@ -1084,13 +1084,13 @@ impl<'a> NearbyObstacles<'a> {
             .is_some()
     }
 
-    pub fn overlap_normal(self, car: &CarCollider, pose: CarPose) -> Option<Vec3> {
+    pub fn overlap_contact(self, car: &CarCollider, pose: CarPose) -> Option<(Vec3, Vec3)> {
         let hit = self.contacts(car, pose, Vec3::ZERO, &self.world.cells, None)?;
         let point = contact_point(hit.moving, hit.fixed, Vec3::ZERO);
         if let Some(center) = hit.trunk_center {
             return (point.xz() - center)
                 .try_normalize()
-                .map(|radial| vec3(radial.x, 0.0, radial.y));
+                .map(|radial| (point, vec3(radial.x, 0.0, radial.y)));
         }
         let toward_car = pose.position - point;
         let sign = if hit.fixed.normal.dot(toward_car) < 0.0 {
@@ -1098,7 +1098,11 @@ impl<'a> NearbyObstacles<'a> {
         } else {
             1.0
         };
-        Some(hit.fixed.normal * sign)
+        Some((point, hit.fixed.normal * sign))
+    }
+
+    pub fn overlap_normal(self, car: &CarCollider, pose: CarPose) -> Option<Vec3> {
+        self.overlap_contact(car, pose).map(|(_, normal)| normal)
     }
 
     /// Tests an oriented bounding box (8 world-space corners) of an open/loose/detached

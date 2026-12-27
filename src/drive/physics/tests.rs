@@ -3218,3 +3218,271 @@ fn impacts_accumulate_keeps_max_energy_and_max_strength() {
     assert_eq!(a.scenery.strength, 5.0);
     assert_eq!(a.scenery.position, vec3(1.0, 0.0, 0.0));
 }
+
+fn box_collider(half: Vec3, y_min: f32, y_max: f32) -> CarCollider {
+    let corners = [
+        vec3(-half.x, y_min, -half.z),
+        vec3(half.x, y_min, -half.z),
+        vec3(half.x, y_min, half.z),
+        vec3(-half.x, y_min, half.z),
+        vec3(-half.x, y_max, -half.z),
+        vec3(half.x, y_max, -half.z),
+        vec3(half.x, y_max, half.z),
+        vec3(-half.x, y_max, half.z),
+    ];
+    CarCollider::single(vec![
+        [corners[1], corners[2], corners[6]],
+        [corners[1], corners[6], corners[5]],
+        [corners[0], corners[4], corners[7]],
+        [corners[0], corners[7], corners[3]],
+        [corners[2], corners[3], corners[7]],
+        [corners[2], corners[7], corners[6]],
+        [corners[0], corners[1], corners[5]],
+        [corners[0], corners[5], corners[4]],
+    ])
+}
+
+#[test]
+fn grazing_segmented_wall_seam_slides_without_crawl_or_rollback() {
+    let (terrain, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.9), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    // Segmented wall on the left side (+X) curving slightly inward along +Z,
+    // with a 1.5 cm inward seam step at z = 1.5 to reproduce guardrail/wall joints.
+    let segments = [
+        (vec3(0.86, -1.0, -4.0), vec3(0.84, -1.0, 1.5)),
+        (vec3(0.825, -1.0, 1.5), vec3(0.62, -1.0, 6.0)),
+        (vec3(0.62, -1.0, 6.0), vec3(0.32, -1.0, 12.0)),
+    ];
+    for (p0, p1) in segments {
+        let p0_top = p0 + Vec3::Y * 3.0;
+        let p1_top = p1 + Vec3::Y * 3.0;
+        world.insert([p0, p1, p1_top], None);
+        world.insert([p0, p1_top, p0_top], None);
+    }
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    // Match Italy 10 run 4 speed (~55 km/h = 15.3 m/s) and slight yaw into the wall.
+    car.set_rolling_velocity(vec2(0.8, 15.3), axles);
+    car.angular_speed = vec3(0.0, 1.2, 0.0);
+    let mut crawl_streak = 0usize;
+    let start_z = car.position.z;
+    for tick in 0..30 {
+        let prev_pos = car.position;
+        let prev_speed = car.horizontal_speed();
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        assert!(
+            !nearby.overlaps(&collider, car.pose()),
+            "overlap against segmented wall at tick {tick}"
+        );
+        let delta = car.position - prev_pos;
+        assert!(
+            delta.z > 0.0,
+            "backward rollback along wall at tick {tick}: dz={:.4} (vz={:.2})",
+            delta.z,
+            car.velocity.z
+        );
+        let ds = delta.length();
+        let expected_ds = prev_speed * STEP;
+        if prev_speed > 8.0 {
+            if ds < expected_ds * 0.55 {
+                crawl_streak += 1;
+            } else {
+                crawl_streak = 0;
+            }
+            assert!(
+                crawl_streak < 3,
+                "multi-tick crawl at tick {tick}: ds={ds:.4} vs expected={expected_ds:.4} (speed={prev_speed:.2}, hits={})",
+                car.scenery_hits
+            );
+        }
+        assert!(
+            car.scenery_hits < 6,
+            "exhausted slide iteration cap at tick {tick}: hits={}",
+            car.scenery_hits
+        );
+    }
+    assert!(
+        car.position.z - start_z > 2.5,
+        "car stalled against segmented wall: progressed {:.2} m in 30 ticks",
+        car.position.z - start_z
+    );
+    assert!(
+        car.horizontal_speed() > 8.0,
+        "excessive wall-suck speed loss: {:.2} m/s",
+        car.horizontal_speed()
+    );
+}
+
+#[test]
+fn low_yaw_rate_and_pitched_rotational_wall_contact_applies_impulse_and_releases() {
+    let (_, _, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.8, 0.0, 1.8), 0.0, 1.2);
+    let mut world = Obstacles::default();
+    let wall = [
+        vec3(0.85, -1.0, -10.0),
+        vec3(0.85, 3.0, -10.0),
+        vec3(0.85, 3.0, 10.0),
+    ];
+    let wall2 = [
+        vec3(0.85, -1.0, -10.0),
+        vec3(0.85, 3.0, 10.0),
+        vec3(0.85, -1.0, 10.0),
+    ];
+    world.insert(wall, None);
+    world.insert(wall2, None);
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    let ground = Ground {
+        height: 0.0,
+        normal: Vec3::Y,
+        surface: ASPHALT,
+    };
+
+    // Sub-case (a): low yaw rate (0.8 rad/s <= 1.5) swings front corner into wall.
+    {
+        let mut previous = Car::at_start(vec3(0.0, 0.2, 0.0), 0.0, ground, axles);
+        previous.position = vec3(0.0, 0.2, 0.0);
+        let mut car = previous;
+        car.angular_speed = vec3(0.0, 0.8, 0.0);
+        car.set_rotation(Quat::from_rotation_y(0.08));
+        assert!(nearby.overlaps(&collider, car.pose()));
+
+        car.limit_pose_against_obstacles(previous, nearby, &collider, axles);
+        assert!(!nearby.overlaps(&collider, car.pose()));
+        assert!(
+            car.scenery_hits > 0,
+            "low yaw rate rotational contact should record a scenery hit"
+        );
+        assert!(
+            car.angular_speed.y < 0.8,
+            "low yaw rate into wall should be damped/reversed (got {})",
+            car.angular_speed.y
+        );
+        assert!(
+            car.impacts.scenery.strength > 0.0 || car.impacts.scrape.strength > 0.0,
+            "low yaw rate rotational contact should record an impact"
+        );
+    }
+
+    // Sub-case (b): pitched/rolling orientation rotates roof edge into wall.
+    {
+        let mut previous = Car::at_start(vec3(0.0, 0.2, 0.0), 0.0, ground, axles);
+        previous.position = vec3(0.0, 0.2, 0.0);
+        previous.pitch = -0.15;
+        let mut car = previous;
+        car.angular_speed = vec3(0.0, 0.0, -1.0);
+        car.roll = -0.12;
+        assert!(nearby.overlaps(&collider, car.pose()));
+
+        car.limit_pose_against_obstacles(previous, nearby, &collider, axles);
+        assert!(!nearby.overlaps(&collider, car.pose()));
+        assert!(
+            car.scenery_hits > 0,
+            "roll/pitch rotational contact should record a scenery hit"
+        );
+        assert!(
+            car.angular_speed.z > -1.0,
+            "roll rate into wall should be damped/reversed (got {})",
+            car.angular_speed.z
+        );
+    }
+}
+
+#[test]
+fn concave_wall_corner_reconciles_velocity_with_blocked_position() {
+    let (terrain, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.8), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    // Acute corner formed by two walls meeting at (0.85, z=2.0).
+    world.insert(
+        [
+            vec3(0.85, -1.0, -5.0),
+            vec3(0.85, -1.0, 2.0),
+            vec3(0.85, 3.0, 2.0),
+        ],
+        None,
+    );
+    world.insert(
+        [
+            vec3(0.85, -1.0, -5.0),
+            vec3(0.85, 3.0, 2.0),
+            vec3(0.85, 3.0, -5.0),
+        ],
+        None,
+    );
+    world.insert(
+        [
+            vec3(-5.0, -1.0, 2.0),
+            vec3(0.85, -1.0, 2.0),
+            vec3(0.85, 3.0, 2.0),
+        ],
+        None,
+    );
+    world.insert(
+        [
+            vec3(-5.0, -1.0, 2.0),
+            vec3(0.85, 3.0, 2.0),
+            vec3(-5.0, 3.0, 2.0),
+        ],
+        None,
+    );
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    car.set_rolling_velocity(vec2(8.0, 12.0), axles);
+    for tick in 0..10 {
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        assert!(
+            !nearby.overlaps(&collider, car.pose()),
+            "overlap in concave corner at tick {tick}"
+        );
+    }
+    assert!(
+        car.velocity.x <= 0.5 && car.velocity.z <= 0.5,
+        "phantom velocity persisted into concave corner: {:?}",
+        car.velocity
+    );
+}
+
+#[test]
+fn impact_reverses_yaw_before_committing_rotation_into_wall() {
+    let (terrain, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.8), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    // Vertical wall right next to the car's left (+X) front side.
+    world.insert(
+        [
+            vec3(0.90, -1.0, -8.0),
+            vec3(0.90, -1.0, 8.0),
+            vec3(0.90, 3.0, 8.0),
+        ],
+        None,
+    );
+    world.insert(
+        [
+            vec3(0.90, -1.0, -8.0),
+            vec3(0.90, 3.0, 8.0),
+            vec3(0.90, 3.0, -8.0),
+        ],
+        None,
+    );
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    car.set_rolling_velocity(vec2(8.0, 12.0), axles);
+    car.angular_speed = vec3(0.0, 1.2, 0.0);
+    let initial_heading = car.heading;
+    let initial_z = car.position.z;
+
+    assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+    assert!(car.scenery_hits > 0, "expected impact with wall");
+    assert!(!nearby.overlaps(&collider, car.pose()));
+    assert!(
+        car.position.z > initial_z,
+        "unexpected backward rollback on impact tick: dz={:.4}",
+        car.position.z - initial_z
+    );
+    let d_heading = (car.heading - initial_heading + std::f32::consts::PI)
+        .rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    // With pre-impact rotation committed blindly, heading would advance by ~1.2 * STEP = +0.010 rad.
+    assert!(
+        d_heading < 0.008,
+        "heading should reflect post-impact yaw rather than full pre-impact +1.2 rad/s: d_heading={d_heading:.5}"
+    );
+}

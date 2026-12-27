@@ -1013,29 +1013,58 @@ impl Car {
         self.angular_speed += angular_acceleration(mid_spin) * STEP;
         // Angular speed is expressed in the body frame. Compose the rotation
         // there so a contact torque still acts in the right direction upside down.
-        let new_rotation = body_rotation * Quat::from_scaled_axis(mid_spin * STEP);
-        self.set_rotation(new_rotation);
-
-        self.update_wheel_poses(axles);
-        let shift = body_rotation * axles.center_of_mass - new_rotation * axles.center_of_mass;
+        let pre_rotation = body_rotation * Quat::from_scaled_axis(mid_spin * STEP);
+        let pre_shift = body_rotation * axles.center_of_mass - pre_rotation * axles.center_of_mass;
         self.scenery_hits = 0;
-        self.move_against_obstacles(
+        let first_hit_fraction = self.move_against_obstacles(
             obstacles,
             collider,
             previous.pose(),
-            self.velocity * STEP + shift,
+            self.velocity * STEP + pre_shift,
             axles,
         );
+        let new_rotation = if let Some(hit_frac) = first_hit_fraction {
+            body_rotation
+                * Quat::from_scaled_axis(
+                    mid_spin * (hit_frac * STEP) + self.angular_speed * ((1.0 - hit_frac) * STEP),
+                )
+        } else {
+            pre_rotation
+        };
+        self.set_rotation(new_rotation);
+        self.update_wheel_poses(axles);
+        if first_hit_fraction.is_some() {
+            let shift_correction = (body_rotation * axles.center_of_mass
+                - new_rotation * axles.center_of_mass)
+                - pre_shift;
+            if shift_correction.length_squared() > 1e-12
+                && !obstacles.overlaps(
+                    collider,
+                    CarPose {
+                        position: self.position + shift_correction,
+                        ..self.pose()
+                    },
+                )
+            {
+                self.position += shift_correction;
+            }
+        }
 
         self.scenery_blocked_pose = obstacles.overlaps(collider, self.pose());
         let stuck = self.scenery_blocked_pose && obstacles.overlaps(collider, previous.pose());
-        if self.scenery_blocked_pose && !self.depenetrate_from_obstacles(obstacles, collider, stuck)
-        {
-            // Advance as far as the obstacle allows. The collision impulse and
-            // spring velocities remain available on the next physics tick.
-            self.limit_pose_against_obstacles(previous, obstacles, collider, axles);
-        } else {
-            self.scenery_blocked_pose = false;
+        if self.scenery_blocked_pose {
+            if stuck {
+                if !self.depenetrate_from_obstacles(obstacles, collider, true) {
+                    // Advance as far as the obstacle allows. The collision impulse and
+                    // spring velocities remain available on the next physics tick.
+                    self.limit_pose_against_obstacles(previous, obstacles, collider, axles);
+                } else {
+                    self.scenery_blocked_pose = false;
+                }
+            } else {
+                self.scenery_blocked_pose =
+                    self.limit_pose_against_obstacles(previous, obstacles, collider, axles);
+            }
         }
 
         let (contact, lift) = solve_body_contact(self, terrain, collider, axles, previous.pose());
