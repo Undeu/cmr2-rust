@@ -1354,7 +1354,21 @@ fn loads_installed_australia_2_to_10_and_follows_route_to_finish() -> Result<()>
 fn loads_installed_kenya_2_to_11_and_follows_route_to_finish() -> Result<()> {
     verify_installed_country_stages(RallyCountry::Kenya, 2..=11, |n| {
         if n == 11 { 2 } else { 8 }
-    })
+    })?;
+    // Regression check for corrupted single-node spike in ken04.cat (node 14).
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let data = DriveData::load_installed(&game, true, Stage::new(RallyCountry::Kenya, 4))?;
+    let pts = data.route.ok_or("Tracé Kenya 4 absent")?.polyline_xz();
+    for pair in pts.windows(2) {
+        let step = pair[0].distance(pair[1]);
+        assert!(
+            step < 30.0,
+            "Kenya 4 : saut anormal du tracé CAT ({step:.1} m entre {:?} et {:?})",
+            pair[0],
+            pair[1]
+        );
+    }
+    Ok(())
 }
 
 #[cfg(all(test, windows))]

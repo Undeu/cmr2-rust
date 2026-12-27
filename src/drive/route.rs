@@ -141,11 +141,52 @@ impl Route {
             .map(|(index, _)| index)
             .ok_or("Départ absent du tracé")?;
 
-        let mut gates = Vec::with_capacity(finish - start);
+        // Filter single-node outlier spikes present in original PC `.cat` archives
+        // (e.g. ken04.cat node 14 jumps ~46 m sideways then ~64 m back onto the road).
+        let is_outlier_spike = |i: usize| -> bool {
+            if i == 0 || i >= finish || nodes[i].1 & 1 != 0 {
+                return false;
+            }
+            let prev = nodes[i - 1].0;
+            let curr = nodes[i].0;
+            let next = nodes[i + 1].0;
+            let a = curr - prev;
+            let b = next - curr;
+            let la = a.length();
+            let lb = b.length();
+            let lc = next.distance(prev);
+            la > 25.0 && lb > 25.0 && lc < 0.6 * la.min(lb) && (a.dot(b) / (la * lb)) < -0.9
+        };
+
+        let mut clean_indices = Vec::with_capacity(finish - start);
+        let mut carried_calls: Vec<Option<u16>> = Vec::with_capacity(finish - start);
+        let mut pending_call: Option<u16> = None;
         for i in start + 1..=finish {
-            let (point, flags, call) = nodes[i];
-            let forward =
-                (nodes[(i + 1).min(nodes.len() - 1)].0 - nodes[i - 1].0).normalize_or_zero();
+            if is_outlier_spike(i) {
+                if pending_call.is_none() {
+                    pending_call = nodes[i].2;
+                }
+                continue;
+            }
+            clean_indices.push(i);
+            carried_calls.push(nodes[i].2.or_else(|| pending_call.take()));
+        }
+
+        let mut gates = Vec::with_capacity(clean_indices.len());
+        for (pos, &i) in clean_indices.iter().enumerate() {
+            let (point, flags, _) = nodes[i];
+            let call = carried_calls[pos];
+            let prev_pt = if pos > 0 {
+                nodes[clean_indices[pos - 1]].0
+            } else {
+                nodes[start].0
+            };
+            let next_pt = if pos + 1 < clean_indices.len() {
+                nodes[clean_indices[pos + 1]].0
+            } else {
+                nodes[(i + 1).min(nodes.len() - 1)].0
+            };
+            let forward = (next_pt - prev_pt).normalize_or_zero();
             if forward == Vec2::ZERO {
                 continue;
             }
@@ -688,5 +729,34 @@ mod tests {
             }
         }
         Err(format!("L’arrivée n’a pas été atteinte après {} portes", route.next).into())
+    }
+
+    #[test]
+    fn filters_single_node_cat_outlier_spike() -> Result<()> {
+        let mut terrain_surfaces = std::collections::BTreeMap::new();
+        terrain_surfaces.insert(terrain::GRAVEL_ROAD_A, vec![[0, 1, 2], [0, 2, 3]]);
+        let terrain = Terrain::new(crate::CollisionMesh {
+            vertices: vec![
+                [-60.0, 0.0, -20.0],
+                [60.0, 0.0, -20.0],
+                [60.0, 0.0, 120.0],
+                [-60.0, 0.0, 120.0],
+            ],
+            surfaces: terrain_surfaces,
+        });
+        let nodes = vec![
+            (vec2(0.0, 0.0), false, None),
+            (vec2(0.0, 10.0), false, None),
+            (vec2(46.0, 15.0), false, Some(77)), // ken04-style sideways spike
+            (vec2(0.0, 20.0), false, None),
+            (vec2(0.0, 30.0), true, None),
+        ];
+        let route = Route::authored(&nodes, &terrain)?;
+        let pts = route.polyline_xz();
+        assert_eq!(pts.len(), 3);
+        assert!(pts.iter().all(|p| p.x.abs() < 1.0));
+        assert_eq!(route.gates[1].call, Some(0));
+        assert_eq!(route.calls, vec![77]);
+        Ok(())
     }
 }
