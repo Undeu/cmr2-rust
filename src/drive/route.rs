@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn filters_single_node_cat_outlier_spike() -> Result<()> {
         let mut terrain_surfaces = std::collections::BTreeMap::new();
-        terrain_surfaces.insert(terrain::GRAVEL_ROAD_A, vec![[0, 1, 2], [0, 2, 3]]);
+        terrain_surfaces.insert(crate::drive::terrain::GRAVEL_ROAD_A, vec![[0, 1, 2], [0, 2, 3]]);
         let terrain = Terrain::new(crate::CollisionMesh {
             vertices: vec![
                 [-60.0, 0.0, -20.0],
