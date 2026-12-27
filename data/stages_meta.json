@@ -75,16 +75,16 @@
     { "location": "Kasarani", "hour": "15.30", "length_km": "2.2km", "surfaces": [["gravel", 80], ["sand", 20]], "map_pos": [0.54, 0.56], "temp_c": 29, "temp_frac": 0.76, "forecast": ["clear", "clear", "clear"] }
   ],
   "ita": [
-    { "location": "Sanremo", "hour": "08.30", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.34, 0.42], "temp_c": 18, "temp_frac": 0.54, "forecast": ["clear", "clear", "cloudy"] },
-    { "location": "Apricale", "hour": "10.45", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.36, 0.40], "temp_c": 21, "temp_frac": 0.60, "forecast": ["clear", "cloudy", "cloudy"] },
-    { "location": "Perinaldo", "hour": "13.30", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.38, 0.42], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "clear", "clear"] },
-    { "location": "Baiardo", "hour": "16.00", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.38, 0.38], "temp_c": 20, "temp_frac": 0.58, "forecast": ["cloudy", "clear", "clear"] },
-    { "location": "Colle d'Oggia", "hour": "09.00", "length_km": "5.1km", "surfaces": [["tarmac", 100]], "map_pos": [0.42, 0.36], "temp_c": 17, "temp_frac": 0.52, "forecast": ["cloudy", "drizzle", "cloudy"] },
-    { "location": "Pantasina", "hour": "11.30", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.38], "temp_c": 20, "temp_frac": 0.58, "forecast": ["cloudy", "clear", "clear"] },
-    { "location": "San Romolo", "hour": "14.15", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.36, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] },
-    { "location": "Langan", "hour": "17.00", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.40, 0.34], "temp_c": 18, "temp_frac": 0.54, "forecast": ["cloudy", "cloudy", "clear"] },
-    { "location": "Cosio", "hour": "09.15", "length_km": "4.7km", "surfaces": [["tarmac", 100]], "map_pos": [0.42, 0.32], "temp_c": 19, "temp_frac": 0.56, "forecast": ["clear", "clear", "clear"] },
-    { "location": "Imperia", "hour": "12.00", "length_km": "2.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
+    { "location": "Sanremo", "hour": "08.30", "length_km": "4.2km", "surfaces": [["tarmac", 100]], "map_pos": [0.34, 0.42], "temp_c": 18, "temp_frac": 0.54, "forecast": ["clear", "clear", "cloudy"] },
+    { "location": "Apricale", "hour": "10.45", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.36, 0.40], "temp_c": 21, "temp_frac": 0.60, "forecast": ["clear", "cloudy", "cloudy"] },
+    { "location": "Perinaldo", "hour": "13.30", "length_km": "4.8km", "surfaces": [["tarmac", 100]], "map_pos": [0.38, 0.42], "temp_c": 23, "temp_frac": 0.64, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Baiardo", "hour": "16.00", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.38, 0.38], "temp_c": 20, "temp_frac": 0.58, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "Colle d'Oggia", "hour": "09.00", "length_km": "4.6km", "surfaces": [["tarmac", 100]], "map_pos": [0.42, 0.36], "temp_c": 17, "temp_frac": 0.52, "forecast": ["cloudy", "drizzle", "cloudy"] },
+    { "location": "Pantasina", "hour": "11.30", "length_km": "2.2km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.38], "temp_c": 20, "temp_frac": 0.58, "forecast": ["cloudy", "clear", "clear"] },
+    { "location": "San Romolo", "hour": "14.15", "length_km": "5.0km", "surfaces": [["tarmac", 100]], "map_pos": [0.36, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Langan", "hour": "17.00", "length_km": "1.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.40, 0.34], "temp_c": 18, "temp_frac": 0.54, "forecast": ["cloudy", "cloudy", "clear"] },
+    { "location": "Cosio", "hour": "09.15", "length_km": "5.3km", "surfaces": [["tarmac", 100]], "map_pos": [0.42, 0.32], "temp_c": 19, "temp_frac": 0.56, "forecast": ["clear", "clear", "clear"] },
+    { "location": "Imperia", "hour": "12.00", "length_km": "4.9km", "surfaces": [["tarmac", 100]], "map_pos": [0.44, 0.44], "temp_c": 22, "temp_frac": 0.62, "forecast": ["clear", "clear", "clear"] }
   ],
   "uk": [
     { "location": "Cardiff", "hour": "08.00", "length_km": "4.8km", "surfaces": [["gravel", 60], ["mud", 40]], "map_pos": [0.44, 0.74], "temp_c": 8, "temp_frac": 0.38, "forecast": ["cloudy", "drizzle", "rain"] },

@@ -1182,17 +1182,24 @@ fn loads_installed_greece_2_to_11_and_follows_route_to_finish() -> Result<()> {
 }
 
 #[cfg(all(test, windows))]
-#[test]
-#[ignore = "requiert les données de l’installation PC"]
-fn loads_installed_france_2_to_10_and_follows_route_to_finish() -> Result<()> {
+fn verify_installed_country_stages(
+    rally: RallyCountry,
+    stage_numbers: impl IntoIterator<Item = u8>,
+    expected_splits: impl Fn(u8) -> usize,
+) -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
     let (car_model, _) = package.model()?;
-    let hit = decode(&game.join("Game/Tracks/France/frahit.bfl"))?;
+    let hit = decode(
+        &game
+            .join("Game/Tracks")
+            .join(rally.folder())
+            .join(format!("{}hit.bfl", rally.code())),
+    )?;
     let hit_entries = archive(&hit)?;
     let invis_dds = hit_entries.get("invis.dds").copied();
-    for num in 2..=10 {
-        let stage = Stage::new(RallyCountry::France, num);
+    for num in stage_numbers {
+        let stage = Stage::new(rally, num);
         let data = DriveData::load_installed(&game, true, stage)?;
         assert!(data.stage.ground.iter().any(|m| !m.vertices.is_empty()));
         assert!(!data.stage.scenery.is_empty());
@@ -1289,10 +1296,11 @@ fn loads_installed_france_2_to_10_and_follows_route_to_finish() -> Result<()> {
         }
         assert!(finished, "{} : arrivée non atteinte", stage.name());
         assert_eq!(route.progress(), 1.0);
+        let want_splits = expected_splits(num);
         assert_eq!(
             route.split_times().len(),
-            8,
-            "{} : 8 temps partiels attendus",
+            want_splits,
+            "{} : {want_splits} temps partiels attendus",
             stage.name()
         );
         assert!(
@@ -1308,6 +1316,20 @@ fn loads_installed_france_2_to_10_and_follows_route_to_finish() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn loads_installed_france_2_to_10_and_follows_route_to_finish() -> Result<()> {
+    verify_installed_country_stages(RallyCountry::France, 2..=10, |_| 8)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn loads_installed_italy_2_to_10_and_follows_route_to_finish() -> Result<()> {
+    verify_installed_country_stages(RallyCountry::Italy, 2..=10, |_| 8)
 }
 
 #[cfg(all(test, windows))]

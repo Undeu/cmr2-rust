@@ -134,9 +134,18 @@
       "default": {
         "0": "asphalt",
         "11": "soil_grass_edge_a",
-        "45": "rock"
+        "23": "grass_verge_b",
+        "41": "grass_verge_c",
+        "45": "rock",
+        "58": "shallow_water",
+        "76": "soil_shoulder_a",
+        "77": "rock"
       },
-      "stages": {}
+      "stages": {
+        "8": {
+          "23": "soil_grass_edge_a"
+        }
+      }
     },
     "uk": {
       "default": {
