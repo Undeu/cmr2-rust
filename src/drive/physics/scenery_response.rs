@@ -75,19 +75,21 @@ impl Car {
             elapsed_fraction = hit_step_fraction;
             remaining *= 1.0 - impact.time;
             travel *= 1.0 - fraction;
-            let center = center_at_impact + pose.rotation * axles.center_of_mass;
-            let change = self.apply_scenery_impulse(
-                impact.point,
-                center,
-                impact.response_normal,
-                axles.chassis,
-            );
-            let smoothed = impact.response_normal.dot(impact.normal) < 0.95;
-            let mut slide_normal = if smoothed {
+            let smooth_seam = impact.response_normal.dot(impact.normal) < 0.95;
+            let use_response_normal = !smooth_seam || travel.dot(impact.response_normal) < 0.0;
+            let smoothed = smooth_seam && use_response_normal;
+            let mut slide_normal = if use_response_normal {
                 impact.response_normal
             } else {
                 impact.normal
             };
+            let center = center_at_impact + pose.rotation * axles.center_of_mass;
+            let change = self.apply_scenery_impulse(
+                impact.point,
+                center,
+                slide_normal,
+                axles.chassis,
+            );
             travel += change * remaining;
             if smoothed {
                 let mut candidate_planes = clip_planes;
