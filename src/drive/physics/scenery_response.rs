@@ -321,7 +321,7 @@ impl Car {
         collider: &CarCollider,
         normal: Option<Vec3>,
     ) -> bool {
-        const PROBE_DISTANCES: [f32; 6] = [0.25, 0.5, 0.85, 1.25, 1.75, 2.5];
+        const PROBE_DISTANCES: [f32; 8] = [0.04, 0.12, 0.25, 0.5, 0.85, 1.25, 1.75, 2.5];
         let pose = self.pose();
         let mut horizontal = Vec::with_capacity(12);
         if let Some(n) = normal {
@@ -385,10 +385,13 @@ impl Car {
                 best = Some((dir, dist, score));
             }
         }
-        if best.is_none()
-            && let Some(dist) = probe_dir(Vec3::Y)
-        {
-            best = Some((Vec3::Y, dist, dist));
+        if let Some(dist) = probe_dir(Vec3::Y) {
+            // Bias slightly against upward pop on near-ties so lateral wall scrapes stay lateral,
+            // while a shallow belly-on-guardrail overlap lifts upward instead of teleporting sideways.
+            let score = dist + 0.05;
+            if best.is_none_or(|(_, _, best_score)| score < best_score) {
+                best = Some((Vec3::Y, dist, score));
+            }
         }
         let Some((best_dir, best_dist, _)) = best else {
             return false;
@@ -414,63 +417,74 @@ impl Car {
         let mut position_rewound = false;
         let mut start_contact: Option<(Vec3, Vec3)> = None;
         // A grazing translation can end up inside a triangle at float precision.
-        // Try a tiny safe lateral nudge before rewinding the position.
+        // Try a tiny safe lateral nudge (or upward lift for an obstacle beneath the car)
+        // before rewinding the position.
         if obstacles.overlaps(collider, start) {
-            let mut cleared = false;
-            if let Some((point, normal)) = obstacles.overlap_contact(collider, start) {
-                start_contact = Some((point, normal));
-                const MAX_START_NUDGE: f32 = 0.008;
-                let shift = normal * MAX_START_NUDGE;
-                if obstacles.cast(collider, start, shift).is_none()
-                    && !obstacles.overlaps(
+            let try_start_nudge = |dir: Vec3, max_nudge: f32| -> Option<Vec3> {
+                let shift = dir * max_nudge;
+                if obstacles.cast(collider, start, shift).is_some()
+                    || obstacles.overlaps(
                         collider,
                         CarPose {
-                            position: self.position + shift,
+                            position: start.position + shift,
                             ..start
                         },
                     )
                 {
-                    let mut blocked = 0.0_f32;
-                    let mut clear = 1.0_f32;
-                    for _ in 0..POSE_SEARCH_ITERATIONS {
-                        let mid = (blocked + clear) * 0.5;
-                        let test_pos = self.position + normal * (MAX_START_NUDGE * mid);
-                        if obstacles.overlaps(
-                            collider,
-                            CarPose {
-                                position: test_pos,
-                                ..start
-                            },
-                        ) {
-                            blocked = mid;
-                        } else {
-                            clear = mid;
-                        }
-                    }
-                    let dist = (MAX_START_NUDGE * clear + CONTACT_CLEARANCE).min(MAX_START_NUDGE);
-                    let nudged = self.position + normal * dist;
-                    if !obstacles.overlaps(
+                    return None;
+                }
+                let mut blocked = 0.0_f32;
+                let mut clear = 1.0_f32;
+                for _ in 0..POSE_SEARCH_ITERATIONS {
+                    let mid = (blocked + clear) * 0.5;
+                    let test_pos = start.position + dir * (max_nudge * mid);
+                    if obstacles.overlaps(
                         collider,
                         CarPose {
-                            position: nudged,
+                            position: test_pos,
                             ..start
                         },
                     ) {
-                        self.position = nudged;
-                        cleared = true;
+                        blocked = mid;
                     } else {
-                        let exact = self.position + normal * (MAX_START_NUDGE * clear);
-                        if !obstacles.overlaps(
-                            collider,
-                            CarPose {
-                                position: exact,
-                                ..start
-                            },
-                        ) {
-                            self.position = exact;
-                            cleared = true;
-                        }
+                        clear = mid;
                     }
+                }
+                let dist = (max_nudge * clear + CONTACT_CLEARANCE).min(max_nudge);
+                let nudged = start.position + dir * dist;
+                if !obstacles.overlaps(
+                    collider,
+                    CarPose {
+                        position: nudged,
+                        ..start
+                    },
+                ) {
+                    return Some(nudged);
+                }
+                let exact = start.position + dir * (max_nudge * clear);
+                (!obstacles.overlaps(
+                    collider,
+                    CarPose {
+                        position: exact,
+                        ..start
+                    },
+                ))
+                .then_some(exact)
+            };
+            let mut cleared = false;
+            if let Some((point, normal)) = obstacles.overlap_contact(collider, start) {
+                start_contact = Some((point, normal));
+                const MAX_START_NUDGE: f32 = 0.008;
+                const MAX_START_NUDGE_UP: f32 = 0.025;
+                if let Some(nudged) = try_start_nudge(normal, MAX_START_NUDGE) {
+                    self.position = nudged;
+                    cleared = true;
+                } else if point.y < self.position.y
+                    && let Some(nudged) = try_start_nudge(Vec3::Y, MAX_START_NUDGE_UP)
+                {
+                    self.position = nudged;
+                    start_contact = Some((point, Vec3::Y));
+                    cleared = true;
                 }
             }
             if !cleared {

@@ -1032,6 +1032,7 @@ impl<'a> NearbyObstacles<'a> {
             };
             let face_normal = fixed.normal * sign;
             if sweep.normal.dot(face_normal) < 0.95
+                && !(face_normal.y.abs() < 0.45 && sweep.normal.y.abs() > 0.5)
                 && self.has_smooth_neighbor(face_index, &fixed, point)
             {
                 response_normal = face_normal;
@@ -1085,7 +1086,7 @@ impl<'a> NearbyObstacles<'a> {
     }
 
     pub fn overlap_contact(self, car: &CarCollider, pose: CarPose) -> Option<(Vec3, Vec3)> {
-        let hit = self.contacts(car, pose, Vec3::ZERO, &self.world.cells, None)?;
+        let (hit, mtv_normal, mtv_depth, fixed_face_depth) = self.deepest_overlap(car, pose)?;
         let point = contact_point(hit.moving, hit.fixed, Vec3::ZERO);
         if let Some(center) = hit.trunk_center {
             return (point.xz() - center)
@@ -1098,7 +1099,112 @@ impl<'a> NearbyObstacles<'a> {
         } else {
             1.0
         };
-        Some((point, hit.fixed.normal * sign))
+        let face_normal = hit.fixed.normal * sign;
+        if mtv_depth < fixed_face_depth * 0.5
+            && (mtv_normal.dot(toward_car) >= -0.2 || face_normal.dot(toward_car) <= 0.0)
+        {
+            Some((point, mtv_normal))
+        } else {
+            Some((point, face_normal))
+        }
+    }
+
+    fn deepest_overlap(
+        self,
+        car: &CarCollider,
+        pose: CarPose,
+    ) -> Option<(TriangleContact, Vec3, f32, f32)> {
+        if car.faces.is_empty() {
+            return None;
+        }
+        let wheel_travel = pose
+            .wheels
+            .iter()
+            .map(|wheel| wheel.offset.length())
+            .fold(0.0, f32::max);
+        let radius = Vec3::splat(car.radius + wheel_travel);
+        let car_bounds = Bounds {
+            min: pose.position - radius,
+            max: pose.position + radius,
+        };
+        let mut scratch = car.scratch.borrow_mut();
+        let mut swept_car_ready = false;
+        let root = car.nodes.len() - 1;
+        let mut best: Option<(TriangleContact, Vec3, f32, f32)> = None;
+        for current_cell in car_bounds.cells() {
+            let Some(indices) = self.world.cells.get(&current_cell) else {
+                continue;
+            };
+            for &index in indices {
+                let obstacle = &self.world.faces[index];
+                if !car_bounds.intersects(obstacle.bounds)
+                    || cell(car_bounds.min.max(obstacle.bounds.min)) != current_cell
+                {
+                    continue;
+                }
+                if !swept_car_ready {
+                    scratch.refit(car, pose, Vec3::ZERO);
+                    swept_car_ready = true;
+                }
+                let swept_car = SweptCar {
+                    nodes: &car.nodes,
+                    bounds: &scratch.bounds,
+                    faces: &scratch.faces,
+                };
+                if !swept_car.bounds[root].intersects(obstacle.bounds) {
+                    continue;
+                }
+                let prop = match obstacle.kind {
+                    ObstacleKind::Prop(id) | ObstacleKind::Pole(id, _) => Some(id),
+                    _ => None,
+                };
+                let transformed;
+                let fixed = if let Some(anchor) = obstacle.billboard_anchor {
+                    transformed = Triangle::new(
+                        obstacle
+                            .triangle
+                            .vertices
+                            .map(|offset| anchor + self.billboard.transform(offset)),
+                    );
+                    let Some(triangle) = &transformed else {
+                        continue;
+                    };
+                    triangle
+                } else {
+                    &obstacle.triangle
+                };
+                swept_car.any_face(root, fixed.bounds, &mut |moving, _| {
+                    let Some((mtv_normal, mtv_depth, fixed_face_depth)) =
+                        overlap_mtv(moving, fixed)
+                    else {
+                        return false;
+                    };
+                    if best
+                        .as_ref()
+                        .is_none_or(|(_, _, best_depth, _)| mtv_depth > *best_depth)
+                    {
+                        best = Some((
+                            TriangleContact {
+                                sweep: Sweep {
+                                    time: 0.0,
+                                    normal: mtv_normal,
+                                },
+                                moving: *moving,
+                                fixed: *fixed,
+                                face_index: index,
+                                trunk_center: obstacle.trunk_center,
+                                prop,
+                            },
+                            mtv_normal,
+                            mtv_depth,
+                            fixed_face_depth,
+                        ));
+                    }
+                    false
+                });
+            }
+        }
+        best
     }
 
     pub fn overlap_normal(self, car: &CarCollider, pose: CarPose) -> Option<Vec3> {
@@ -1543,6 +1649,61 @@ fn sweep_triangle(moving: &Triangle, fixed: &Triangle, travel: Vec3) -> Option<S
     })
 }
 
+fn overlap_mtv(moving: &Triangle, fixed: &Triangle) -> Option<(Vec3, f32, f32)> {
+    let origin = fixed.vertices[0];
+    let mut best_depth = f32::INFINITY;
+    let mut best_normal = Vec3::ZERO;
+    let mut fixed_face_depth = 0.0_f32;
+    let mut test_axis = |axis: Vec3, is_fixed_normal: bool| -> bool {
+        if axis.length_squared() <= AXIS_EPSILON {
+            return true;
+        }
+        let axis = axis.normalize();
+        let [a, b, c] = moving.vertices.map(|vertex| axis.dot(vertex - origin));
+        let [_, q, r] = fixed.vertices.map(|vertex| axis.dot(vertex - origin));
+        let m_min = a.min(b).min(c);
+        let m_max = a.max(b).max(c);
+        let f_min = 0.0_f32.min(q).min(r);
+        let f_max = 0.0_f32.max(q).max(r);
+        let push_pos = f_max - m_min;
+        let push_neg = m_max - f_min;
+        if push_pos < -1e-6 || push_neg < -1e-6 {
+            return false;
+        }
+        let (dir, depth) = if push_pos <= push_neg {
+            (axis, push_pos.max(0.0))
+        } else {
+            (-axis, push_neg.max(0.0))
+        };
+        if is_fixed_normal {
+            fixed_face_depth = depth;
+        }
+        if depth < best_depth {
+            best_depth = depth;
+            best_normal = dir;
+        }
+        true
+    };
+    if !test_axis(fixed.normal, true) || !test_axis(moving.normal, false) {
+        return None;
+    }
+    for edge in moving.edges {
+        for other in fixed.edges {
+            if !test_axis(edge.cross(other), false) {
+                return None;
+            }
+        }
+    }
+    if moving.normal.cross(fixed.normal).length_squared() < 1e-8 {
+        for edge in moving.edges.into_iter().chain(fixed.edges) {
+            if !test_axis(fixed.normal.cross(edge), false) {
+                return None;
+            }
+        }
+    }
+    (best_depth < f32::INFINITY).then_some((best_normal, best_depth, fixed_face_depth))
+}
+
 fn closest_point_on_triangle(point: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
     let ab = b - a;
     let ac = c - a;
@@ -1866,6 +2027,119 @@ mod tests {
             hit.response_normal.x < -0.9,
             "une extrémité libre doit conserver sa normale frontale (-X) : {:?}",
             hit.response_normal
+        );
+    }
+
+    #[test]
+    fn cast_against_guardrail_top_edge_seam_preserves_upward_response_normal() {
+        let mut world = Obstacles::default();
+        // Two adjacent vertical guardrail quads at x = 0, y in [0, 0.75], meeting at z = 0.
+        for (z0, z1) in [(-4.0_f32, 0.0_f32), (0.0_f32, 4.0_f32)] {
+            let a = vec3(0.0, 0.0, z0);
+            let b = vec3(0.0, 0.0, z1);
+            let c = vec3(0.0, 0.75, z1);
+            let d = vec3(0.0, 0.75, z0);
+            world.insert([a, b, c], None);
+            world.insert([a, c, d], None);
+        }
+        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        let car = CarCollider::single(vec![[
+            vec3(-0.85, -0.35, -0.8),
+            vec3(0.85, -0.35, -0.8),
+            vec3(0.0, -0.35, 0.8),
+        ]]);
+        let pose = CarPose {
+            position: vec3(0.0, 1.12, 0.0),
+            rotation: Quat::IDENTITY,
+            wheels: [WheelPose::default(); 4],
+        };
+        let hit = obstacles
+            .cast(&car, pose, vec3(0.0, -0.05, 0.0))
+            .expect("contact attendu sur le haut de la glissière");
+        assert!(
+            hit.response_normal.y > 0.7,
+            "la normale de réaction sur le haut de la glissière doit rester verticale (+Y) : {:?}",
+            hit.response_normal
+        );
+    }
+
+    #[test]
+    fn overlap_contact_on_guardrail_top_returns_upward_normal() {
+        let mut world = Obstacles::default();
+        world.insert(
+            [
+                vec3(0.0, 0.0, -2.0),
+                vec3(0.0, 0.0, 2.0),
+                vec3(0.0, 0.75, 2.0),
+            ],
+            None,
+        );
+        world.insert(
+            [
+                vec3(0.0, 0.0, -2.0),
+                vec3(0.0, 0.75, 2.0),
+                vec3(0.0, 0.75, -2.0),
+            ],
+            None,
+        );
+        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        // Horizontal belly triangle overlapping guardrail top (y = 0.75) by 2 cm (at y = 0.73).
+        let car = CarCollider::single(vec![[
+            vec3(-0.85, -0.35, -0.8),
+            vec3(0.85, -0.35, -0.8),
+            vec3(0.0, -0.35, 0.8),
+        ]]);
+        let pose = CarPose {
+            position: vec3(0.0, 1.08, 0.0),
+            rotation: Quat::IDENTITY,
+            wheels: [WheelPose::default(); 4],
+        };
+        let (_, normal) = obstacles
+            .overlap_contact(&car, pose)
+            .expect("overlap attendu sur le haut de la glissière");
+        assert!(
+            normal.y > 0.7,
+            "overlap_contact sur le haut d'une glissière doit renvoyer +Y : {normal:?}"
+        );
+    }
+
+    #[test]
+    fn overlap_contact_on_wall_side_keeps_horizontal_face_normal() {
+        let mut world = Obstacles::default();
+        world.insert(
+            [
+                vec3(0.84, -1.0, -4.0),
+                vec3(0.84, -1.0, 4.0),
+                vec3(0.84, 3.0, 4.0),
+            ],
+            None,
+        );
+        world.insert(
+            [
+                vec3(0.84, -1.0, -4.0),
+                vec3(0.84, 3.0, 4.0),
+                vec3(0.84, 3.0, -4.0),
+            ],
+            None,
+        );
+        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        // Horizontal belly triangle overlapping vertical wall at x = 0.84 by 1 cm (x in [-0.85, 0.85]).
+        let car = CarCollider::single(vec![[
+            vec3(-0.85, -0.35, -1.0),
+            vec3(0.85, -0.35, -1.0),
+            vec3(0.85, -0.35, 1.0),
+        ]]);
+        let pose = CarPose {
+            position: vec3(0.0, 0.5, 0.0),
+            rotation: Quat::IDENTITY,
+            wheels: [WheelPose::default(); 4],
+        };
+        let (_, normal) = obstacles
+            .overlap_contact(&car, pose)
+            .expect("overlap attendu sur le côté du mur");
+        assert!(
+            normal.x.abs() > 0.9,
+            "overlap_contact sur un mur latéral doit rester horizontal : {normal:?}"
         );
     }
 }

@@ -2403,3 +2403,143 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn italy_1_guardrail_belly_and_stratos_low_impact_regressions() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    let stage = Stage::ITALY;
+    let ita1 = DriveData::load_installed(&game, false, stage)?;
+    let setup = stage.default_206_setup();
+    let (geometry, _) = package.model_for_tires(setup.tires)?;
+    let mut axles = geometry.axles;
+    axles.apply_suspension_setup(setup);
+    let nearby = ita1.obstacles.at(BillboardBasis::new(Vec3::Z));
+
+    let init_car = |pos: Vec3,
+                    vel: Vec3,
+                    heading: f32,
+                    pitch: f32,
+                    roll: f32,
+                    ang: Vec3|
+     -> Result<Car> {
+        let ground = ita1
+            .terrain
+            .ground(pos.xz(), pos.y)
+            .ok_or_else(|| format!("Sol absent en {pos:?} sur Italie 1"))?;
+        let mut car = Car::at_start_with_setup(
+            pos,
+            heading,
+            ground,
+            axles,
+            setup,
+            package.vehicle.powertrain(setup),
+        );
+        car.position = pos;
+        car.heading = heading;
+        car.pitch = pitch;
+        car.roll = roll;
+        car.velocity = vel;
+        car.angular_speed = ang;
+        let forward = car.forward();
+        for (wheel, strut) in car.wheels.iter_mut().zip(axles.wheels) {
+            wheel.spin_rate = vel.xz().dot(forward) / strut.free_radius;
+        }
+        car.powertrain
+            .set_rolling(car.wheels.map(|wheel| wheel.spin_rate));
+        car.update_wheel_poses(axles);
+        Ok(car)
+    };
+
+    // 1. Replay Italy 1 Run 1 guardrail overpass (ticks 4570 & 4611) and Run 5 guardrail contact (tick 39398).
+    for (label, pos, vel, heading, pitch, roll, ang, ticks) in [
+        (
+            "run 1 tick 4570",
+            vec3(-848.365, 17.823, 1186.911),
+            vec3(10.61, 1.69, 12.32),
+            1.788,
+            0.529,
+            -2.028,
+            vec3(-1.38, -1.64, 3.93),
+            30usize,
+        ),
+        (
+            "run 1 tick 4611",
+            vec3(-844.846, 18.166, 1188.893),
+            vec3(9.65, 1.21, 5.77),
+            1.788,
+            0.026,
+            0.405,
+            vec3(-2.19, 1.99, 9.04),
+            20usize,
+        ),
+        (
+            "run 5 tick 39398",
+            vec3(-341.614, 24.179, 912.112),
+            vec3(11.39, 0.56, -8.63),
+            2.18,
+            -0.017,
+            -0.028,
+            vec3(-0.07, -2.29, 0.69),
+            40usize,
+        ),
+    ] {
+        let mut car = init_car(pos, vel, heading, pitch, roll, ang)?;
+        let travel_dir = vel.xz().normalize_or_zero();
+        for tick in 0..ticks {
+            let prev_pos = car.position;
+            car.step(
+                Controls::default(),
+                &ita1.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            );
+            let delta = car.position - prev_pos;
+            assert!(
+                !nearby.overlaps(&geometry.collider, car.pose()),
+                "Italie 1 {label} tick {tick} : overlap persistant"
+            );
+            assert!(
+                delta.length() < 0.45,
+                "Italie 1 {label} tick {tick} : téléportation détectée d={delta:?}"
+            );
+            if tick < 10 && travel_dir != Vec2::ZERO {
+                assert!(
+                    delta.xz().dot(travel_dir) >= -0.02,
+                    "Italie 1 {label} tick {tick} : mini-rollback détecté d={delta:?}"
+                );
+            }
+        }
+    }
+
+    // 2. Stratos low vertical impact below ShellDeformation::min.y must never panic on f32::clamp.
+    let stratos_pkg = vehicle::Package::load(&game, "stratos")?;
+    let (stratos_geom, _) = stratos_pkg.model()?;
+    let wheel_centers = std::array::from_fn(|i| stratos_geom.axles.wheels[i].hub);
+    let wheel_radii = std::array::from_fn(|i| stratos_geom.axles.wheels[i].free_radius);
+    let (mut shell, _) = damage::ShellDeformation::from_body_positions_with_config(
+        stratos_geom
+            .parts
+            .iter()
+            .filter(|part| part.mount.wheel.is_none())
+            .flat_map(|part| {
+                let layer = part.layer;
+                part.vertices.iter().map(move |v| (v.position, layer))
+            }),
+        wheel_centers,
+        wheel_radii,
+        stratos_geom.architecture,
+        stratos_geom.damage.as_ref(),
+    );
+    let _out = shell.apply_impact(
+        vec3(0.75, -0.52, 0.8),
+        vec3(-1.0, 0.0, 0.0),
+        8_000.0,
+        stratos_geom.axles.chassis.mass_kg,
+    );
+
+    Ok(())
+}

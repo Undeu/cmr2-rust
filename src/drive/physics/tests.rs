@@ -3487,3 +3487,119 @@ fn impact_reverses_yaw_before_committing_rotation_into_wall() {
         "heading should reflect post-impact yaw rather than full pre-impact +1.2 rad/s: d_heading={d_heading:.5}"
     );
 }
+
+#[test]
+fn belly_landing_on_segmented_guardrail_slides_and_supports_without_rollback_or_teleport() {
+    let (terrain, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.9), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    // Segmented vertical guardrail along Z at x = 0.0 with 1 cm height/seam variation.
+    let segments = [
+        (-8.0_f32, -4.0_f32, 0.75_f32),
+        (-4.0_f32, 0.0_f32, 0.75_f32),
+        (0.0_f32, 4.0_f32, 0.76_f32),
+        (4.0_f32, 8.0_f32, 0.75_f32),
+        (8.0_f32, 12.0_f32, 0.76_f32),
+    ];
+    for (z0, z1, top_y) in segments {
+        let a = vec3(0.0, 0.0, z0);
+        let b = vec3(0.0, 0.0, z1);
+        let c = vec3(0.0, top_y, z1);
+        let d = vec3(0.0, top_y, z0);
+        world.insert([a, b, c], None);
+        world.insert([a, c, d], None);
+    }
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    car.position = vec3(0.0, 1.15, 0.0);
+    car.pitch = 0.03;
+    car.roll = -0.02;
+    car.velocity = vec3(0.2, -2.0, 8.0);
+    car.update_wheel_poses(axles);
+
+    let mut blocked_streak = 0usize;
+    let start_z = car.position.z;
+    for tick in 0..60 {
+        let prev_pos = car.position;
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        assert!(
+            !nearby.overlaps(&collider, car.pose()),
+            "overlap persistant sur la glissière au tick {tick}"
+        );
+        let delta = car.position - prev_pos;
+        assert!(
+            delta.z >= -1e-3,
+            "mini-rollback détecté au tick {tick} : dz={:.4}",
+            delta.z
+        );
+        assert!(
+            delta.x.abs() < 0.15,
+            "téléportation latérale détectée au tick {tick} : dx={:.4}",
+            delta.x
+        );
+        if car.position.x.abs() < 0.6 {
+            assert!(
+                car.position.y > 0.95,
+                "la voiture a perdu son support vertical sur la glissière au tick {tick} : y={:.3}",
+                car.position.y
+            );
+        }
+        if car.scenery_blocked_pose {
+            blocked_streak += 1;
+            assert!(
+                blocked_streak < 4,
+                "scenery_blocked_pose persistant sur la glissière au tick {tick}"
+            );
+        } else {
+            blocked_streak = 0;
+        }
+    }
+    assert!(
+        car.position.z - start_z > 2.5,
+        "progression bloquée sur la glissière : {:.2} m en 60 ticks",
+        car.position.z - start_z
+    );
+}
+
+#[test]
+fn stuck_belly_on_guardrail_depenetrates_upward_not_sideways() {
+    let (_, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.9), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    world.insert(
+        [
+            vec3(0.0, 0.0, -4.0),
+            vec3(0.0, 0.0, 4.0),
+            vec3(0.0, 0.75, 4.0),
+        ],
+        None,
+    );
+    world.insert(
+        [
+            vec3(0.0, 0.0, -4.0),
+            vec3(0.0, 0.75, 4.0),
+            vec3(0.0, 0.75, -4.0),
+        ],
+        None,
+    );
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    // Belly at y = 1.08 - 0.35 = 0.73, overlapping guardrail top at y = 0.75 by 2 cm.
+    car.position = vec3(0.0, 1.08, 0.0);
+    car.update_wheel_poses(axles);
+    assert!(nearby.overlaps(&collider, car.pose()));
+
+    let before = car.position;
+    assert!(
+        car.depenetrate_from_obstacles(nearby, &collider, true),
+        "depenetrate_from_obstacles doit sortir la voiture du haut de la glissière"
+    );
+    assert!(!nearby.overlaps(&collider, car.pose()));
+    let delta = car.position - before;
+    assert!(
+        delta.y > 0.01 && delta.y < 0.08,
+        "la sortie doit être verticale vers le haut (2 cm), pas : {delta:?}"
+    );
+    assert!(
+        delta.x.abs() < 0.05,
+        "la sortie ne doit pas téléporter latéralement : {delta:?}"
+    );
+}

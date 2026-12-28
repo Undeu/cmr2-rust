@@ -583,7 +583,12 @@ impl ShellDeformation {
         chassis_mass_kg: f32,
     ) -> ImpactDeformation {
         let mut out = ImpactDeformation::default();
-        if self.nodes.is_empty() || energy_j <= 0.0 {
+        if self.nodes.is_empty()
+            || !energy_j.is_finite()
+            || energy_j <= 0.0
+            || !local_point.is_finite()
+            || !local_normal.is_finite()
+        {
             return out;
         }
         let inward = (self.center - local_point).normalize_or_zero();
@@ -631,8 +636,8 @@ impl ShellDeformation {
         // frames, pillars, and roof rail) so the entire side/greenhouse crushes together.
         let is_vertical_obstacle = local_normal.length_squared() > 1e-4 && local_normal.y.abs() < 0.45;
         let trunk_half_h = (0.20 + c_peak * 4.5).clamp(0.20, 1.15);
-        let trunk_y_min = (local_point.y - trunk_half_h).max(self.min.y);
-        let trunk_y_max = (local_point.y + trunk_half_h).min(self.max.y);
+        let trunk_y_min = local_point.y - trunk_half_h;
+        let trunk_y_max = local_point.y + trunk_half_h;
         let tumblehome_allowance = c_peak * 1.35 + 0.12;
 
         // Anchor the exterior falloff to the closest struck vertex (up to 24 cm) so
@@ -681,7 +686,9 @@ impl ShellDeformation {
                     let along_push = delta.dot(push_dir);
                     let perp = (delta - push_dir * along_push).length();
                     let depth_excess = (along_push.max(0.0) - tumblehome_allowance).max(0.0);
-                    let dy_ratio = ((clamped_y - local_point.y) / trunk_half_h.max(0.05)).abs();
+                    let dy_ratio = ((clamped_y - local_point.y) / trunk_half_h.max(0.05))
+                        .abs()
+                        .min(1.0);
                     (perp.hypot(depth_excess), 1.0 - 0.12 * dy_ratio * dy_ratio)
                 } else {
                     (current.distance(local_point), 1.0)
@@ -807,5 +814,65 @@ impl ShellDeformation {
             self.version = self.version.wrapping_add(1);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stratos_like_shell() -> ShellDeformation {
+        let mut positions = Vec::new();
+        for &x in &[-0.85_f32, 0.0, 0.85] {
+            for &y in &[-0.2931942_f32, 0.25, 0.85] {
+                for &z in &[-1.8_f32, 0.0, 1.8] {
+                    positions.push((vec3(x, y, z), ShellLayer::Exterior));
+                }
+            }
+        }
+        let wheel_centers = [
+            vec3(0.75, -0.05, 1.1),
+            vec3(-0.75, -0.05, 1.1),
+            vec3(0.75, -0.05, -1.1),
+            vec3(-0.75, -0.05, -1.1),
+        ];
+        ShellDeformation::from_body_positions(positions, wheel_centers, [0.31; 4]).0
+    }
+
+    #[test]
+    fn vertical_obstacle_impact_below_shell_min_y_does_not_panic() {
+        let mut shell = stratos_like_shell();
+        let _out = shell.apply_impact(
+            vec3(0.75, -0.51447586, 1.0),
+            vec3(-1.0, 0.0, 0.0),
+            5_000.0,
+            980.0,
+        );
+        assert!(shell.nodes.iter().all(|n| n.offset.is_finite()));
+    }
+
+    #[test]
+    fn vertical_obstacle_impact_above_shell_max_y_does_not_panic() {
+        let mut shell = stratos_like_shell();
+        let _out = shell.apply_impact(
+            vec3(0.75, 1.40, 1.0),
+            vec3(-1.0, 0.0, 0.0),
+            5_000.0,
+            980.0,
+        );
+        assert!(shell.nodes.iter().all(|n| n.offset.is_finite()));
+    }
+
+    #[test]
+    fn non_finite_impact_inputs_are_ignored() {
+        let mut shell = stratos_like_shell();
+        for (point, normal, energy) in [
+            (vec3(f32::NAN, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), 5_000.0),
+            (vec3(0.0, 0.0, 0.0), vec3(f32::NAN, 0.0, 0.0), 5_000.0),
+            (vec3(0.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), f32::NAN),
+        ] {
+            let out = shell.apply_impact(point, normal, energy, 980.0);
+            assert_eq!(out.total_displacement_m, 0.0);
+        }
     }
 }
