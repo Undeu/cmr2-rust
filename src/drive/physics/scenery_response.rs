@@ -75,10 +75,54 @@ impl Car {
             elapsed_fraction = hit_step_fraction;
             remaining *= 1.0 - impact.time;
             travel *= 1.0 - fraction;
-            let smooth_seam = impact.response_normal.dot(impact.normal) < 0.95;
+            let mut underbelly_stepped = false;
+            if impact.point.y < center_at_impact.y - 0.15 && impact.normal.y.abs() < 0.45 {
+                let mut up_planes = clip_planes;
+                let mut up_count = clip_count;
+                if up_count < MAX_SLIDE_ITERATIONS
+                    && up_planes[..up_count].iter().all(|p| p.dot(Vec3::Y) <= 0.999)
+                {
+                    up_planes[up_count] = Vec3::Y;
+                    up_count += 1;
+                }
+                let up_travel = clip_travel_against_planes(travel, &up_planes[..up_count]);
+                let origin_pose = CarPose {
+                    position: self.position,
+                    ..old_pose
+                };
+                for offset in SEAM_CLEARANCE_STEPS {
+                    if offset > seam_nudge_budget {
+                        break;
+                    }
+                    let shift = Vec3::Y * offset;
+                    let nudged = self.position + shift;
+                    let nudged_pose = CarPose {
+                        position: nudged,
+                        ..old_pose
+                    };
+                    if obstacles.cast(collider, origin_pose, shift).is_some()
+                        || obstacles.overlaps(collider, nudged_pose)
+                    {
+                        break;
+                    }
+                    if up_travel.length_squared() < 1e-10
+                        || obstacles
+                            .cast(collider, nudged_pose, up_travel)
+                            .is_none_or(|next| next.time > 0.25)
+                    {
+                        self.position = nudged;
+                        seam_nudge_budget -= offset;
+                        underbelly_stepped = true;
+                        break;
+                    }
+                }
+            }
+            let smooth_seam = !underbelly_stepped && impact.response_normal.dot(impact.normal) < 0.95;
             let use_response_normal = !smooth_seam || travel.dot(impact.response_normal) < 0.0;
             let smoothed = smooth_seam && use_response_normal;
-            let mut slide_normal = if use_response_normal {
+            let mut slide_normal = if underbelly_stepped {
+                Vec3::Y
+            } else if use_response_normal {
                 impact.response_normal
             } else {
                 impact.normal

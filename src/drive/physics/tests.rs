@@ -3521,29 +3521,11 @@ fn belly_landing_on_segmented_guardrail_slides_and_supports_without_rollback_or_
     for tick in 0..60 {
         let prev_pos = car.position;
         assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
-        let delta = car.position - prev_pos;
-        if tick < 20 || car.scenery_hits > 0 || car.scenery_blocked_pose || delta.z < 0.03 {
-            eprintln!(
-                "tick={tick:02} pos=({:+.3},{:+.3},{:+.3}) d=({:+.4},{:+.4},{:+.4}) v=({:+.2},{:+.2},{:+.2}) p={:+.3} r={:+.3} hits={} blk={}",
-                car.position.x,
-                car.position.y,
-                car.position.z,
-                delta.x,
-                delta.y,
-                delta.z,
-                car.velocity.x,
-                car.velocity.y,
-                car.velocity.z,
-                car.pitch,
-                car.roll,
-                car.scenery_hits,
-                car.scenery_blocked_pose
-            );
-        }
         assert!(
             !nearby.overlaps(&collider, car.pose()),
             "overlap persistant sur la glissière au tick {tick}"
         );
+        let delta = car.position - prev_pos;
         assert!(
             delta.z >= -1e-3,
             "mini-rollback détecté au tick {tick} : dz={:.4}",
