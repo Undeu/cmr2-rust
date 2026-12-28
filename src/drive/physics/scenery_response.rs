@@ -77,43 +77,55 @@ impl Car {
             travel *= 1.0 - fraction;
             let mut underbelly_stepped = false;
             if impact.point.y < center_at_impact.y - 0.15 && impact.normal.y.abs() < 0.45 {
-                let mut up_planes = clip_planes;
-                let mut up_count = clip_count;
-                if up_count < MAX_SLIDE_ITERATIONS
-                    && up_planes[..up_count].iter().all(|p| p.dot(Vec3::Y) <= 0.999)
-                {
-                    up_planes[up_count] = Vec3::Y;
-                    up_count += 1;
-                }
-                let up_travel = clip_travel_against_planes(travel, &up_planes[..up_count]);
-                let origin_pose = CarPose {
-                    position: self.position,
-                    ..old_pose
-                };
-                for offset in SEAM_CLEARANCE_STEPS {
-                    if offset > seam_nudge_budget {
-                        break;
+                let horiz_travel = travel.with_y(0.0);
+                let horiz_normal = impact.normal.with_y(0.0).normalize_or_zero();
+                let opposes_horiz = horiz_travel.length_squared() > 1e-10
+                    && horiz_normal != Vec3::ZERO
+                    && horiz_normal.dot(horiz_travel.normalize()) < -0.5;
+                if opposes_horiz {
+                    let mut up_planes = clip_planes;
+                    let mut up_count = clip_count;
+                    if up_count < MAX_SLIDE_ITERATIONS
+                        && up_planes[..up_count].iter().all(|p| p.dot(Vec3::Y) <= 0.999)
+                    {
+                        up_planes[up_count] = Vec3::Y;
+                        up_count += 1;
                     }
-                    let shift = Vec3::Y * offset;
-                    let nudged = self.position + shift;
-                    let nudged_pose = CarPose {
-                        position: nudged,
+                    let up_travel = clip_travel_against_planes(travel, &up_planes[..up_count]);
+                    let origin_pose = CarPose {
+                        position: self.position,
                         ..old_pose
                     };
-                    if obstacles.cast(collider, origin_pose, shift).is_some()
-                        || obstacles.overlaps(collider, nudged_pose)
+                    if up_travel.length_squared() > 1e-10
+                        && obstacles
+                            .cast(collider, origin_pose, up_travel)
+                            .is_some_and(|pre| pre.time <= 0.15)
                     {
-                        break;
-                    }
-                    if up_travel.length_squared() < 1e-10
-                        || obstacles
-                            .cast(collider, nudged_pose, up_travel)
-                            .is_none_or(|next| next.time > 0.25)
-                    {
-                        self.position = nudged;
-                        seam_nudge_budget -= offset;
-                        underbelly_stepped = true;
-                        break;
+                        for offset in SEAM_CLEARANCE_STEPS {
+                            if offset > seam_nudge_budget {
+                                break;
+                            }
+                            let shift = Vec3::Y * offset;
+                            let nudged = self.position + shift;
+                            let nudged_pose = CarPose {
+                                position: nudged,
+                                ..old_pose
+                            };
+                            if obstacles.cast(collider, origin_pose, shift).is_some()
+                                || obstacles.overlaps(collider, nudged_pose)
+                            {
+                                break;
+                            }
+                            if obstacles
+                                .cast(collider, nudged_pose, up_travel)
+                                .is_none_or(|next| next.time > 0.50)
+                            {
+                                self.position = nudged;
+                                seam_nudge_budget -= offset;
+                                underbelly_stepped = true;
+                                break;
+                            }
+                        }
                     }
                 }
             }
