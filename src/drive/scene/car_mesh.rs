@@ -73,6 +73,17 @@ impl CarGeometry {
             .map(|p| p.indices.len() / 3)
             .sum()
     }
+
+    pub(in crate::drive) fn body_positions(&self) -> Vec<(Vec3, ShellLayer)> {
+        self.parts
+            .iter()
+            .filter(|part| part.mount.wheel.is_none())
+            .flat_map(|part| {
+                let layer = part.layer;
+                part.vertices.iter().map(move |v| (v.position, layer))
+            })
+            .collect()
+    }
 }
 
 pub(super) struct PartGeometry {

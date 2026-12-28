@@ -2521,14 +2521,7 @@ fn italy_1_guardrail_belly_and_stratos_low_impact_regressions() -> Result<()> {
     let wheel_centers = std::array::from_fn(|i| stratos_geom.axles.wheels[i].hub);
     let wheel_radii = std::array::from_fn(|i| stratos_geom.axles.wheels[i].free_radius);
     let (mut shell, _) = damage::ShellDeformation::from_body_positions_with_config(
-        stratos_geom
-            .parts
-            .iter()
-            .filter(|part| part.mount.wheel.is_none())
-            .flat_map(|part| {
-                let layer = part.layer;
-                part.vertices.iter().map(move |v| (v.position, layer))
-            }),
+        stratos_geom.body_positions(),
         wheel_centers,
         wheel_radii,
         stratos_geom.architecture,
