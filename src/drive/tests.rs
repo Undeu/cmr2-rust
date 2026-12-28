@@ -2186,6 +2186,7 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
         )?;
         let mut crawl_streak = 0usize;
         let mut blocked_streak = 0usize;
+        let road_dir = vec2(10.99, 11.46).normalize();
         for tick in 0..25 {
             let (steer, throttle) = match tick {
                 0 => (-1.0, 0.97),
@@ -2221,8 +2222,10 @@ fn italy_10_guardrail_and_wall_sliding_regressions() -> Result<()> {
                 "run 4 tick {tick} : overlap persistant"
             );
             assert!(
-                delta.z > 0.0,
-                "run 4 tick {tick} : recul parasite dz={:+.4}",
+                delta.x > 0.0 && delta.xz().dot(road_dir) > 0.04,
+                "run 4 tick {tick} : recul ou blocage sur la route d=({:+.4},{:+.4},{:+.4}) ds={ds:.4}/{expected_ds:.4}",
+                delta.x,
+                delta.y,
                 delta.z
             );
             if prev_speed > 8.0 {
