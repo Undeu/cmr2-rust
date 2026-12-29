@@ -1474,12 +1474,10 @@ impl Scene {
         let Some(sim) = &mut self.banner_sim else {
             return;
         };
-        let dirty = sim.step(dt, focus_pos);
-        let verts = sim.gpu_verts();
-        for (start, count) in dirty {
+        if let Some((start, count)) = sim.step(dt, focus_pos) {
             let s = start as usize;
             let e = s + count as usize;
-            crate::gfx::update_cloth_vertices(start, &verts[s..e]);
+            crate::gfx::update_cloth_vertices(start, &sim.gpu_verts()[s..e]);
         }
     }
 

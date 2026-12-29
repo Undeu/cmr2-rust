@@ -246,14 +246,17 @@ impl BannerSim {
 
     /// Gently animates all sponsor banners within `ANIMATE_RADIUS_M` with a subtle wind sway.
     /// Left and right vertical edges remain strictly fixed to their stakes.
-    pub(in crate::drive) fn step(&mut self, dt: f32, focus_pos: Vec3) -> Vec<(u32, u32)> {
+    /// Returns a single coalesced vertex range `(start, count)` covering all updated banners,
+    /// so callers issue at most one GPU buffer upload per frame.
+    pub(in crate::drive) fn step(&mut self, dt: f32, focus_pos: Vec3) -> Option<(u32, u32)> {
         let dt = dt.clamp(0.0, 1.0 / 30.0);
         if dt <= 1e-6 {
-            return Vec::new();
+            return None;
         }
         self.sim_time_s += dt;
         let t = self.sim_time_s;
-        let mut dirty_ranges = Vec::new();
+        let mut dirty_start = u32::MAX;
+        let mut dirty_end = 0u32;
 
         for b in &mut self.banners {
             let dist = b.rest_center.distance(focus_pos) - b.rest_radius;
@@ -276,10 +279,11 @@ impl BannerSim {
                 }
             }
             b.export_gpu_verts(&mut self.gpu_verts);
-            dirty_ranges.push((b.vert_start, b.vert_count));
+            dirty_start = dirty_start.min(b.vert_start);
+            dirty_end = dirty_end.max(b.vert_start + b.vert_count);
         }
 
-        dirty_ranges
+        (dirty_end > dirty_start).then_some((dirty_start, dirty_end - dirty_start))
     }
 }
 
@@ -327,5 +331,41 @@ mod tests {
             .map(|(p, r)| p.distance(*r))
             .fold(0.0_f32, f32::max);
         assert!(max_disp > 0.005 && max_disp < 0.12, "unexpected max_disp={max_disp}");
+    }
+
+    #[test]
+    fn step_coalesces_dirty_range_to_animated_banners() {
+        let make_spec = |x: f32| ClothBannerSpec {
+            texture: Vec::new(),
+            _texture_name: "ban_test".into(),
+            corners: [
+                Vec3::new(x - 2.5, 0.2, 0.0),
+                Vec3::new(x + 2.5, 0.2, 0.0),
+                Vec3::new(x - 2.5, 1.3, 0.0),
+                Vec3::new(x + 2.5, 1.3, 0.0),
+            ],
+            uvs: [
+                Vec2::new(0.0, 1.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+            ],
+            _normal: Vec3::Z,
+            width: 5.0,
+            height: 1.1,
+        };
+        let specs = [
+            make_spec(0.0),
+            make_spec(10.0),
+            make_spec(ANIMATE_RADIUS_M + 200.0),
+        ];
+        let mut sim = BannerSim::build(&specs).expect("sim built");
+        let expected_count = sim.banners[0].vert_count + sim.banners[1].vert_count;
+
+        assert_eq!(sim.step(1.0 / 60.0, Vec3::ZERO), Some((0, expected_count)));
+        assert_eq!(
+            sim.step(1.0 / 60.0, Vec3::new(0.0, 0.0, ANIMATE_RADIUS_M + 500.0)),
+            None
+        );
     }
 }
