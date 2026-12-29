@@ -283,7 +283,7 @@ impl BannerSim {
             dirty_end = dirty_end.max(b.vert_start + b.vert_count);
         }
 
-        (dirty_end > dirty_start).then_some((dirty_start, dirty_end - dirty_start))
+        (dirty_end > dirty_start).then(|| (dirty_start, dirty_end - dirty_start))
     }
 }
 
