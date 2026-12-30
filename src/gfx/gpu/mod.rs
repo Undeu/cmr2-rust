@@ -472,7 +472,7 @@ pub(super) struct SkyResources {
     pub(super) sky_lut_dirty: bool,
     pub(super) celestial_uniform_buf: wgpu::Buffer,
     pub(super) pending_sky_lut_uniforms: Option<super::types::SkyLutUniforms>,
-    pub(super) pending_celestial_uniforms: Option<SkyCelestialUniforms>,
+    pub(super) pending_celestial_uniforms: Option<super::types::SkyCelestialUniforms>,
 }
 
 pub(super) struct PipelineCache {
