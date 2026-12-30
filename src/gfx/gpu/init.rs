@@ -878,7 +878,7 @@ impl GpuState {
 
         Ok(Self {
             adapter,
-            device,
+            device: device.clone(),
             queue,
             surface: super::SwapchainState {
                 surface,
