@@ -256,6 +256,7 @@ pub(super) struct GpuParticleSystem {
     // Pending frame work
     pending_frame: Option<GpuParticleFrame>,
     needs_initial_reset: bool,
+    last_render_ub_params: Option<(u32, u32, u32)>,
 }
 
 impl GpuParticleSystem {
@@ -759,6 +760,7 @@ impl GpuParticleSystem {
             render_bg_mirror,
             pending_frame: None,
             needs_initial_reset: true,
+            last_render_ub_params: None,
         }
     }
 
@@ -940,6 +942,7 @@ impl GpuParticleSystem {
         self.render_bg_translucent = rbt;
         self.render_bg_mirror = rbm;
         self.needs_initial_reset = true;
+        self.last_render_ub_params = None;
     }
 
     pub(super) fn queue_reset(&mut self) {
@@ -957,39 +960,58 @@ impl GpuParticleSystem {
     pub(super) fn dispatch_compute(
         &mut self,
         queue: &wgpu::Queue,
+        belt: &mut wgpu::util::StagingBelt,
         encoder: &mut wgpu::CommandEncoder,
         viewport_h_px: u32,
         mirror_h_px: u32,
         ts_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
         // Keep viewport height fresh for anti-shimmer minimum pixel clamping.
-        queue.write_buffer(
-            &self.render_ub_opaque,
-            0,
-            bytemuck::bytes_of(&ParticleRenderUniforms {
-                params: [0, self.capacity, 0, viewport_h_px.max(1)],
-            }),
-        );
-        queue.write_buffer(
-            &self.render_ub_translucent,
-            0,
-            bytemuck::bytes_of(&ParticleRenderUniforms {
-                params: [self.capacity, self.capacity, 1, viewport_h_px.max(1)],
-            }),
-        );
-        queue.write_buffer(
-            &self.render_ub_mirror,
-            0,
-            bytemuck::bytes_of(&ParticleRenderUniforms {
-                params: [self.capacity * 2, self.capacity, 2, mirror_h_px.max(1)],
-            }),
-        );
+        let vp_h = viewport_h_px.max(1);
+        let mir_h = mirror_h_px.max(1);
+        let render_ub_key = (self.capacity, vp_h, mir_h);
+        if self.last_render_ub_params != Some(render_ub_key) {
+            super::stage_write_buffer(
+                belt,
+                encoder,
+                &self.render_ub_opaque,
+                0,
+                bytemuck::bytes_of(&ParticleRenderUniforms {
+                    params: [0, self.capacity, 0, vp_h],
+                }),
+            );
+            super::stage_write_buffer(
+                belt,
+                encoder,
+                &self.render_ub_translucent,
+                0,
+                bytemuck::bytes_of(&ParticleRenderUniforms {
+                    params: [self.capacity, self.capacity, 1, vp_h],
+                }),
+            );
+            super::stage_write_buffer(
+                belt,
+                encoder,
+                &self.render_ub_mirror,
+                0,
+                bytemuck::bytes_of(&ParticleRenderUniforms {
+                    params: [self.capacity * 2, self.capacity, 2, mir_h],
+                }),
+            );
+            self.last_render_ub_params = Some(render_ub_key);
+        }
 
         let Some(mut frame) = self.pending_frame.take() else {
             if self.needs_initial_reset {
                 let mut u = ParticleSimUniforms::default();
                 u.counts[0] = self.capacity;
-                queue.write_buffer(&self.sim_uniform_buf, 0, bytemuck::bytes_of(&u));
+                super::stage_write_buffer(
+                    belt,
+                    encoder,
+                    &self.sim_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&u),
+                );
                 let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("particles-reset-only"),
                     timestamp_writes: ts_writes,
@@ -1052,9 +1074,17 @@ impl GpuParticleSystem {
         frame.uniforms.counts[2] = frame.uniforms.counts[2].min(MAX_GPU_WAKE_NODES as u32);
         frame.uniforms.counts[3] = frame.uniforms.counts[3].min(MAX_GPU_OBSTACLES as u32);
 
-        queue.write_buffer(&self.sim_uniform_buf, 0, bytemuck::bytes_of(&frame.uniforms));
+        super::stage_write_buffer(
+            belt,
+            encoder,
+            &self.sim_uniform_buf,
+            0,
+            bytemuck::bytes_of(&frame.uniforms),
+        );
         if emitter_count > 0 && !is_paused {
-            queue.write_buffer(
+            super::stage_write_buffer(
+                belt,
+                encoder,
                 &self.emitters_buf,
                 0,
                 bytemuck::cast_slice(&frame.emitters[..emitter_count]),

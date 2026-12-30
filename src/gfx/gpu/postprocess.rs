@@ -7,8 +7,8 @@ use super::{
 };
 
 impl GpuState {
-    pub(super) fn upload_tonemap_uniforms(&self, post_params: [f32; 4], post_params2: [f32; 4]) {
-        let u = TonemapUniforms {
+    fn build_tonemap_uniforms(&self, post_params: [f32; 4], post_params2: [f32; 4]) -> TonemapUniforms {
+        TonemapUniforms {
             params: [
                 self.hdr.scene_paper_white_scale,
                 self.hdr.peak_ratio,
@@ -17,7 +17,11 @@ impl GpuState {
             ],
             post_params,
             post_params2,
-        };
+        }
+    }
+
+    pub(super) fn upload_tonemap_uniforms(&self, post_params: [f32; 4], post_params2: [f32; 4]) {
+        let u = self.build_tonemap_uniforms(post_params, post_params2);
         self.queue
             .write_buffer(&self.post.tonemap_uniform_buf, 0, bytemuck::bytes_of(&u));
     }
@@ -63,7 +67,9 @@ impl GpuState {
                 ],
                 filter_params: [0.0; 4],
             };
-            self.queue.write_buffer(
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                encoder,
                 &targets_3d.bloom_mips[0].down_ub,
                 0,
                 bytemuck::bytes_of(&mip0_u),
@@ -221,7 +227,9 @@ impl GpuState {
                 head_l_screen,
                 head_r_screen,
             };
-            self.queue.write_buffer(
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                encoder,
                 &self.post.lens_uniform_buf,
                 0,
                 bytemuck::bytes_of(&lens_u),
@@ -244,7 +252,9 @@ impl GpuState {
                 params1: [if reset_exp { 1.0 } else { 0.0 }, 0.24, 3.0, 1.1],
                 params2: [night_factor, 0.0, 0.0, 0.0],
             };
-            self.queue.write_buffer(
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                encoder,
                 &self.post.eye_adapt_uniform_buf,
                 0,
                 bytemuck::bytes_of(&eye_u),
@@ -498,7 +508,9 @@ impl GpuState {
                     ],
                     exhaust_params: [ex_u, ex_v, ex_d, heat_eff],
                 };
-                self.queue.write_buffer(
+                super::stage_write_buffer(
+                    &mut self.staging.belt,
+                    encoder,
                     &self.post.scene_post_uniform_buf,
                     0,
                     bytemuck::bytes_of(&sp_u),
@@ -531,14 +543,27 @@ impl GpuState {
                 tonemap_use_post_hdr = true;
             }
 
-            self.upload_tonemap_uniforms(
-                [
+            let tm_u = TonemapUniforms {
+                params: [
+                    self.hdr.scene_paper_white_scale,
+                    self.hdr.peak_ratio,
+                    if self.hdr.output_hdr_active { 1.0 } else { 0.0 },
+                    0.0,
+                ],
+                post_params: [
                     t.bloom,
                     1.0,
                     t.vignette,
                     if t.dithering { 1.0 } else { 0.0 },
                 ],
-                [t.auto_exposure.clamp(0.0, 4.0), 0.0, 0.0, 0.0],
+                post_params2: [t.auto_exposure.clamp(0.0, 4.0), 0.0, 0.0, 0.0],
+            };
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                encoder,
+                &self.post.tonemap_uniform_buf,
+                0,
+                bytemuck::bytes_of(&tm_u),
             );
             self.post.prev_camera_vp = Some(pass.camera_vp);
             self.post.prev_camera_profile = Some(lp.profile);
@@ -552,7 +577,23 @@ impl GpuState {
         } else if !overlay {
             // Non-post-processed scene pass (lens effects disabled or reduced viewport):
             // reset tonemap post_params so previous fullscreen settings cannot leak.
-            self.upload_tonemap_uniforms([0.0; 4], [0.0; 4]);
+            let tm_u = TonemapUniforms {
+                params: [
+                    self.hdr.scene_paper_white_scale,
+                    self.hdr.peak_ratio,
+                    if self.hdr.output_hdr_active { 1.0 } else { 0.0 },
+                    0.0,
+                ],
+                post_params: [0.0; 4],
+                post_params2: [0.0; 4],
+            };
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                encoder,
+                &self.post.tonemap_uniform_buf,
+                0,
+                bytemuck::bytes_of(&tm_u),
+            );
             if is_fullscreen_scene {
                 self.post.prev_camera_vp = None;
             }

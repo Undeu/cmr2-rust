@@ -78,30 +78,73 @@ impl GpuState {
             self.ensure_3d_ready();
         }
         self.ensure_dynamic_buffers();
-        if !self.staging.cpu_vertices.is_empty() {
-            self.queue.write_buffer(
-                &self.staging.dyn_vertex_buf,
-                0,
-                bytemuck::cast_slice(&self.staging.cpu_vertices),
-            );
-        }
-        if !self.staging.cpu_indices.is_empty() {
-            self.queue.write_buffer(
-                &self.staging.dyn_index_buf,
-                0,
-                bytemuck::cast_slice(&self.staging.cpu_indices),
-            );
-        }
-        if !self.staging.cpu_uniforms.is_empty() {
-            self.queue
-                .write_buffer(&self.staging.dyn_uniform_buf, 0, &self.staging.cpu_uniforms);
-        }
+        let _ = self.device.poll(wgpu::PollType::Poll);
 
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame-encoder"),
             });
+
+        if let Some(u) = self.sky.pending_sky_lut_uniforms.take() {
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                &mut encoder,
+                &self.sky.sky_lut_uniform_buf,
+                0,
+                bytemuck::bytes_of(&u),
+            );
+        }
+        if let Some(u) = self.sky.pending_celestial_uniforms.take() {
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                &mut encoder,
+                &self.sky.celestial_uniform_buf,
+                0,
+                bytemuck::bytes_of(&u),
+            );
+        }
+        if let Some(cloth) = &mut self.cloth
+            && let Some(vert_offset) = cloth.pending_offset.take()
+            && !cloth.pending_verts.is_empty()
+        {
+            let byte_offset = u64::from(vert_offset) * std::mem::size_of::<GpuVertex>() as u64;
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                &mut encoder,
+                &cloth.vertex_buf,
+                byte_offset,
+                bytemuck::cast_slice(&cloth.pending_verts),
+            );
+            cloth.pending_verts.clear();
+        }
+        if !self.staging.cpu_vertices.is_empty() {
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                &mut encoder,
+                &self.staging.dyn_vertex_buf,
+                0,
+                bytemuck::cast_slice(&self.staging.cpu_vertices),
+            );
+        }
+        if !self.staging.cpu_indices.is_empty() {
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                &mut encoder,
+                &self.staging.dyn_index_buf,
+                0,
+                bytemuck::cast_slice(&self.staging.cpu_indices),
+            );
+        }
+        if !self.staging.cpu_uniforms.is_empty() {
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                &mut encoder,
+                &self.staging.dyn_uniform_buf,
+                0,
+                &self.staging.cpu_uniforms,
+            );
+        }
 
         if self.sky.sky_lut_dirty {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -158,7 +201,14 @@ impl GpuState {
             let ts_writes = profiler
                 .as_mut()
                 .and_then(|p| p.alloc_compute_span(ProfileSpanKind::ParticlesCompute));
-            particles.dispatch_compute(&self.queue, &mut encoder, vp_h, mirror_h, ts_writes);
+            particles.dispatch_compute(
+                &self.queue,
+                &mut self.staging.belt,
+                &mut encoder,
+                vp_h,
+                mirror_h,
+                ts_writes,
+            );
         }
 
         let mut passes = std::mem::take(&mut self.staging.passes);
@@ -803,6 +853,7 @@ impl GpuState {
         }
 
         self.profiler = profiler;
+        self.staging.belt.finish_and_recall_on_submit(&encoder);
         self.queue.submit(std::iter::once(encoder.finish()));
         passes.clear();
         self.staging.passes = passes;

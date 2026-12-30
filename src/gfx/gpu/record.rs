@@ -274,20 +274,12 @@ impl GpuState {
     }
 
     pub fn update_sky_lut_gpu(&mut self, uniforms: super::super::types::SkyLutUniforms) {
-        self.queue.write_buffer(
-            &self.sky.sky_lut_uniform_buf,
-            0,
-            bytemuck::bytes_of(&uniforms),
-        );
+        self.sky.pending_sky_lut_uniforms = Some(uniforms);
         self.sky.sky_lut_dirty = true;
     }
 
     pub fn set_celestial_uniforms(&mut self, uniforms: SkyCelestialUniforms) {
-        self.queue.write_buffer(
-            &self.sky.celestial_uniform_buf,
-            0,
-            bytemuck::bytes_of(&uniforms),
-        );
+        self.sky.pending_celestial_uniforms = Some(uniforms);
     }
 
     pub fn begin_shadow_pass(

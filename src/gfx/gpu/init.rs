@@ -941,6 +941,8 @@ impl GpuState {
                 sky_lut_gen_bg,
                 sky_lut_dirty: false,
                 celestial_uniform_buf,
+                pending_sky_lut_uniforms: None,
+                pending_celestial_uniforms: None,
             },
             pipelines: super::PipelineCache {
                 gpu_3d: None,
@@ -999,6 +1001,7 @@ impl GpuState {
                 last_draw_uniform: None,
                 passes: Vec::with_capacity(16),
                 main_color_initialized: false,
+                belt: wgpu::util::StagingBelt::new(device.clone(), 4 * 1024 * 1024),
             },
             active: super::ActivePassState {
                 active_target: TargetKind::Main,

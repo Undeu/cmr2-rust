@@ -447,6 +447,20 @@ pub(super) struct ShadowResources {
     pub(super) shadow_layer_views: [wgpu::TextureView; SHADOW_CASCADES as usize],
 }
 
+pub(super) fn stage_write_buffer(
+    belt: &mut wgpu::util::StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::Buffer,
+    offset: u64,
+    data: &[u8],
+) {
+    let Some(size) = wgpu::BufferSize::new(data.len() as u64) else {
+        return;
+    };
+    belt.write_buffer(encoder, target, offset, size)
+        .copy_from_slice(data);
+}
+
 pub(super) struct SkyResources {
     #[allow(dead_code)]
     pub(super) sky_lut_texture: wgpu::Texture,
@@ -457,6 +471,8 @@ pub(super) struct SkyResources {
     pub(super) sky_lut_gen_bg: wgpu::BindGroup,
     pub(super) sky_lut_dirty: bool,
     pub(super) celestial_uniform_buf: wgpu::Buffer,
+    pub(super) pending_sky_lut_uniforms: Option<super::types::SkyLutUniforms>,
+    pub(super) pending_celestial_uniforms: Option<SkyCelestialUniforms>,
 }
 
 pub(super) struct PipelineCache {
@@ -515,6 +531,7 @@ pub(super) struct FrameStaging {
     pub(super) last_draw_uniform: Option<(DrawUniforms, u32)>,
     pub(super) passes: Vec<RecordedPass>,
     pub(super) main_color_initialized: bool,
+    pub(super) belt: wgpu::util::StagingBelt,
 }
 
 pub(super) struct ActivePassState {
@@ -573,6 +590,8 @@ pub(crate) struct GpuState {
 struct BannerBuffers {
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
+    pending_offset: Option<u32>,
+    pending_verts: Vec<GpuVertex>,
 }
 
 
@@ -657,16 +676,44 @@ impl GpuState {
         self.cloth = Some(BannerBuffers {
             vertex_buf,
             index_buf,
+            pending_offset: None,
+            pending_verts: Vec::new(),
         });
     }
 
     pub fn update_cloth_vertices(&mut self, vert_offset: u32, verts: &[GpuVertex]) {
-        if let Some(cloth) = &self.cloth
-            && !verts.is_empty()
-        {
-            let byte_offset = u64::from(vert_offset) * std::mem::size_of::<GpuVertex>() as u64;
-            self.queue
-                .write_buffer(&cloth.vertex_buf, byte_offset, bytemuck::cast_slice(verts));
+        let Some(cloth) = &mut self.cloth else {
+            return;
+        };
+        if verts.is_empty() {
+            return;
+        }
+        match cloth.pending_offset {
+            None => {
+                cloth.pending_offset = Some(vert_offset);
+                cloth.pending_verts.clear();
+                cloth.pending_verts.extend_from_slice(verts);
+            }
+            Some(prev_off)
+                if vert_offset >= prev_off
+                    && (vert_offset - prev_off) as usize + verts.len()
+                        <= cloth.pending_verts.len() =>
+            {
+                let rel = (vert_offset - prev_off) as usize;
+                cloth.pending_verts[rel..rel + verts.len()].copy_from_slice(verts);
+            }
+            Some(prev_off) => {
+                // Rare disjoint write before flush: push previous range first.
+                let byte_offset = u64::from(prev_off) * std::mem::size_of::<GpuVertex>() as u64;
+                self.queue.write_buffer(
+                    &cloth.vertex_buf,
+                    byte_offset,
+                    bytemuck::cast_slice(&cloth.pending_verts),
+                );
+                cloth.pending_offset = Some(vert_offset);
+                cloth.pending_verts.clear();
+                cloth.pending_verts.extend_from_slice(verts);
+            }
         }
     }
 
