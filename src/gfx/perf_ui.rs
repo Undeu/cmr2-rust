@@ -6,7 +6,7 @@ use super::{
     Color, GpuProfileStats, KeyCode, MouseButton, ParticleQuality, ProfileConsumer,
     draw_aa_polyline, draw_curve_area, draw_line, draw_ring_arc,
     draw_rounded_rect, draw_rounded_rect_lines, draw_rounded_shadow, draw_text,
-    gpu_adapter_info, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed,
+    get_frame_time, gpu_adapter_info, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed,
     last_gpu_profile_stats, lens_effects_enabled, mouse_position, particle_quality,
     profiler_mirrors_enabled, rt_reflections_enabled, rt_supported, screen_height, screen_width,
     set_default_camera, set_gpu_profile_consumer, set_lens_effects_enabled,
@@ -14,7 +14,12 @@ use super::{
 };
 
 const HISTORY_LEN: usize = 120;
-const EMA_ALPHA: f64 = 0.08;
+const EMA_STAGE_TAU_S: f64 = 0.35;
+const PEAK_DECAY_TAU_S: f64 = 0.55;
+const HOVER_POP_TAU_S: f32 = 0.075;
+const SORT_HYSTERESIS_RATIO: f64 = 1.15;
+const SORT_HYSTERESIS_ABS_MS: f64 = 0.08;
+const SORT_REORDER_COOLDOWN_S: f64 = 0.75;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CpuDriveSample {
@@ -85,7 +90,6 @@ impl DrillNode {
 
 #[derive(Clone, Copy, Debug)]
 struct PerfSlice {
-    #[cfg_attr(not(test), allow(dead_code))]
     id: &'static str,
     label: &'static str,
     ms: f64,
@@ -111,8 +115,15 @@ struct PerfUiState {
     keyboard_blocked: bool,
     pending_drive: Option<CpuDriveSample>,
     latest: FrameMetrics,
+    ema_fast: FrameMetrics,
     ema: FrameMetrics,
     ema_initialized: bool,
+    peak_display: FrameMetrics,
+    peak_display_initialized: bool,
+    stable_order_key: Option<(PerfTab, DrillNode)>,
+    stable_order: Vec<&'static str>,
+    sort_cooldown_s: f64,
+    hover_pops: Vec<(&'static str, f32)>,
     history: VecDeque<FrameMetrics>,
     spark_gpu_ms: VecDeque<f32>,
     spark_frame_ms: VecDeque<f32>,
@@ -148,8 +159,15 @@ impl Default for PerfUiState {
             keyboard_blocked: false,
             pending_drive: None,
             latest: FrameMetrics::default(),
+            ema_fast: FrameMetrics::default(),
             ema: FrameMetrics::default(),
             ema_initialized: false,
+            peak_display: FrameMetrics::default(),
+            peak_display_initialized: false,
+            stable_order_key: None,
+            stable_order: Vec::new(),
+            sort_cooldown_s: 0.0,
+            hover_pops: Vec::new(),
             history: VecDeque::with_capacity(HISTORY_LEN),
             spark_gpu_ms: VecDeque::with_capacity(HISTORY_LEN),
             spark_frame_ms: VecDeque::with_capacity(HISTORY_LEN),
@@ -254,17 +272,33 @@ pub fn finish_frame(
             drive,
             gpu,
         };
+        let dt_s = (frame_total_ms / 1000.0).clamp(1.0 / 240.0, 0.1);
         st.latest = sample;
         if !st.ema_initialized {
+            st.ema_fast = sample;
             st.ema = sample;
             st.ema_initialized = true;
         } else {
-            blend_metrics(&mut st.ema, &sample, EMA_ALPHA);
+            if !st.ema_fast.gpu.has_gpu_timestamps && sample.gpu.has_gpu_timestamps {
+                st.ema_fast.gpu = sample.gpu;
+                st.ema.gpu = sample.gpu;
+            }
+            let alpha = exp_alpha(dt_s, EMA_STAGE_TAU_S);
+            blend_metrics(&mut st.ema_fast, &sample, alpha);
+            blend_metrics(&mut st.ema, &st.ema_fast, alpha);
         }
         if st.history.len() >= HISTORY_LEN {
             st.history.pop_front();
         }
         st.history.push_back(sample);
+        let raw_peak = peak_metrics(&st.history, &sample);
+        if !st.peak_display_initialized {
+            st.peak_display = raw_peak;
+            st.peak_display_initialized = true;
+        } else {
+            let decay_alpha = exp_alpha(dt_s, PEAK_DECAY_TAU_S);
+            blend_peak_metrics(&mut st.peak_display, &raw_peak, decay_alpha);
+        }
         let g_ms = if sample.gpu.has_gpu_timestamps {
             sample.gpu.total_gpu_ms() as f32
         } else {
@@ -281,10 +315,217 @@ pub fn finish_frame(
     });
 }
 
+fn exp_alpha(dt_s: f64, tau_s: f64) -> f64 {
+    if tau_s <= 0.0 {
+        return 1.0;
+    }
+    1.0 - (-dt_s.max(0.0) / tau_s).exp()
+}
+
 fn lerp_f64(dst: &mut f64, src: f64, a: f64) {
     if src.is_finite() {
         *dst += (src - *dst) * a;
     }
+}
+
+fn peak_step_f64(dst: &mut f64, src: f64, decay_alpha: f64) {
+    if !src.is_finite() {
+        return;
+    }
+    if src > *dst {
+        *dst = src;
+    } else {
+        *dst += (src - *dst) * decay_alpha;
+    }
+}
+
+fn blend_peak_metrics(dst: &mut FrameMetrics, src: &FrameMetrics, decay_alpha: f64) {
+    peak_step_f64(&mut dst.frame_total_ms, src.frame_total_ms, decay_alpha);
+    peak_step_f64(&mut dst.poll_ms, src.poll_ms, decay_alpha);
+    peak_step_f64(&mut dst.flush_submit_ms, src.flush_submit_ms, decay_alpha);
+    peak_step_f64(&mut dst.present_wait_ms, src.present_wait_ms, decay_alpha);
+    peak_step_f64(&mut dst.drive.physics_ms, src.drive.physics_ms, decay_alpha);
+    peak_step_f64(
+        &mut dst.drive.particles_cpu_ms,
+        src.drive.particles_cpu_ms,
+        decay_alpha,
+    );
+    peak_step_f64(&mut dst.drive.cloth_ms, src.drive.cloth_ms, decay_alpha);
+    peak_step_f64(&mut dst.drive.audio_ms, src.drive.audio_ms, decay_alpha);
+    peak_step_f64(
+        &mut dst.drive.render_shadows_ms,
+        src.drive.render_shadows_ms,
+        decay_alpha,
+    );
+    peak_step_f64(
+        &mut dst.drive.render_mirrors_ms,
+        src.drive.render_mirrors_ms,
+        decay_alpha,
+    );
+    peak_step_f64(
+        &mut dst.drive.render_scene_ms,
+        src.drive.render_scene_ms,
+        decay_alpha,
+    );
+    peak_step_f64(
+        &mut dst.drive.render_ui_ms,
+        src.drive.render_ui_ms,
+        decay_alpha,
+    );
+    dst.drive.physics_steps = src.drive.physics_steps;
+    dst.drive.particles_alive = src.drive.particles_alive;
+
+    let dg = &mut dst.gpu;
+    let sg = &src.gpu;
+    dg.phys_width = sg.phys_width;
+    dg.phys_height = sg.phys_height;
+    dg.msaa_samples = sg.msaa_samples;
+    dg.rt_active = sg.rt_active;
+    dg.hdr_active = sg.hdr_active;
+    dg.shadow_draws = sg.shadow_draws;
+    dg.shadow_tris = sg.shadow_tris;
+    dg.mirror_draws = sg.mirror_draws;
+    dg.mirror_tris = sg.mirror_tris;
+    dg.main_draws = sg.main_draws;
+    dg.main_tris = sg.main_tris;
+    dg.ui_draws = sg.ui_draws;
+    dg.dyn_verts = sg.dyn_verts;
+    dg.rt_draws = sg.rt_draws;
+    dg.rt_tris = sg.rt_tris;
+    dg.sky_draws = sg.sky_draws;
+    dg.sky_tris = sg.sky_tris;
+    dg.terrain_draws = sg.terrain_draws;
+    dg.terrain_tris = sg.terrain_tris;
+    dg.scenery_draws = sg.scenery_draws;
+    dg.scenery_tris = sg.scenery_tris;
+    dg.vehicle_draws = sg.vehicle_draws;
+    dg.vehicle_tris = sg.vehicle_tris;
+    dg.effects_draws = sg.effects_draws;
+    dg.effects_tris = sg.effects_tris;
+    dg.particles_draws = sg.particles_draws;
+    dg.has_gpu_timestamps = sg.has_gpu_timestamps;
+    dg.has_subpass_timestamps = sg.has_subpass_timestamps;
+    peak_step_f64(&mut dg.sky_lut_ms, sg.sky_lut_ms, decay_alpha);
+    peak_step_f64(&mut dg.shadow_c0_ms, sg.shadow_c0_ms, decay_alpha);
+    peak_step_f64(&mut dg.shadow_c1_ms, sg.shadow_c1_ms, decay_alpha);
+    peak_step_f64(
+        &mut dg.shadow_headlight_ms,
+        sg.shadow_headlight_ms,
+        decay_alpha,
+    );
+    peak_step_f64(&mut dg.mirrors_ms, sg.mirrors_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_3d_ms, sg.main_3d_ms, decay_alpha);
+    peak_step_f64(&mut dg.rt_vehicle_ms, sg.rt_vehicle_ms, decay_alpha);
+    peak_step_f64(&mut dg.rt_terrain_ms, sg.rt_terrain_ms, decay_alpha);
+    peak_step_f64(&mut dg.rt_scenery_ms, sg.rt_scenery_ms, decay_alpha);
+    peak_step_f64(&mut dg.rt_other_ms, sg.rt_other_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_sky_ms, sg.main_sky_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_terrain_ms, sg.main_terrain_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_scenery_ms, sg.main_scenery_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_vehicle_ms, sg.main_vehicle_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_effects_ms, sg.main_effects_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_particles_ms, sg.main_particles_ms, decay_alpha);
+    peak_step_f64(&mut dg.main_other_ms, sg.main_other_ms, decay_alpha);
+    peak_step_f64(&mut dg.post_process_ms, sg.post_process_ms, decay_alpha);
+    peak_step_f64(&mut dg.post_depth_ms, sg.post_depth_ms, decay_alpha);
+    peak_step_f64(&mut dg.post_eye_adapt_ms, sg.post_eye_adapt_ms, decay_alpha);
+    peak_step_f64(&mut dg.post_bloom_ms, sg.post_bloom_ms, decay_alpha);
+    peak_step_f64(&mut dg.post_lens_flare_ms, sg.post_lens_flare_ms, decay_alpha);
+    peak_step_f64(
+        &mut dg.post_scene_spatial_ms,
+        sg.post_scene_spatial_ms,
+        decay_alpha,
+    );
+    peak_step_f64(&mut dg.tonemap_ms, sg.tonemap_ms, decay_alpha);
+    peak_step_f64(&mut dg.ui2d_ms, sg.ui2d_ms, decay_alpha);
+    peak_step_f64(&mut dg.blit_ms, sg.blit_ms, decay_alpha);
+    peak_step_f64(
+        &mut dg.particles_compute_ms,
+        sg.particles_compute_ms,
+        decay_alpha,
+    );
+}
+
+fn stabilize_slice_order(
+    slices: &mut Vec<PerfSlice>,
+    stable_order: &mut Vec<&'static str>,
+    allow_reorder: bool,
+) -> bool {
+    if stable_order.is_empty() {
+        slices.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+        *stable_order = slices.iter().map(|s| s.id).collect();
+        return false;
+    }
+
+    let mut ordered = Vec::with_capacity(slices.len());
+    let mut extras = Vec::new();
+    for &id in stable_order.iter() {
+        if let Some(pos) = slices.iter().position(|s| s.id == id) {
+            ordered.push(slices.remove(pos));
+        }
+    }
+    extras.append(slices);
+    extras.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+    for s in extras {
+        stable_order.push(s.id);
+        ordered.push(s);
+    }
+    *slices = ordered;
+
+    if !allow_reorder {
+        return false;
+    }
+
+    let mut swapped = false;
+    loop {
+        let mut pass_swapped = false;
+        for i in 0..slices.len().saturating_sub(1) {
+            let threshold = slices[i].ms * SORT_HYSTERESIS_RATIO + SORT_HYSTERESIS_ABS_MS;
+            if slices[i + 1].ms > threshold {
+                slices.swap(i, i + 1);
+                pass_swapped = true;
+                swapped = true;
+            }
+        }
+        if !pass_swapped {
+            break;
+        }
+    }
+
+    if swapped {
+        *stable_order = slices.iter().map(|s| s.id).collect();
+    }
+    swapped
+}
+
+fn update_hover_pops(
+    hover_pops: &mut Vec<(&'static str, f32)>,
+    slices: &[PerfSlice],
+    hovered: Option<usize>,
+    dt_s: f32,
+) -> Vec<f32> {
+    let alpha = (1.0 - (-dt_s.max(0.0) / HOVER_POP_TAU_S).exp()).clamp(0.0, 1.0);
+    let mut out = Vec::with_capacity(slices.len());
+    for (i, s) in slices.iter().enumerate() {
+        let target = if hovered == Some(i) { 1.0 } else { 0.0 };
+        let val = if let Some((_, v)) = hover_pops.iter_mut().find(|(id, _)| *id == s.id) {
+            *v += (target - *v) * alpha;
+            *v
+        } else {
+            let v = target * alpha;
+            hover_pops.push((s.id, v));
+            v
+        };
+        out.push(val);
+    }
+    hover_pops.retain_mut(|(id, v)| {
+        if slices.iter().any(|s| s.id == *id) {
+            return true;
+        }
+        *v *= 1.0 - alpha;
+        *v >= 0.001
+    });
+    out
 }
 
 fn blend_metrics(dst: &mut FrameMetrics, src: &FrameMetrics, a: f64) {
@@ -1240,8 +1481,16 @@ fn toggle_open(st: &mut PerfUiState, open: bool) {
     st.open = open;
     st.dragging = false;
     set_gpu_profile_consumer(ProfileConsumer::PerfOverlay, open);
-    if open && st.cached_adapter.is_none() {
-        st.cached_adapter = Some(gpu_adapter_info());
+    if open {
+        st.ema_initialized = false;
+        st.peak_display_initialized = false;
+        st.stable_order.clear();
+        st.stable_order_key = None;
+        st.sort_cooldown_s = 0.0;
+        st.hover_pops.clear();
+        if st.cached_adapter.is_none() {
+            st.cached_adapter = Some(gpu_adapter_info());
+        }
     }
 }
 
@@ -1295,6 +1544,7 @@ pub fn tick_and_draw() -> bool {
     let right_clicked = is_mouse_button_pressed(MouseButton::Right);
     let mouse_down = is_mouse_button_down(MouseButton::Left);
 
+    let dt_s = (get_frame_time() as f64).clamp(1.0 / 240.0, 0.1);
     let (
         mini,
         frozen,
@@ -1317,7 +1567,13 @@ pub fn tick_and_draw() -> bool {
         let m = match st.smooth {
             SmoothMode::Ema => st.ema,
             SmoothMode::Instant => st.latest,
-            SmoothMode::Peak => peak_metrics(&st.history, &st.latest),
+            SmoothMode::Peak => {
+                if st.peak_display_initialized {
+                    st.peak_display
+                } else {
+                    st.latest
+                }
+            }
         };
         let node = st.drill_stack.last().copied().unwrap_or(DrillNode::Root);
         (
@@ -1493,7 +1749,28 @@ pub fn tick_and_draw() -> bool {
         next_frozen = !frozen;
     }
 
-    let slices = build_slices(&metrics, tab, node, sort_desc);
+    let mut slices = build_slices(&metrics, tab, node, false);
+    PERF_UI.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.stable_order_key != Some((tab, node)) {
+            st.stable_order_key = Some((tab, node));
+            st.stable_order.clear();
+            st.hover_pops.clear();
+            st.sort_cooldown_s = 0.0;
+        }
+        if !sort_desc {
+            st.stable_order.clear();
+            st.sort_cooldown_s = 0.0;
+        } else {
+            if !frozen {
+                st.sort_cooldown_s = (st.sort_cooldown_s - dt_s).max(0.0);
+            }
+            let allow_reorder = !frozen && st.sort_cooldown_s <= 0.0;
+            if stabilize_slice_order(&mut slices, &mut st.stable_order, allow_reorder) {
+                st.sort_cooldown_s = SORT_REORDER_COOLDOWN_S;
+            }
+        }
+    });
     let total_ms: f64 = slices.iter().map(|s| s.ms.max(0.0)).sum();
 
     if mini {
@@ -1502,7 +1779,11 @@ pub fn tick_and_draw() -> bool {
         let r_in = 36.0;
         let r_out = 72.0;
         let hovered = hit_slice_index(mx, my, cx, cy, r_in, r_out, &slices);
-        draw_donut(cx, cy, r_in, r_out, &slices, total_ms, hovered);
+        let slice_pops = PERF_UI.with(|s| {
+            let mut st = s.borrow_mut();
+            update_hover_pops(&mut st.hover_pops, &slices, hovered, dt_s as f32)
+        });
+        draw_donut(cx, cy, r_in, r_out, &slices, total_ms, &slice_pops);
         draw_donut_center(cx, cy, &slices, hovered, total_ms, node, ink, muted, true);
 
         let lx = px + 174.0;
@@ -1662,7 +1943,11 @@ pub fn tick_and_draw() -> bool {
             }
         }
 
-        draw_donut(donut_cx, donut_cy, r_in, r_out, &slices, total_ms, hovered);
+        let slice_pops = PERF_UI.with(|s| {
+            let mut st = s.borrow_mut();
+            update_hover_pops(&mut st.hover_pops, &slices, hovered, dt_s as f32)
+        });
+        draw_donut(donut_cx, donut_cy, r_in, r_out, &slices, total_ms, &slice_pops);
         draw_donut_center(donut_cx, donut_cy, &slices, hovered, total_ms, node, ink, muted, false);
 
         // Legend rows
@@ -1956,7 +2241,7 @@ fn draw_donut(
     r_outer: f32,
     slices: &[PerfSlice],
     total_ms: f64,
-    hovered: Option<usize>,
+    slice_pops: &[f32],
 ) {
     // Empty dark ring track
     draw_ring_arc(
@@ -1980,13 +2265,13 @@ fn draw_donut(
             continue;
         }
         let mid = angle + span * 0.5;
-        let is_hov = hovered == Some(i);
-        let pop = if is_hov { 7.0 } else { 0.0 };
+        let pop_t = slice_pops.get(i).copied().unwrap_or(0.0);
+        let pop = 7.0 * pop_t;
         let ox = cx + mid.cos() * pop;
         let oy = cy + mid.sin() * pop;
-        let ro = if is_hov { r_outer + 2.0 } else { r_outer };
+        let ro = r_outer + 2.0 * pop_t;
         draw_ring_arc(ox, oy, r_inner, ro, angle, angle + span, s.color);
-        if is_hov {
+        if pop_t > 0.02 {
             draw_ring_arc(
                 ox,
                 oy,
@@ -1994,7 +2279,7 @@ fn draw_donut(
                 ro + 1.5,
                 angle,
                 angle + span,
-                Color::new(1.0, 1.0, 1.0, 0.92),
+                Color::new(1.0, 1.0, 1.0, 0.92 * pop_t),
             );
         }
         // Thin radial separator at slice start
@@ -2257,5 +2542,102 @@ mod tests {
         h.push_back(b);
         let p = peak_metrics(&h, &a);
         assert!((p.gpu.rt_vehicle_ms - 1.9).abs() < 1e-9);
+    }
+
+    #[test]
+    fn double_ema_is_framerate_independent_and_attenuates_spikes() {
+        let mut base = sample_metrics();
+        base.gpu.main_terrain_ms = 1.0;
+        let mut target = base;
+        target.gpu.main_terrain_ms = 5.0;
+
+        let mut fast_60 = base;
+        let mut slow_60 = base;
+        let a60 = exp_alpha(1.0 / 60.0, EMA_STAGE_TAU_S);
+        for _ in 0..2 {
+            blend_metrics(&mut fast_60, &target, a60);
+            blend_metrics(&mut slow_60, &fast_60, a60);
+        }
+
+        let mut fast_120 = base;
+        let mut slow_120 = base;
+        let a120 = exp_alpha(1.0 / 120.0, EMA_STAGE_TAU_S);
+        for _ in 0..4 {
+            blend_metrics(&mut fast_120, &target, a120);
+            blend_metrics(&mut slow_120, &fast_120, a120);
+        }
+
+        assert!(
+            (slow_60.gpu.main_terrain_ms - slow_120.gpu.main_terrain_ms).abs() < 0.005,
+            "60Hz={:.5} vs 120Hz={:.5}",
+            slow_60.gpu.main_terrain_ms,
+            slow_120.gpu.main_terrain_ms
+        );
+
+        let mut spike = base;
+        spike.gpu.main_terrain_ms = 11.0; // +10ms 1-frame spike
+        let mut f_sp = base;
+        let mut s_sp = base;
+        blend_metrics(&mut f_sp, &spike, a120);
+        blend_metrics(&mut s_sp, &f_sp, a120);
+        let delta = s_sp.gpu.main_terrain_ms - base.gpu.main_terrain_ms;
+        assert!(delta >= 0.0 && delta < 0.3, "spike delta too large: {delta}");
+    }
+
+    #[test]
+    fn sort_hysteresis_prevents_close_swaps_and_allows_clear_overtakes() {
+        let mk = |id: &'static str, ms: f64| PerfSlice {
+            id,
+            label: id,
+            ms,
+            color: c_hex(100, 100, 255),
+            draws: None,
+            tris: None,
+            drill: None,
+        };
+        let mut stable = Vec::new();
+        let mut initial = vec![mk("a", 1.00), mk("b", 0.90), mk("c", 0.02)];
+        assert!(!stabilize_slice_order(&mut initial, &mut stable, true));
+        assert_eq!(stable, vec!["a", "b", "c"]);
+
+        // Close jitter (1.08 vs 1.00 and 0.07 vs 0.90 -> b vs c no; simulate 0.02 vs 0.07)
+        let mut close = vec![mk("a", 1.00), mk("b", 1.08)];
+        assert!(!stabilize_slice_order(&mut close, &mut stable, true));
+        assert_eq!(close.iter().map(|s| s.id).collect::<Vec<_>>(), vec!["a", "b"]);
+
+        let mut stable_small = vec!["x", "y"];
+        let mut close_small = vec![mk("x", 0.02), mk("y", 0.07)];
+        assert!(!stabilize_slice_order(&mut close_small, &mut stable_small, true));
+        assert_eq!(close_small.iter().map(|s| s.id).collect::<Vec<_>>(), vec!["x", "y"]);
+
+        // Clear overtake blocked when allow_reorder == false
+        let mut overtake_blocked = vec![mk("a", 1.00), mk("b", 1.30)];
+        assert!(!stabilize_slice_order(&mut overtake_blocked, &mut stable, false));
+        assert_eq!(
+            overtake_blocked.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+
+        // Clear overtake succeeds when allow_reorder == true
+        let mut overtake = vec![mk("a", 1.00), mk("b", 1.30)];
+        assert!(stabilize_slice_order(&mut overtake, &mut stable, true));
+        assert_eq!(overtake.iter().map(|s| s.id).collect::<Vec<_>>(), vec!["b", "a"]);
+    }
+
+    #[test]
+    fn peak_decay_rises_immediately_and_eases_downward() {
+        let mut disp = sample_metrics();
+        disp.gpu.rt_vehicle_ms = 1.0;
+
+        let mut high = disp;
+        high.gpu.rt_vehicle_ms = 4.0;
+        let decay = exp_alpha(1.0 / 60.0, PEAK_DECAY_TAU_S);
+        blend_peak_metrics(&mut disp, &high, decay);
+        assert!((disp.gpu.rt_vehicle_ms - 4.0).abs() < 1e-9);
+
+        let mut low = disp;
+        low.gpu.rt_vehicle_ms = 1.0;
+        blend_peak_metrics(&mut disp, &low, decay);
+        assert!(disp.gpu.rt_vehicle_ms < 4.0 && disp.gpu.rt_vehicle_ms > 3.5);
     }
 }
