@@ -17,25 +17,13 @@ var t_depth: texture_depth_2d;
 var s_lin: sampler;
 @group(0) @binding(5)
 var<uniform> u: TaaUniforms;
+@group(0) @binding(6)
+var t_out: texture_storage_2d<rgba16float, write>;
 
-struct VertexOut {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
-    var positions = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(3.0, -1.0),
-        vec2<f32>(-1.0, 3.0),
-    );
-    let pos = positions[index];
-    var out: VertexOut;
-    out.clip_position = vec4<f32>(pos, 0.0, 1.0);
-    out.uv = vec2<f32>(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
-    return out;
-}
+// 10x10 shared tile covering 8x8 workgroup + 1-pixel border (1.6 KB total).
+// Cuts VRAM texture reads and Karis/YCoCg conversions by ~5.8x vs per-pixel 3x3 loads.
+var<workgroup> tile_ycocg: array<vec3<f32>, 100>;
+var<workgroup> tile_depth: array<f32, 100>;
 
 fn sanitize(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), min(c, vec3<f32>(1000.0)), c >= vec3<f32>(0.0));
@@ -93,7 +81,6 @@ fn sample_history_catmull_rom(uv: vec2<f32>, tex_size: vec2<f32>) -> vec3<f32> {
     let sample_pos = uv * tex_size;
     let tex_pos1 = floor(sample_pos - vec2<f32>(0.5)) + vec2<f32>(0.5);
     let f = sample_pos - tex_pos1;
-
     let f2 = f * f;
 
     let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
@@ -104,7 +91,7 @@ fn sample_history_catmull_rom(uv: vec2<f32>, tex_size: vec2<f32>) -> vec3<f32> {
     let w12 = w1 + w2;
     let offset12 = w2 / max(w12, vec2<f32>(1e-5));
 
-    let inv_size = 1.0 / tex_size;
+    let inv_size = u.params0.xy;
     let tex_pos0 = (tex_pos1 - vec2<f32>(1.0)) * inv_size;
     let tex_pos3 = (tex_pos1 + vec2<f32>(2.0)) * inv_size;
     let tex_pos12 = (tex_pos1 + offset12) * inv_size;
@@ -131,71 +118,111 @@ fn sample_history_catmull_rom(uv: vec2<f32>, tex_size: vec2<f32>) -> vec3<f32> {
     return sanitize((c_t * wt + c_l * wl + c_c * wc + c_r * wr + c_b * wb) / w_sum);
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(
+    @builtin(workgroup_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(global_invocation_id) gtid: vec3<u32>,
+) {
     let dims = vec2<i32>(textureDimensions(t_current));
     let max_coord = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
-    let coord = clamp(vec2<i32>(in.clip_position.xy), vec2<i32>(0, 0), max_coord);
+    let group_origin = vec2<i32>(gid.xy) * 8 - vec2<i32>(1, 1);
+    let lid_flat = lid.y * 8u + lid.x;
 
-    let curr_hdr = sanitize(textureLoad(t_current, coord, 0).rgb);
+    // Cooperative 10x10 tile load (64 threads load 100 pixels -> at most 2 loads/thread).
+    let tx0 = i32(lid_flat % 10u);
+    let ty0 = i32(lid_flat / 10u);
+    let p0 = clamp(group_origin + vec2<i32>(tx0, ty0), vec2<i32>(0, 0), max_coord);
+    tile_ycocg[lid_flat] = rgb_to_ycocg(karis_fwd(textureLoad(t_current, p0, 0).rgb));
+    tile_depth[lid_flat] = textureLoad(t_depth, p0, 0);
+
+    if (lid_flat < 36u) {
+        let i1 = lid_flat + 64u;
+        let tx1 = i32(i1 % 10u);
+        let ty1 = i32(i1 / 10u);
+        let p1 = clamp(group_origin + vec2<i32>(tx1, ty1), vec2<i32>(0, 0), max_coord);
+        tile_ycocg[i1] = rgb_to_ycocg(karis_fwd(textureLoad(t_current, p1, 0).rgb));
+        tile_depth[i1] = textureLoad(t_depth, p1, 0);
+    }
+
+    workgroupBarrier();
+
+    let coord = vec2<i32>(gtid.xy);
+    if (coord.x >= dims.x || coord.y >= dims.y) {
+        return;
+    }
+
+    let lx = i32(lid.x) + 1;
+    let ly = i32(lid.y) + 1;
+    let c_idx = ly * 10 + lx;
+
     if (u.params0.z > 0.5) {
-        return vec4<f32>(curr_hdr, 1.0);
+        let raw_hdr = sanitize(textureLoad(t_current, coord, 0).rgb);
+        textureStore(t_out, coord, vec4<f32>(raw_hdr, 1.0));
+        return;
     }
 
-    // 1. 3x3 closest-depth velocity dilation so foreground silhouettes reject trailing background cleanly.
-    var best_depth = 1.0;
-    var best_coord = coord;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let p = clamp(coord + vec2<i32>(dx, dy), vec2<i32>(0, 0), max_coord);
-            let d = textureLoad(t_depth, p, 0);
-            if (d < best_depth) {
-                best_depth = d;
-                best_coord = p;
-            }
-        }
+    // 1. 5-tap X-pattern closest-depth dilation strictly from shared memory (0 VRAM reads).
+    var best_depth = tile_depth[c_idx];
+    var best_offset = vec2<i32>(0, 0);
+
+    let d_tl = tile_depth[(ly - 1) * 10 + (lx - 1)];
+    if (d_tl < best_depth) {
+        best_depth = d_tl;
+        best_offset = vec2<i32>(-1, -1);
     }
-    var vel = textureLoad(t_velocity, best_coord, 0).rg * u.params1.z;
-    // Guard against NaN/Inf velocity values
+    let d_tr = tile_depth[(ly - 1) * 10 + (lx + 1)];
+    if (d_tr < best_depth) {
+        best_depth = d_tr;
+        best_offset = vec2<i32>(1, -1);
+    }
+    let d_bl = tile_depth[(ly + 1) * 10 + (lx - 1)];
+    if (d_bl < best_depth) {
+        best_depth = d_bl;
+        best_offset = vec2<i32>(-1, 1);
+    }
+    let d_br = tile_depth[(ly + 1) * 10 + (lx + 1)];
+    if (d_br < best_depth) {
+        best_offset = vec2<i32>(1, 1);
+    }
+
+    let vel_coord = clamp(coord + best_offset, vec2<i32>(0, 0), max_coord);
+    var vel = textureLoad(t_velocity, vel_coord, 0).rg * u.params1.z;
     if (!(vel.x >= -2.0 && vel.x <= 2.0 && vel.y >= -2.0 && vel.y <= 2.0)) {
         vel = vec2<f32>(0.0);
     }
 
-    let prev_uv = in.uv - vel;
+    let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) * u.params0.xy;
+    let prev_uv = uv - vel;
     if (prev_uv.x < 0.0 || prev_uv.x > 1.0 || prev_uv.y < 0.0 || prev_uv.y > 1.0) {
-        return vec4<f32>(curr_hdr, 1.0);
+        let raw_hdr = sanitize(textureLoad(t_current, coord, 0).rgb);
+        textureStore(t_out, coord, vec4<f32>(raw_hdr, 1.0));
+        return;
     }
 
     let tex_size = vec2<f32>(dims);
     let hist_hdr = sample_history_catmull_rom(prev_uv, tex_size);
 
-    // 2. Gather 3x3 neighborhood in Karis-compressed YCoCg space for variance clipping.
-    var m1 = vec3<f32>(0.0);
-    var m2 = vec3<f32>(0.0);
-    var min_box = vec3<f32>(1e9);
-    var max_box = vec3<f32>(-1e9);
-    var min_cross = vec3<f32>(1e9);
-    var max_cross = vec3<f32>(-1e9);
-    var curr_ycocg = vec3<f32>(0.0);
+    // 2. 3x3 neighborhood variance clipping strictly from shared memory (0 VRAM reads).
+    let curr_ycocg = tile_ycocg[c_idx];
+    let n_tl = tile_ycocg[(ly - 1) * 10 + (lx - 1)];
+    let n_tc = tile_ycocg[(ly - 1) * 10 + lx];
+    let n_tr = tile_ycocg[(ly - 1) * 10 + (lx + 1)];
+    let n_ml = tile_ycocg[ly * 10 + (lx - 1)];
+    let n_mr = tile_ycocg[ly * 10 + (lx + 1)];
+    let n_bl = tile_ycocg[(ly + 1) * 10 + (lx - 1)];
+    let n_bc = tile_ycocg[(ly + 1) * 10 + lx];
+    let n_br = tile_ycocg[(ly + 1) * 10 + (lx + 1)];
 
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let p = clamp(coord + vec2<i32>(dx, dy), vec2<i32>(0, 0), max_coord);
-            let c_lin = sanitize(textureLoad(t_current, p, 0).rgb);
-            let c_yc = rgb_to_ycocg(karis_fwd(c_lin));
-            m1 += c_yc;
-            m2 += c_yc * c_yc;
-            min_box = min(min_box, c_yc);
-            max_box = max(max_box, c_yc);
-            if (dx == 0 || dy == 0) {
-                min_cross = min(min_cross, c_yc);
-                max_cross = max(max_cross, c_yc);
-            }
-            if (dx == 0 && dy == 0) {
-                curr_ycocg = c_yc;
-            }
-        }
-    }
+    let m1 = curr_ycocg + n_tc + n_ml + n_mr + n_bc + n_tl + n_tr + n_bl + n_br;
+    let m2 = curr_ycocg * curr_ycocg
+        + n_tc * n_tc + n_ml * n_ml + n_mr * n_mr + n_bc * n_bc
+        + n_tl * n_tl + n_tr * n_tr + n_bl * n_bl + n_br * n_br;
+
+    let min_cross = min(curr_ycocg, min(min(n_tc, n_bc), min(n_ml, n_mr)));
+    let max_cross = max(curr_ycocg, max(max(n_tc, n_bc), max(n_ml, n_mr)));
+    let min_box = min(min_cross, min(min(n_tl, n_tr), min(n_bl, n_br)));
+    let max_box = max(max_cross, max(max(n_tl, n_tr), max(n_bl, n_br)));
 
     let inv9 = 1.0 / 9.0;
     let mean = m1 * inv9;
@@ -221,5 +248,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let resolved_ycocg = mix(hist_clipped, curr_ycocg, alpha);
     let resolved_hdr = karis_inv(ycocg_to_rgb(resolved_ycocg));
-    return vec4<f32>(resolved_hdr, 1.0);
+    textureStore(t_out, coord, vec4<f32>(resolved_hdr, 1.0));
 }

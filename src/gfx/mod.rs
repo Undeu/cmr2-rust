@@ -358,10 +358,6 @@ pub fn draw_mesh_with_prev_model(mesh: &Mesh, model: Mat4, prev_model: Mat4) {
     with_state_mut(|s| s.gpu.draw_mesh_with_prev_model(mesh, model, prev_model));
 }
 
-pub fn draw_mesh_indexed_with_model(mesh: &Mesh, indices: &[u16], model: Mat4) {
-    with_state_mut(|s| s.gpu.draw_mesh_indexed_with_model(mesh, indices, model));
-}
-
 pub fn draw_mesh_indexed_with_prev_model(
     mesh: &Mesh,
     indices: &[u16],

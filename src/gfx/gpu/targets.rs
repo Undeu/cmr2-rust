@@ -221,32 +221,26 @@ impl GpuState {
             view_formats: &[],
         });
         let velocity_view = velocity_tex.create_view(&Default::default());
-        let taa_history = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("taa-history"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let taa_history_view = taa_history.create_view(&Default::default());
-        let resolved_hdr = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("resolved-hdr"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let resolved_hdr_view = resolved_hdr.create_view(&Default::default());
+        let make_resolved_hdr = |label: &str| {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                texture_binding_view_dimension: None,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            (tex, view)
+        };
+        let (resolved_hdr_0, resolved_hdr_view_0) = make_resolved_hdr("resolved-hdr-0");
+        let (resolved_hdr_1, resolved_hdr_view_1) = make_resolved_hdr("resolved-hdr-1");
+        let resolved_hdr_views = [resolved_hdr_view_0, resolved_hdr_view_1];
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("main-depth"),
             size: extent,
@@ -259,36 +253,43 @@ impl GpuState {
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&Default::default());
-        let taa_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("taa-bg"),
-            layout: taa_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&scene_hdr_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&taa_history_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&velocity_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: taa_uniform_buf.as_entire_binding(),
-                },
-            ],
-        });
+        let make_taa_bg = |dst: usize, label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: taa_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&scene_hdr_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[1 - dst]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&velocity_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: taa_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[dst]),
+                    },
+                ],
+            })
+        };
+        let taa_bgs = [make_taa_bg(0, "taa-bg-0"), make_taa_bg(1, "taa-bg-1")];
 
         let resolved_depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("resolved-depth"),
@@ -374,7 +375,7 @@ impl GpuState {
                 },
             });
             let src_view = if level == 0 {
-                &resolved_hdr_view
+                &resolved_hdr_views[0]
             } else {
                 &bloom_mips[level - 1].view
             };
@@ -443,6 +444,31 @@ impl GpuState {
             cur_h = dst_h;
         }
 
+        let make_bloom_down0_bg = |hdr_idx: usize, label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: bloom_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[hdr_idx]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: bloom_mips[0].down_ub.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let bloom_down0_bgs = [
+            make_bloom_down0_bg(0, "bloom-down0-bg-0"),
+            make_bloom_down0_bg(1, "bloom-down0-bg-1"),
+        ];
+
         let flare_w = (width / 2).max(1);
         let flare_h = (height / 2).max(1);
         let lens_flare_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -461,44 +487,50 @@ impl GpuState {
             view_formats: &[],
         });
         let lens_flare_view = lens_flare_tex.create_view(&Default::default());
-        let lens_flare_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lens-flare-bg"),
-            layout: lens_flare_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&resolved_depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&resolved_hdr_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&bloom_mips[0].view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(lens_dirt_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: lens_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(shadow_array_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::Sampler(sampler_shadow),
-                },
-            ],
-        });
+        let make_lens_flare_bg = |hdr_idx: usize, label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: lens_flare_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&resolved_depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[hdr_idx]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&bloom_mips[0].view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(lens_dirt_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: lens_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(shadow_array_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::Sampler(sampler_shadow),
+                    },
+                ],
+            })
+        };
+        let lens_flare_bgs = [
+            make_lens_flare_bg(0, "lens-flare-bg-0"),
+            make_lens_flare_bg(1, "lens-flare-bg-1"),
+        ];
 
         // 1x1 R32Float ping-pong exposure targets for temporal eye adaptation (initialized to 1.0)
         let make_exp_tex = |label: &str| {
@@ -584,7 +616,7 @@ impl GpuState {
                 usage: wgpu::BufferUsages::UNIFORM,
             });
             let src_view = if level == 0 {
-                &resolved_hdr_view
+                &resolved_hdr_views[0]
             } else {
                 &adapt_mips[level - 1].view
             };
@@ -615,6 +647,30 @@ impl GpuState {
             a_cur_w = dst_w;
             a_cur_h = dst_h;
         }
+        let make_adapt_down0_bg = |hdr_idx: usize, label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: bloom_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[hdr_idx]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: adapt_mips[0]._down_ub.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let adapt_down0_bgs = [
+            make_adapt_down0_bg(0, "adapt-down0-bg-0"),
+            make_adapt_down0_bg(1, "adapt-down0-bg-1"),
+        ];
         let adapt_input_view = &adapt_mips
             .last()
             .expect("eye adaptation mip chain is non-empty")
@@ -664,32 +720,38 @@ impl GpuState {
             view_formats: &[],
         });
         let post_hdr_view = post_hdr_tex.create_view(&Default::default());
-        let scene_post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene-post-bg"),
-            layout: scene_post_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&resolved_hdr_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&resolved_depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: scene_post_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: lens_splash_buf.as_entire_binding(),
-                },
-            ],
-        });
+        let make_scene_post_bg = |hdr_idx: usize, label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: scene_post_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[hdr_idx]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&resolved_depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: scene_post_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: lens_splash_buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let scene_post_bgs = [
+            make_scene_post_bg(0, "scene-post-bg-0"),
+            make_scene_post_bg(1, "scene-post-bg-1"),
+        ];
 
         let make_tonemap_bg =
             |hdr_view: &wgpu::TextureView, exp_view: &wgpu::TextureView, label: &str| {
@@ -725,8 +787,14 @@ impl GpuState {
                 })
             };
         let hdr_tonemap_bgs = [
-            make_tonemap_bg(&resolved_hdr_view, &exp_view0, "hdr-tonemap-bg-0"),
-            make_tonemap_bg(&resolved_hdr_view, &exp_view1, "hdr-tonemap-bg-1"),
+            [
+                make_tonemap_bg(&resolved_hdr_views[0], &exp_view0, "hdr-tonemap-bg-0-0"),
+                make_tonemap_bg(&resolved_hdr_views[0], &exp_view1, "hdr-tonemap-bg-0-1"),
+            ],
+            [
+                make_tonemap_bg(&resolved_hdr_views[1], &exp_view0, "hdr-tonemap-bg-1-0"),
+                make_tonemap_bg(&resolved_hdr_views[1], &exp_view1, "hdr-tonemap-bg-1-1"),
+            ],
         ];
         let post_tonemap_bgs = [
             make_tonemap_bg(&post_hdr_view, &exp_view0, "post-tonemap-bg-0"),
@@ -738,11 +806,9 @@ impl GpuState {
             scene_hdr_view,
             _velocity_tex: velocity_tex,
             velocity_view,
-            taa_history,
-            _taa_history_view: taa_history_view,
-            taa_bg,
-            resolved_hdr,
-            resolved_hdr_view,
+            _resolved_hdr: [resolved_hdr_0, resolved_hdr_1],
+            resolved_hdr_views,
+            taa_bgs,
             depth_view,
             depth_resolve_bg,
             _resolved_depth: resolved_depth,
@@ -750,14 +816,16 @@ impl GpuState {
             _exposure_tex: [exp_tex0, exp_tex1],
             exposure_views: [exp_view0, exp_view1],
             eye_adapt_bgs,
+            adapt_down0_bgs,
             adapt_mips,
+            bloom_down0_bgs,
             bloom_mips,
             _lens_flare_tex: lens_flare_tex,
             lens_flare_view,
-            lens_flare_bg,
+            lens_flare_bgs,
             _post_hdr_tex: post_hdr_tex,
             post_hdr_view,
-            scene_post_bg,
+            scene_post_bgs,
             hdr_tonemap_bgs,
             post_tonemap_bgs,
         }

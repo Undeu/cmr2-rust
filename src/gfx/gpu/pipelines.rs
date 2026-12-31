@@ -22,7 +22,7 @@ pub(super) struct Gpu3dPipelines {
     pub(super) pipeline_shadow_opaque: wgpu::RenderPipeline,
     pub(super) pipeline_shadow_alpha: wgpu::RenderPipeline,
     pub(super) pipeline_depth_resolve: wgpu::RenderPipeline,
-    pub(super) pipeline_taa: wgpu::RenderPipeline,
+    pub(super) pipeline_taa: wgpu::ComputePipeline,
     pub(super) pipeline_eye_adapt: wgpu::RenderPipeline,
     pub(super) pipeline_bloom_down_first: wgpu::RenderPipeline,
     pub(super) pipeline_bloom_down: wgpu::RenderPipeline,
@@ -836,14 +836,14 @@ pub(super) fn create_3d_pipelines(
         wgpu::TextureFormat::R32Float,
         None,
     );
-    let pipeline_taa = make_fullscreen_post(
-        "taa-resolve",
-        &layout_taa,
-        &shader_taa,
-        "fs_main",
-        wgpu::TextureFormat::Rgba16Float,
-        None,
-    );
+    let pipeline_taa = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("taa-resolve"),
+        layout: Some(&layout_taa),
+        module: &shader_taa,
+        entry_point: Some("cs_main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
     let pipeline_eye_adapt = make_fullscreen_post(
         "eye-adapt",
         &layout_eye_adapt,

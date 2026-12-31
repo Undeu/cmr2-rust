@@ -454,7 +454,7 @@ impl GpuState {
                                 let hdr_view = if pass.taa_eligible {
                                     &targets_3d.scene_hdr_view
                                 } else {
-                                    &targets_3d.resolved_hdr_view
+                                    &targets_3d.resolved_hdr_views[0]
                                 };
                                 (
                                     hdr_view,

@@ -45,9 +45,10 @@ impl GpuState {
         let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
         let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
 
-        // 0. Temporal Anti-Aliasing resolve (scene_hdr + taa_history + velocity + depth -> resolved_hdr)
+        // 0. Compute TAA resolve with ping-pong output (zero copy_texture_to_texture!).
         let mut rcas_strength = 0.0_f32;
-        if pass.taa_eligible {
+        let hdr_idx = if pass.taa_eligible {
+            let dst = 1 - self.post.taa_ping;
             let cut_taa = pass.lens_params.camera_cut
                 || self.post.prev_camera_profile != Some(pass.lens_params.profile);
             let taa_reset = !self.post.taa_history_valid
@@ -76,53 +77,27 @@ impl GpuState {
             );
             let ts_writes = profiler
                 .as_mut()
-                .and_then(|p| p.alloc_span(ProfileSpanKind::PostTaa));
-            let mut taapass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                .and_then(|p| p.alloc_compute_span(ProfileSpanKind::PostTaa));
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("taa-resolve-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets_3d.resolved_hdr_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
                 timestamp_writes: ts_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
             });
-            taapass.set_pipeline(&gpu_3d.pipelines.pipeline_taa);
-            taapass.set_bind_group(0, &targets_3d.taa_bg, &[]);
-            taapass.draw(0..3, 0..1);
-            drop(taapass);
+            cpass.set_pipeline(&gpu_3d.pipelines.pipeline_taa);
+            cpass.set_bind_group(0, &targets_3d.taa_bgs[dst], &[]);
+            cpass.dispatch_workgroups(out_w.div_ceil(8), out_h.div_ceil(8), 1);
+            drop(cpass);
 
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &targets_3d.resolved_hdr,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &targets_3d.taa_history,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: out_w,
-                    height: out_h,
-                    depth_or_array_layers: 1,
-                },
-            );
+            self.post.taa_ping = dst;
             self.post.taa_history_valid = true;
             self.post.taa_frame_index = self.post.taa_frame_index.wrapping_add(1);
             rcas_strength = 0.30;
-        } else if is_fullscreen_scene {
-            self.post.taa_history_valid = false;
-        }
+            dst
+        } else {
+            if is_fullscreen_scene {
+                self.post.taa_history_valid = false;
+            }
+            0
+        };
 
         if run_post {
             let lp = pass.lens_params;
@@ -332,7 +307,7 @@ impl GpuState {
                     bytemuck::bytes_of(&eye_u),
                 );
 
-                for mip in &targets_3d.adapt_mips {
+                for (level, mip) in targets_3d.adapt_mips.iter().enumerate() {
                     let ts_writes = profiler
                         .as_mut()
                         .and_then(|p| p.alloc_span(ProfileSpanKind::PostEyeAdapt));
@@ -356,7 +331,12 @@ impl GpuState {
                             multiview_mask: None,
                         });
                     apass.set_pipeline(&gpu_3d.pipelines.pipeline_bloom_down);
-                    apass.set_bind_group(0, &mip.down_bg, &[]);
+                    let bg = if level == 0 {
+                        &targets_3d.adapt_down0_bgs[hdr_idx]
+                    } else {
+                        &mip.down_bg
+                    };
+                    apass.set_bind_group(0, bg, &[]);
                     apass.draw(0..3, 0..1);
                 }
 
@@ -439,7 +419,12 @@ impl GpuState {
                     } else {
                         &gpu_3d.pipelines.pipeline_bloom_down
                     });
-                    bpass.set_bind_group(0, &mip.down_bg, &[]);
+                    let bg = if level == 0 {
+                        &targets_3d.bloom_down0_bgs[hdr_idx]
+                    } else {
+                        &mip.down_bg
+                    };
+                    bpass.set_bind_group(0, bg, &[]);
                     bpass.draw(0..3, 0..1);
                 }
 
@@ -582,7 +567,7 @@ impl GpuState {
                         multiview_mask: None,
                     });
                 fpass.set_pipeline(&gpu_3d.pipelines.pipeline_lens_flare);
-                fpass.set_bind_group(0, &targets_3d.lens_flare_bg, &[]);
+                fpass.set_bind_group(0, &targets_3d.lens_flare_bgs[hdr_idx], &[]);
                 fpass.draw(0..3, 0..1);
             }
 
@@ -657,7 +642,7 @@ impl GpuState {
                         multiview_mask: None,
                     });
                 spass.set_pipeline(&gpu_3d.pipelines.pipeline_scene_post);
-                spass.set_bind_group(0, &targets_3d.scene_post_bg, &[]);
+                spass.set_bind_group(0, &targets_3d.scene_post_bgs[hdr_idx], &[]);
                 spass.draw(0..3, 0..1);
                 tonemap_use_post_hdr = true;
             }
@@ -777,7 +762,7 @@ impl GpuState {
         let tm_bg = if tonemap_use_post_hdr {
             &targets_3d.post_tonemap_bgs[tonemap_exp_idx]
         } else {
-            &targets_3d.hdr_tonemap_bgs[tonemap_exp_idx]
+            &targets_3d.hdr_tonemap_bgs[hdr_idx][tonemap_exp_idx]
         };
         tpass.set_bind_group(0, tm_bg, &[]);
         tpass.draw(0..3, 0..1);

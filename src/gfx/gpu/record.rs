@@ -659,15 +659,6 @@ impl GpuState {
         self.draw_mesh_indexed_with_prev_model(mesh, &mesh.indices, model, prev_model);
     }
 
-    pub fn draw_mesh_indexed_with_model(
-        &mut self,
-        mesh: &Mesh,
-        indices: &[u16],
-        model: glam::Mat4,
-    ) {
-        self.draw_mesh_indexed_with_prev_model(mesh, indices, model, model);
-    }
-
     pub fn draw_mesh_indexed_with_prev_model(
         &mut self,
         mesh: &Mesh,

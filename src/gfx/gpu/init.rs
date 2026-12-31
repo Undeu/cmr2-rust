@@ -995,6 +995,7 @@ impl GpuState {
                 taa_enabled: true,
                 env_taa_override,
                 taa_history_valid: false,
+                taa_ping: 0,
                 taa_frame_index: 0,
                 lens_effects_enabled: true,
                 env_lens_override,
