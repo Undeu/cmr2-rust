@@ -628,7 +628,9 @@ use super::*;
         let front_z = panels.body_max.z + 0.35;
         let fly = panels.slots[PanelId::Hood.index()].flying.as_mut().unwrap();
         fly.body.position = car.position + vec3(0.0, 0.20, front_z);
+        fly.body.rotation = Quat::IDENTITY;
         fly.body.velocity = vec3(0.0, 0.0, -10.0);
+        fly.body.angular_velocity = Vec3::ZERO;
         fly.body.wake();
 
         let events = panels.step(&car, &terrain, None, 1.0 / 120.0);

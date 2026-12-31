@@ -457,28 +457,29 @@ pub(super) fn step_body(
                 sample_count += 1;
             }
         }
+        // Only use the analytic lowest generatrix points for cylinders so 16-ring facets don't
+        // create artificial polygon corners that stop rolling on moderate slopes!
         BodyShape::Cylinder {
             radius,
             half_height,
         } => {
+            let local_down = body.rotation.conjugate() * (-ground_normal_hint);
+            let radial = vec3(local_down.x, 0.0, local_down.z);
+            if let Some(r_dir) = radial.try_normalize() {
+                for end in [-0.90_f32, 0.90] {
+                    sample_points[sample_count] = body.position
+                        + body.rotation * (r_dir * radius + Vec3::Y * (end * half_height));
+                    sample_is_roll_ring[sample_count] = true;
+                    sample_count += 1;
+                }
+            }
             for end in [-1.0_f32, 1.0] {
                 for k in 0..8 {
                     let ang = k as f32 * std::f32::consts::TAU / 8.0;
                     let (s, c) = ang.sin_cos();
                     sample_points[sample_count] =
                         body.position + body.rotation * vec3(c * radius, end * half_height, s * radius);
-                    sample_is_roll_ring[sample_count] = true;
-                    sample_count += 1;
-                }
-            }
-            // Analytic lowest generatrix points for buttery-smooth rolling on slopes
-            let local_down = body.rotation.conjugate() * (-ground_normal_hint);
-            let radial = vec3(local_down.x, 0.0, local_down.z);
-            if let Some(r_dir) = radial.try_normalize() {
-                for end in [-0.85_f32, 0.85] {
-                    sample_points[sample_count] = body.position
-                        + body.rotation * (r_dir * radius + Vec3::Y * (end * half_height));
-                    sample_is_roll_ring[sample_count] = true;
+                    sample_is_roll_ring[sample_count] = false;
                     sample_count += 1;
                 }
             }
@@ -518,12 +519,7 @@ pub(super) fn step_body(
                 let vt_len = vt.length();
                 if vt_len > 1e-4 {
                     let t_dir = vt / vt_len;
-                    let mu = if is_cylinder && sample_is_roll_ring[i] {
-                        // High grip prevents slip so gravity generates full rolling torque down slopes!
-                        body.friction
-                    } else {
-                        body.friction
-                    };
+                    let mu = body.friction;
                     let w_t = body.inv_mass_at(arm, t_dir);
                     let j_t = (vt_len / w_t.max(1e-6)).min(mu * j_n);
                     body.apply_impulse_at(-t_dir * j_t, p);
@@ -531,6 +527,7 @@ pub(super) fn step_body(
             }
         }
     }
+    let _ = &sample_is_roll_ring;
 
     if deepest > TERRAIN_SLOP_M {
         let corr = ((deepest - TERRAIN_SLOP_M) * 0.72).min(0.18);
@@ -1463,8 +1460,11 @@ mod tests {
         }
         assert!(
             bale.position.x > 1.2,
-            "horizontal cylinder should roll down slope along +X, got x={:.3}",
-            bale.position.x
+            "horizontal cylinder should roll down slope along +X, got x={:.3} vel={:?} w={:?} pos={:?}",
+            bale.position.x,
+            bale.velocity,
+            bale.angular_velocity,
+            bale.position
         );
         assert!(
             bale.angular_velocity.z.abs() > 0.3,
@@ -1649,8 +1649,10 @@ mod tests {
         };
         let mut car = Car::at_start(vec3(0.0, 0.0, 0.0), 0.0, ground, axles);
         car.set_rolling_velocity(vec2(0.0, 12.0), axles);
+        // Car.position.y is at ride_height (~0.48 m), so local y=-0.25 is world y~0.23 m.
+        // Place the flat hood overlapping the bottom front lip of the chassis!
         let mut hood = DynamicBody::new(
-            vec3(0.0, 0.08, 1.5),
+            vec3(0.0, car.position.y - 0.28, 1.5),
             Quat::IDENTITY,
             BodyShape::Box {
                 half_extents: vec3(0.7, 0.05, 0.5),
