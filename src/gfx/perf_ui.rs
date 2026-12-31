@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use super::{
     Color, GpuProfileStats, KeyCode, MouseButton, ParticleQuality, ProfileConsumer,
-    draw_aa_polyline, draw_curve_area, draw_line, draw_rectangle, draw_ring_arc,
+    draw_aa_polyline, draw_curve_area, draw_line, draw_ring_arc,
     draw_rounded_rect, draw_rounded_rect_lines, draw_rounded_shadow, draw_text,
     gpu_adapter_info, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed,
     last_gpu_profile_stats, lens_effects_enabled, mouse_position, particle_quality,
@@ -2057,18 +2057,19 @@ pub(crate) fn maybe_capture_review(readback: impl FnOnce() -> super::Image) -> b
         if rev.frame >= target_frame {
             let path = rev.dir.join(filename);
             let _ = std::fs::create_dir_all(&rev.dir);
-            rev.captured = next_action.unwrap_or(4);
-            let done = rev.captured >= 4;
+            let frame_num = rev.frame;
+            let captured_next = next_action.unwrap_or(4);
+            rev.captured = captured_next;
+            let done = captured_next >= 4;
             let gpu_rt = st.ema.gpu.rt_total_ms();
             let gpu_tot = st.ema.gpu.total_gpu_ms();
             let has_ts = st.ema.gpu.has_gpu_timestamps;
             let has_sub = st.ema.gpu.has_subpass_timestamps;
             eprintln!(
-                "[PERF_UI_REVIEW] captured {filename} (frame={} has_ts={has_ts} has_sub={has_sub} gpu_total={gpu_tot:.3}ms rt_total={gpu_rt:.3}ms)",
-                rev.frame
+                "[PERF_UI_REVIEW] captured {filename} (frame={frame_num} has_ts={has_ts} has_sub={has_sub} gpu_total={gpu_tot:.3}ms rt_total={gpu_rt:.3}ms)"
             );
             // Prepare next view for subsequent shot
-            match rev.captured {
+            match captured_next {
                 1 => {
                     st.tab = PerfTab::Gpu;
                     let drill = if gpu_rt > 0.005 {
