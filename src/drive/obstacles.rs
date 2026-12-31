@@ -883,6 +883,7 @@ impl Obstacles {
         }
     }
 
+    #[allow(dead_code)]
     pub fn hit_prop(
         &self,
         car: &CarCollider,

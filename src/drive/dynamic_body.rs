@@ -326,12 +326,6 @@ impl SpatialGrid2D {
         (pos.xz() / SPATIAL_CELL_SIZE).floor().as_ivec2()
     }
 
-    pub fn clear(&mut self) {
-        for list in self.cells.values_mut() {
-            list.clear();
-        }
-    }
-
     pub fn insert(&mut self, idx: usize, pos: Vec3, radius: f32) {
         let min_c = Self::cell(pos - Vec3::splat(radius));
         let max_c = Self::cell(pos + Vec3::splat(radius));

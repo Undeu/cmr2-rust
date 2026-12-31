@@ -271,19 +271,23 @@ pub(super) struct PanelSystem {
 
 impl Default for PanelSystem {
     fn default() -> Self {
+        let axles = Axles::from_config(
+            [
+                vec3(0.76, -0.323, 1.16),
+                vec3(-0.76, -0.323, 1.16),
+                vec3(0.76, -0.323, -1.29),
+                vec3(-0.76, -0.323, -1.29),
+            ],
+            [0.327; 4],
+            super::suspension::ChassisSpec::default(),
+            super::suspension_profile::DEFAULT_PROFILE,
+        )
+        .expect("default 206 suspension profile must be valid");
         Self {
             slots: [PanelSlot::default(); PANEL_COUNT],
             body_min: vec3(-0.82, -0.25, -1.75),
             body_max: vec3(0.82, 0.95, 1.75),
-            axles: Axles::new(
-                [
-                    vec3(0.76, -0.323, 1.16),
-                    vec3(-0.76, -0.323, 1.16),
-                    vec3(0.76, -0.323, -1.29),
-                    vec3(-0.76, -0.323, -1.29),
-                ],
-                [0.327; 4],
-            ),
+            axles,
             prev_vel3: Vec3::ZERO,
             filtered_accel: Vec3::ZERO,
             has_prev_vel: false,
