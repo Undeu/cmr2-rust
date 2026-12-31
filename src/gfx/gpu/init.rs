@@ -139,10 +139,13 @@ impl GpuState {
         };
 
         let rt_supported = adapter_supports_rt(&adapter);
-        let profile_enabled = !cfg!(feature = "demo")
-            && std::env::var("CMR2_PROFILE").as_deref() == Ok("1");
+        let profile_enabled = !cfg!(feature = "demo");
         let ts_supported = profile_enabled
             && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let inside_pass_features = wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+        let ts_inside_passes =
+            ts_supported && adapter.features().contains(inside_pass_features);
         let (mut required_features, required_limits, experimental_features) = if rt_supported {
             let al = adapter.limits();
             let mut lim = wgpu::Limits::default();
@@ -186,6 +189,9 @@ impl GpuState {
         };
         if ts_supported {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
+            if ts_inside_passes {
+                required_features |= inside_pass_features;
+            }
         }
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -874,7 +880,23 @@ impl GpuState {
             false,
         );
 
-        let profiler = profile_enabled.then(|| GpuProfiler::new(&device, &queue, ts_supported));
+        let backend_name = match adapter_info.backend {
+            wgpu::Backend::Vulkan => "Vulkan",
+            wgpu::Backend::Dx12 => "DX12",
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Gl => "GL",
+            _ => "GPU",
+        };
+        let profiler = profile_enabled.then(|| {
+            GpuProfiler::new(
+                &device,
+                &queue,
+                ts_supported,
+                ts_inside_passes,
+                backend_name,
+                adapter_info.name.clone(),
+            )
+        });
 
         Ok(Self {
             adapter,
@@ -1017,6 +1039,7 @@ impl GpuState {
                 active_lighting: LightingParams::default(),
                 active_lens_params: LensFrameParams::default(),
                 active_shadow_pass: None,
+                active_profile_scope: super::SceneGpuScope::Other,
             },
             rt: super::RtResources {
                 rt_supported,

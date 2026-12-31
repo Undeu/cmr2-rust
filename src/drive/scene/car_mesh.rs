@@ -1100,16 +1100,34 @@ pub(super) fn draw_scene_car_parts(
     solid: &Material,
     transparent: &Material,
 ) {
-    for alpha in [Alpha::Opaque, Alpha::Mask] {
-        gl_use_material(solid);
-        solid.set_alpha_mode(alpha);
-        for (part, model) in parts.iter().zip(models) {
-            if part.alpha == alpha
-                && let Some(model) = *model
-            {
-                solid.set_spec_strength(part_spec_strength(part));
-                draw_part_with_model(part, None, model);
-            }
+    // Group opaque non-RT and RT-reflective car parts so RT draws form one contiguous span.
+    gl_use_material(solid);
+    solid.set_alpha_mode(Alpha::Opaque);
+    for (part, model) in parts.iter().zip(models) {
+        if part.alpha == Alpha::Opaque
+            && part_spec_strength(part) < 0.15
+            && let Some(model) = *model
+        {
+            solid.set_spec_strength(part_spec_strength(part));
+            draw_part_with_model(part, None, model);
+        }
+    }
+    for (part, model) in parts.iter().zip(models) {
+        if part.alpha == Alpha::Opaque
+            && part_spec_strength(part) >= 0.15
+            && let Some(model) = *model
+        {
+            solid.set_spec_strength(part_spec_strength(part));
+            draw_part_with_model(part, None, model);
+        }
+    }
+    solid.set_alpha_mode(Alpha::Mask);
+    for (part, model) in parts.iter().zip(models) {
+        if part.alpha == Alpha::Mask
+            && let Some(model) = *model
+        {
+            solid.set_spec_strength(part_spec_strength(part));
+            draw_part_with_model(part, None, model);
         }
     }
     gl_use_material(solid);

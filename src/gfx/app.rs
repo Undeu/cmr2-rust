@@ -90,6 +90,7 @@ impl App {
         });
 
         // Poll the coroutine WITHOUT holding any RefCell borrow on GfxState.
+        let poll_start = Instant::now();
         let waker = noop_waker();
         let mut cx = Context::from_waker(&waker);
         let finished = if let Some(task) = self.task.as_mut() {
@@ -97,6 +98,7 @@ impl App {
         } else {
             true
         };
+        let poll_ms = poll_start.elapsed().as_secs_f64() * 1000.0;
 
         if finished {
             self.task = None;
@@ -104,10 +106,28 @@ impl App {
             return;
         }
 
-        with_state_mut(|s| {
-            s.gpu.present();
-            s.input.end_frame();
+        let _ = super::perf_ui::tick_and_draw();
+
+        #[cfg(not(feature = "demo"))]
+        let review_exit = super::perf_ui::maybe_capture_review(|| {
+            with_state_mut(|s| s.gpu.readback_screen())
         });
+        #[cfg(feature = "demo")]
+        let review_exit = false;
+
+        let (flush_submit_ms, present_wait_ms) = with_state_mut(|s| {
+            let timing = s.gpu.present();
+            s.input.end_frame();
+            timing
+        });
+        let frame_total_ms = now.elapsed().as_secs_f64() * 1000.0;
+        super::perf_ui::finish_frame(frame_total_ms, poll_ms, flush_submit_ms, present_wait_ms);
+
+        if review_exit {
+            self.task = None;
+            event_loop.exit();
+            return;
+        }
 
         if !self.window_revealed {
             self.reveal_window();

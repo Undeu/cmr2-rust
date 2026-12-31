@@ -6,6 +6,7 @@ mod input;
 mod lens_types;
 pub mod lens_ui;
 mod material;
+pub mod perf_ui;
 pub mod rand;
 pub mod rt;
 mod types;
@@ -27,7 +28,7 @@ pub use gpu::{
     PARTICLE_KIND_MUD_CLUMP, PARTICLE_KIND_MUD_WATER_DROP, PARTICLE_KIND_PAINT_CHIP,
     PARTICLE_KIND_SNOW_CHUNK, PARTICLE_KIND_SNOW_POWDER, PARTICLE_KIND_SOIL, PARTICLE_KIND_SPARK,
     PARTICLE_KIND_WATER_DROP, PARTICLE_SIM_FLAG_ALLOW_LENS_SPLASH, ParticleQuality,
-    ParticleSimUniforms, pack_particle_meta,
+    ParticleSimUniforms, ProfileConsumer, SceneGpuScope, pack_particle_meta,
 };
 pub(crate) use gpu::GpuVertex;
 pub use input::{KeyCode, MouseButton};
@@ -50,6 +51,7 @@ pub(crate) struct GfxState {
     pub frame_time: f32,
     pub prevent_quit: bool,
     pub quit_requested: bool,
+    pub profiler_mirrors_enabled: bool,
 }
 
 impl GfxState {
@@ -71,6 +73,7 @@ impl GfxState {
             frame_time: 1.0 / 60.0,
             prevent_quit: false,
             quit_requested: false,
+            profiler_mirrors_enabled: true,
         }
     }
 
@@ -634,6 +637,14 @@ pub fn set_rt_reflections_enabled(enabled: bool) {
     });
 }
 
+pub fn rt_reflections_enabled() -> bool {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|s| s.gpu.rt_reflections_enabled())
+    })
+}
+
 pub fn set_lens_params(params: LensFrameParams) {
     GFX.with(|cell| {
         if let Some(s) = cell.borrow_mut().as_mut() {
@@ -646,6 +657,30 @@ pub fn set_lens_effects_enabled(enabled: bool) {
     GFX.with(|cell| {
         if let Some(s) = cell.borrow_mut().as_mut() {
             s.gpu.set_lens_effects_enabled(enabled);
+        }
+    });
+}
+
+pub fn lens_effects_enabled() -> bool {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|s| s.gpu.lens_effects_enabled())
+    })
+}
+
+pub fn profiler_mirrors_enabled() -> bool {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(true, |s| s.profiler_mirrors_enabled)
+    })
+}
+
+pub fn set_profiler_mirrors_enabled(enabled: bool) {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.profiler_mirrors_enabled = enabled;
         }
     });
 }
@@ -700,11 +735,31 @@ pub fn clear_rt_scene(id: u64) {
 }
 
 pub fn set_gpu_timestamp_readback(enabled: bool) {
+    set_gpu_profile_consumer(ProfileConsumer::DevHud, enabled);
+}
+
+pub fn set_gpu_profile_consumer(consumer: ProfileConsumer, enabled: bool) {
     GFX.with(|cell| {
         if let Some(s) = cell.borrow_mut().as_mut() {
-            s.gpu.set_gpu_timestamp_readback(enabled);
+            s.gpu.set_gpu_profile_consumer(consumer, enabled);
         }
     });
+}
+
+pub fn set_gpu_profile_scope(scope: SceneGpuScope) {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.set_gpu_profile_scope(scope);
+        }
+    });
+}
+
+pub fn gpu_adapter_info() -> (&'static str, String) {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(("GPU", String::new()), |s| s.gpu.gpu_adapter_info())
+    })
 }
 
 pub fn last_gpu_profile_stats() -> Option<GpuProfileStats> {

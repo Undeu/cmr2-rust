@@ -1561,7 +1561,7 @@ impl ReviewHarnesses {
             self.perf_present_ms.push(pres_ms);
         }
         if self.perf_bench_idx + 1 == WARMUP + target_frames {
-            set_gpu_timestamp_readback(true);
+            set_gpu_profile_consumer(ProfileConsumer::PerfBench, true);
         } else if self.perf_bench_idx >= WARMUP + target_frames {
             if let Some(st) = last_gpu_profile_stats() {
                 self.perf_gpu_samples.push(st);
@@ -1569,7 +1569,7 @@ impl ReviewHarnesses {
         }
         self.perf_bench_idx += 1;
         if self.perf_bench_idx >= WARMUP + target_frames + TS_FRAMES {
-            set_gpu_timestamp_readback(false);
+            set_gpu_profile_consumer(ProfileConsumer::PerfBench, false);
             self.perf_frame_ms.sort_by(f64::total_cmp);
             let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
             let p50 = self

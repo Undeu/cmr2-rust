@@ -2,6 +2,26 @@ use std::sync::mpsc;
 
 use super::GpuState;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ProfileConsumer {
+    DevHud = 1 << 0,
+    PerfBench = 1 << 1,
+    PerfOverlay = 1 << 2,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SceneGpuScope {
+    #[default]
+    Other,
+    Sky,
+    Terrain,
+    Scenery,
+    Vehicle,
+    Effects,
+    Particles,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuProfileStats {
     pub phys_width: u32,
@@ -17,32 +37,135 @@ pub struct GpuProfileStats {
     pub main_tris: u32,
     pub ui_draws: u32,
     pub dyn_verts: u32,
+    pub rt_draws: u32,
+    pub rt_tris: u32,
+    pub sky_draws: u32,
+    pub sky_tris: u32,
+    pub terrain_draws: u32,
+    pub terrain_tris: u32,
+    pub scenery_draws: u32,
+    pub scenery_tris: u32,
+    pub vehicle_draws: u32,
+    pub vehicle_tris: u32,
+    pub effects_draws: u32,
+    pub effects_tris: u32,
+    pub particles_draws: u32,
     pub has_gpu_timestamps: bool,
+    pub has_subpass_timestamps: bool,
+    pub sky_lut_ms: f64,
     pub shadow_c0_ms: f64,
     pub shadow_c1_ms: f64,
+    pub shadow_headlight_ms: f64,
     pub mirrors_ms: f64,
     pub main_3d_ms: f64,
+    pub rt_vehicle_ms: f64,
+    pub rt_terrain_ms: f64,
+    pub rt_scenery_ms: f64,
+    pub rt_other_ms: f64,
+    pub main_sky_ms: f64,
+    pub main_terrain_ms: f64,
+    pub main_scenery_ms: f64,
+    pub main_vehicle_ms: f64,
+    pub main_effects_ms: f64,
+    pub main_particles_ms: f64,
+    pub main_other_ms: f64,
     pub post_process_ms: f64,
+    pub post_depth_ms: f64,
+    pub post_eye_adapt_ms: f64,
+    pub post_bloom_ms: f64,
+    pub post_lens_flare_ms: f64,
+    pub post_scene_spatial_ms: f64,
     pub tonemap_ms: f64,
     pub ui2d_ms: f64,
     pub blit_ms: f64,
     pub particles_compute_ms: f64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+impl GpuProfileStats {
+    pub fn rt_total_ms(&self) -> f64 {
+        self.rt_vehicle_ms + self.rt_terrain_ms + self.rt_scenery_ms + self.rt_other_ms
+    }
+
+    pub fn main_subpass_sum_ms(&self) -> f64 {
+        self.rt_total_ms()
+            + self.main_sky_ms
+            + self.main_terrain_ms
+            + self.main_scenery_ms
+            + self.main_vehicle_ms
+            + self.main_effects_ms
+            + self.main_particles_ms
+            + self.main_other_ms
+    }
+
+    pub fn total_gpu_ms(&self) -> f64 {
+        self.sky_lut_ms
+            + self.shadow_c0_ms
+            + self.shadow_c1_ms
+            + self.shadow_headlight_ms
+            + self.mirrors_ms
+            + self.main_3d_ms
+            + self.particles_compute_ms
+            + self.post_process_ms
+            + self.tonemap_ms
+            + self.ui2d_ms
+            + self.blit_ms
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProfileSpanKind {
+    SkyLut,
     ShadowC0,
     ShadowC1,
+    ShadowHeadlight,
     Mirror,
     Main3D,
-    PostProcess,
+    RtVehicle,
+    RtTerrain,
+    RtScenery,
+    RtOther,
+    MainSky,
+    MainTerrain,
+    MainScenery,
+    MainVehicle,
+    MainEffects,
+    MainParticles,
+    MainOther,
+    PostDepthResolve,
+    PostEyeAdapt,
+    PostBloom,
+    PostLensFlare,
+    PostSceneSpatial,
     Tonemap,
     Ui2D,
     Blit,
     ParticlesCompute,
 }
 
-pub(super) const PROFILE_MAX_SLOTS: u32 = 128;
+impl ProfileSpanKind {
+    pub(super) fn from_scope(scope: SceneGpuScope, use_rt: bool) -> Self {
+        if use_rt {
+            match scope {
+                SceneGpuScope::Vehicle => Self::RtVehicle,
+                SceneGpuScope::Terrain => Self::RtTerrain,
+                SceneGpuScope::Scenery => Self::RtScenery,
+                _ => Self::RtOther,
+            }
+        } else {
+            match scope {
+                SceneGpuScope::Sky => Self::MainSky,
+                SceneGpuScope::Terrain => Self::MainTerrain,
+                SceneGpuScope::Scenery => Self::MainScenery,
+                SceneGpuScope::Vehicle => Self::MainVehicle,
+                SceneGpuScope::Effects => Self::MainEffects,
+                SceneGpuScope::Particles => Self::MainParticles,
+                SceneGpuScope::Other => Self::MainOther,
+            }
+        }
+    }
+}
+
+pub(super) const PROFILE_MAX_SLOTS: u32 = 256;
 const PROFILE_RING_LEN: usize = 3;
 
 enum RingSlotState {
@@ -84,7 +207,7 @@ impl ProfileRingSlot {
             query_set,
             resolve_buf,
             readback_buf,
-            spans: Vec::with_capacity(16),
+            spans: Vec::with_capacity(64),
             next_slot: 0,
             stats: GpuProfileStats::default(),
             state: RingSlotState::Idle,
@@ -96,30 +219,60 @@ pub(super) struct GpuProfiler {
     ring: Option<[ProfileRingSlot; PROFILE_RING_LEN]>,
     write_idx: usize,
     period_ns: f64,
-    pub(super) readback_enabled: bool,
+    has_inside_pass_timestamps: bool,
+    consumers: u8,
+    backend_name: &'static str,
+    adapter_name: String,
     pub(super) current: GpuProfileStats,
     pub(super) last: Option<GpuProfileStats>,
 }
 
 impl GpuProfiler {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, has_timestamps: bool) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        has_timestamps: bool,
+        has_inside_pass_timestamps: bool,
+        backend_name: &'static str,
+        adapter_name: String,
+    ) -> Self {
         let ring = has_timestamps
             .then(|| std::array::from_fn(|idx| ProfileRingSlot::new(device, idx)));
         Self {
             ring,
             write_idx: 0,
             period_ns: f64::from(queue.get_timestamp_period()),
-            readback_enabled: false,
+            has_inside_pass_timestamps: has_timestamps && has_inside_pass_timestamps,
+            consumers: 0,
+            backend_name,
+            adapter_name,
             current: GpuProfileStats::default(),
             last: None,
         }
+    }
+
+    pub(super) fn readback_enabled(&self) -> bool {
+        self.consumers != 0
+    }
+
+    pub(super) fn set_consumer(&mut self, consumer: ProfileConsumer, enabled: bool) {
+        let bit = consumer as u8;
+        if enabled {
+            self.consumers |= bit;
+        } else {
+            self.consumers &= !bit;
+        }
+    }
+
+    pub(super) fn adapter_summary(&self) -> (&'static str, &str) {
+        (self.backend_name, &self.adapter_name)
     }
 
     pub(super) fn alloc_span(
         &mut self,
         kind: ProfileSpanKind,
     ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        if !self.readback_enabled {
+        if !self.readback_enabled() {
             return None;
         }
         let slot = &mut self.ring.as_mut()?[self.write_idx];
@@ -141,7 +294,7 @@ impl GpuProfiler {
         &mut self,
         kind: ProfileSpanKind,
     ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
-        if !self.readback_enabled {
+        if !self.readback_enabled() {
             return None;
         }
         let slot = &mut self.ring.as_mut()?[self.write_idx];
@@ -159,8 +312,93 @@ impl GpuProfiler {
         })
     }
 
+    pub(super) fn begin_subpass_scope(
+        &mut self,
+        rpass: &mut wgpu::RenderPass<'_>,
+        active: &mut Option<(ProfileSpanKind, u32)>,
+        next_kind: ProfileSpanKind,
+    ) {
+        if !self.readback_enabled() || !self.has_inside_pass_timestamps {
+            return;
+        }
+        if active.map(|(k, _)| k) == Some(next_kind) {
+            return;
+        }
+        let Some(ring) = self.ring.as_mut() else {
+            return;
+        };
+        let slot = &mut ring[self.write_idx];
+        if !matches!(slot.state, RingSlotState::Idle) || slot.next_slot >= PROFILE_MAX_SLOTS {
+            return;
+        }
+        let idx = slot.next_slot;
+        slot.next_slot += 1;
+        rpass.write_timestamp(&slot.query_set, idx);
+        if let Some((prev_kind, prev_idx)) = active.replace((next_kind, idx)) {
+            slot.spans.push((prev_kind, prev_idx, idx));
+        }
+    }
+
+    pub(super) fn end_subpass_scope(
+        &mut self,
+        rpass: &mut wgpu::RenderPass<'_>,
+        active: &mut Option<(ProfileSpanKind, u32)>,
+    ) {
+        let Some((prev_kind, prev_idx)) = active.take() else {
+            return;
+        };
+        if !self.readback_enabled() || !self.has_inside_pass_timestamps {
+            return;
+        }
+        let Some(ring) = self.ring.as_mut() else {
+            return;
+        };
+        let slot = &mut ring[self.write_idx];
+        if !matches!(slot.state, RingSlotState::Idle) || slot.next_slot >= PROFILE_MAX_SLOTS {
+            return;
+        }
+        let end_idx = slot.next_slot;
+        slot.next_slot += 1;
+        rpass.write_timestamp(&slot.query_set, end_idx);
+        slot.spans.push((prev_kind, prev_idx, end_idx));
+    }
+
+    pub(super) fn record_draw_counts(&mut self, scope: SceneGpuScope, use_rt: bool, tris: u32) {
+        let c = &mut self.current;
+        if use_rt {
+            c.rt_draws = c.rt_draws.saturating_add(1);
+            c.rt_tris = c.rt_tris.saturating_add(tris);
+        }
+        match scope {
+            SceneGpuScope::Sky => {
+                c.sky_draws = c.sky_draws.saturating_add(1);
+                c.sky_tris = c.sky_tris.saturating_add(tris);
+            }
+            SceneGpuScope::Terrain => {
+                c.terrain_draws = c.terrain_draws.saturating_add(1);
+                c.terrain_tris = c.terrain_tris.saturating_add(tris);
+            }
+            SceneGpuScope::Scenery => {
+                c.scenery_draws = c.scenery_draws.saturating_add(1);
+                c.scenery_tris = c.scenery_tris.saturating_add(tris);
+            }
+            SceneGpuScope::Vehicle => {
+                c.vehicle_draws = c.vehicle_draws.saturating_add(1);
+                c.vehicle_tris = c.vehicle_tris.saturating_add(tris);
+            }
+            SceneGpuScope::Effects => {
+                c.effects_draws = c.effects_draws.saturating_add(1);
+                c.effects_tris = c.effects_tris.saturating_add(tris);
+            }
+            SceneGpuScope::Particles => {
+                c.particles_draws = c.particles_draws.saturating_add(1);
+            }
+            SceneGpuScope::Other => {}
+        }
+    }
+
     pub(super) fn resolve_into_encoder(&mut self, encoder: &mut wgpu::CommandEncoder) -> bool {
-        if !self.readback_enabled {
+        if !self.readback_enabled() {
             return false;
         }
         let Some(ring) = &self.ring else {
@@ -195,7 +433,7 @@ impl GpuProfiler {
             });
             slot.state = RingSlotState::Pending(rx);
             self.write_idx = (self.write_idx + 1) % PROFILE_RING_LEN;
-        } else {
+        } else if !self.readback_enabled() || self.ring.is_none() {
             self.last = Some(self.current);
         }
 
@@ -224,6 +462,7 @@ impl GpuProfiler {
                                 .collect();
                             accumulate_span_timings(&mut slot.stats, &slot.spans, &ticks, ns_to_ms);
                             slot.stats.has_gpu_timestamps = true;
+                            slot.stats.has_subpass_timestamps = self.has_inside_pass_timestamps;
                             self.last = Some(slot.stats);
                         }
                         slot.readback_buf.unmap();
@@ -250,12 +489,47 @@ fn accumulate_span_timings(
             && t1 >= t0
         {
             let ms = (t1 - t0) as f64 * ns_to_ms;
+            if !ms.is_finite() || ms >= 10_000.0 {
+                continue;
+            }
             match kind {
+                ProfileSpanKind::SkyLut => stats.sky_lut_ms += ms,
                 ProfileSpanKind::ShadowC0 => stats.shadow_c0_ms += ms,
                 ProfileSpanKind::ShadowC1 => stats.shadow_c1_ms += ms,
+                ProfileSpanKind::ShadowHeadlight => stats.shadow_headlight_ms += ms,
                 ProfileSpanKind::Mirror => stats.mirrors_ms += ms,
                 ProfileSpanKind::Main3D => stats.main_3d_ms += ms,
-                ProfileSpanKind::PostProcess => stats.post_process_ms += ms,
+                ProfileSpanKind::RtVehicle => stats.rt_vehicle_ms += ms,
+                ProfileSpanKind::RtTerrain => stats.rt_terrain_ms += ms,
+                ProfileSpanKind::RtScenery => stats.rt_scenery_ms += ms,
+                ProfileSpanKind::RtOther => stats.rt_other_ms += ms,
+                ProfileSpanKind::MainSky => stats.main_sky_ms += ms,
+                ProfileSpanKind::MainTerrain => stats.main_terrain_ms += ms,
+                ProfileSpanKind::MainScenery => stats.main_scenery_ms += ms,
+                ProfileSpanKind::MainVehicle => stats.main_vehicle_ms += ms,
+                ProfileSpanKind::MainEffects => stats.main_effects_ms += ms,
+                ProfileSpanKind::MainParticles => stats.main_particles_ms += ms,
+                ProfileSpanKind::MainOther => stats.main_other_ms += ms,
+                ProfileSpanKind::PostDepthResolve => {
+                    stats.post_depth_ms += ms;
+                    stats.post_process_ms += ms;
+                }
+                ProfileSpanKind::PostEyeAdapt => {
+                    stats.post_eye_adapt_ms += ms;
+                    stats.post_process_ms += ms;
+                }
+                ProfileSpanKind::PostBloom => {
+                    stats.post_bloom_ms += ms;
+                    stats.post_process_ms += ms;
+                }
+                ProfileSpanKind::PostLensFlare => {
+                    stats.post_lens_flare_ms += ms;
+                    stats.post_process_ms += ms;
+                }
+                ProfileSpanKind::PostSceneSpatial => {
+                    stats.post_scene_spatial_ms += ms;
+                    stats.post_process_ms += ms;
+                }
                 ProfileSpanKind::Tonemap => stats.tonemap_ms += ms,
                 ProfileSpanKind::Ui2D => stats.ui2d_ms += ms,
                 ProfileSpanKind::Blit => stats.blit_ms += ms,
@@ -267,8 +541,33 @@ fn accumulate_span_timings(
 
 impl GpuState {
     pub fn set_gpu_timestamp_readback(&mut self, enabled: bool) {
+        self.set_gpu_profile_consumer(ProfileConsumer::DevHud, enabled);
+    }
+
+    pub fn set_gpu_profile_consumer(&mut self, consumer: ProfileConsumer, enabled: bool) {
         if let Some(p) = &mut self.profiler {
-            p.readback_enabled = enabled;
+            p.set_consumer(consumer, enabled);
+        }
+    }
+
+    pub fn set_gpu_profile_scope(&mut self, scope: SceneGpuScope) {
+        self.active.active_profile_scope = scope;
+    }
+
+    pub fn gpu_adapter_info(&self) -> (&'static str, String) {
+        if let Some(p) = &self.profiler {
+            let (b, n) = p.adapter_summary();
+            (b, n.to_owned())
+        } else {
+            let info = self.adapter.get_info();
+            let b = match info.backend {
+                wgpu::Backend::Vulkan => "Vulkan",
+                wgpu::Backend::Dx12 => "DX12",
+                wgpu::Backend::Metal => "Metal",
+                wgpu::Backend::Gl => "GL",
+                _ => "GPU",
+            };
+            (b, info.name)
         }
     }
 
@@ -282,19 +581,90 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accumulate_span_timings_sums_categories_and_ignores_inverted_ticks() {
+    fn accumulate_span_timings_sums_categories_and_post_process_invariant() {
         let mut stats = GpuProfileStats::default();
         let spans = [
             (ProfileSpanKind::Main3D, 0, 1),
             (ProfileSpanKind::Main3D, 2, 3),
-            (ProfileSpanKind::PostProcess, 4, 5),
-            (ProfileSpanKind::Blit, 6, 7), // inverted: ignored
+            (ProfileSpanKind::RtVehicle, 4, 5),
+            (ProfileSpanKind::PostDepthResolve, 6, 7),
+            (ProfileSpanKind::PostEyeAdapt, 8, 9),
+            (ProfileSpanKind::PostBloom, 10, 11),
+            (ProfileSpanKind::PostLensFlare, 12, 13),
+            (ProfileSpanKind::PostSceneSpatial, 14, 15),
+            (ProfileSpanKind::Blit, 16, 17), // inverted: ignored
         ];
-        let ticks = [100, 1100, 2000, 2500, 3000, 3250, 5000, 4000];
+        let ticks = [
+            100, 1100, 2000, 2500, 3000, 3400, 4000, 4100, 4100, 4250, 4250, 4500, 4500, 4700,
+            4700, 5050, 6000, 5000,
+        ];
         // period = 1000 ns -> ns_to_ms = 0.001
         accumulate_span_timings(&mut stats, &spans, &ticks, 1e-3);
         assert!((stats.main_3d_ms - 1.5).abs() < 1e-9);
-        assert!((stats.post_process_ms - 0.25).abs() < 1e-9);
+        assert!((stats.rt_vehicle_ms - 0.4).abs() < 1e-9);
+        let post_sum = stats.post_depth_ms
+            + stats.post_eye_adapt_ms
+            + stats.post_bloom_ms
+            + stats.post_lens_flare_ms
+            + stats.post_scene_spatial_ms;
+        assert!((stats.post_process_ms - post_sum).abs() < 1e-9);
+        assert!((stats.post_process_ms - 1.1).abs() < 1e-9);
         assert_eq!(stats.blit_ms, 0.0);
+    }
+
+    #[test]
+    fn accumulate_span_timings_rejects_huge_glitch_ticks() {
+        let mut stats = GpuProfileStats::default();
+        let spans = [(ProfileSpanKind::MainTerrain, 0, 1)];
+        let ticks = [0, 50_000_000]; // 50s at 1us/tick -> rejected
+        accumulate_span_timings(&mut stats, &spans, &ticks, 1e-3);
+        assert_eq!(stats.main_terrain_ms, 0.0);
+    }
+
+    #[test]
+    fn profile_consumer_bitmask_is_independent() {
+        let mut consumers = 0u8;
+        let toggle = |mask: &mut u8, c: ProfileConsumer, on: bool| {
+            if on {
+                *mask |= c as u8;
+            } else {
+                *mask &= !(c as u8);
+            }
+        };
+        toggle(&mut consumers, ProfileConsumer::DevHud, true);
+        assert_ne!(consumers, 0);
+        toggle(&mut consumers, ProfileConsumer::PerfOverlay, true);
+        toggle(&mut consumers, ProfileConsumer::DevHud, false);
+        assert_ne!(consumers, 0);
+        toggle(&mut consumers, ProfileConsumer::PerfOverlay, false);
+        assert_eq!(consumers, 0);
+    }
+
+    #[test]
+    fn span_kind_from_scope_routes_rt_and_raster() {
+        assert_eq!(
+            ProfileSpanKind::from_scope(SceneGpuScope::Vehicle, true),
+            ProfileSpanKind::RtVehicle
+        );
+        assert_eq!(
+            ProfileSpanKind::from_scope(SceneGpuScope::Terrain, true),
+            ProfileSpanKind::RtTerrain
+        );
+        assert_eq!(
+            ProfileSpanKind::from_scope(SceneGpuScope::Scenery, true),
+            ProfileSpanKind::RtScenery
+        );
+        assert_eq!(
+            ProfileSpanKind::from_scope(SceneGpuScope::Sky, true),
+            ProfileSpanKind::RtOther
+        );
+        assert_eq!(
+            ProfileSpanKind::from_scope(SceneGpuScope::Sky, false),
+            ProfileSpanKind::MainSky
+        );
+        assert_eq!(
+            ProfileSpanKind::from_scope(SceneGpuScope::Effects, false),
+            ProfileSpanKind::MainEffects
+        );
     }
 }

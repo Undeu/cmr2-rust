@@ -1377,8 +1377,10 @@ impl Scene {
             .atmosphere_cache
             .as_ref()
             .map_or(0.5, |(_, a)| a.celestial.sun_dir.y);
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Sky);
         self.sky.draw_physical(eye, sun_elev);
 
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Terrain);
         self.set_fog_range(fog_range);
         self.solid.set_spec_strength(0.0_f32);
         self.scenery_front_faces.set_spec_strength(0.0_f32);
@@ -1418,6 +1420,7 @@ impl Scene {
         self.prop_transforms
             .extend(props.iter().map(|prop| prop.transform(billboard, fraction)));
 
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Scenery);
         gl_use_material(&self.scenery_front_faces);
         self.scenery_front_faces
             .set_billboard_right(billboard.right());
@@ -1524,6 +1527,7 @@ impl Scene {
             false,
         );
 
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Vehicle);
         let ground_height = car.position.y - self.axles.static_ride_height();
         let forward = car.forward();
         let left = -forward.perp();
@@ -1651,7 +1655,9 @@ impl Scene {
             exhaust.draw(pose, eye, exhaust_fraction, &self.shadow_material);
         }
         self.solid.set_terrain_wetness(0.0_f32);
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Particles);
         crate::gfx::draw_gpu_particles_opaque();
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Effects);
         let submitted = self.effects.draw(
             effects,
             pose,
@@ -1660,12 +1666,15 @@ impl Scene {
             fraction,
             view_distance.particles_distance(),
         );
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Particles);
         crate::gfx::draw_gpu_particles_translucent();
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Other);
         submitted
     }
 
     /// Draws a translucent ghost car at `pose` (no shadows, no collision, no damage mutation).
     pub fn draw_ghost(&self, pose: CarPose) {
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Vehicle);
         gl_use_material(&self.transparent);
         self.transparent
             .set_alpha_mode(Alpha::Glass);
@@ -1679,6 +1688,7 @@ impl Scene {
             draw_part_with_model(part, None, model);
         }
         gl_use_default_material();
+        crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Other);
     }
 
     fn compute_car_part_models(

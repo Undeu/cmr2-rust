@@ -264,7 +264,7 @@ impl GpuState {
             {
                 let ts_writes = profiler
                     .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostDepthResolve));
                 let mut dpass =
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("depth-resolve-pass"),
@@ -293,7 +293,7 @@ impl GpuState {
             for mip in &targets_3d.adapt_mips {
                 let ts_writes = profiler
                     .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostEyeAdapt));
                 let mut apass =
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("adapt-downsample-pass"),
@@ -322,7 +322,7 @@ impl GpuState {
             {
                 let ts_writes = profiler
                     .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostEyeAdapt));
                 let mut epass =
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("eye-adapt-pass"),
@@ -354,7 +354,7 @@ impl GpuState {
             for (level, mip) in targets_3d.bloom_mips.iter().enumerate() {
                 let ts_writes = profiler
                     .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostBloom));
                 let mut bpass =
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("bloom-downsample-pass"),
@@ -389,7 +389,7 @@ impl GpuState {
                     let dst_view = &targets_3d.bloom_mips[level - 1].view;
                     let ts_writes = profiler
                         .as_mut()
-                        .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                        .and_then(|p| p.alloc_span(ProfileSpanKind::PostBloom));
                     let mut bpass =
                         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("bloom-upsample-pass"),
@@ -419,7 +419,7 @@ impl GpuState {
             {
                 let ts_writes = profiler
                     .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostLensFlare));
                 let mut fpass =
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("lens-flare-pass"),
@@ -517,7 +517,7 @@ impl GpuState {
                 );
                 let ts_writes = profiler
                     .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostProcess));
+                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostSceneSpatial));
                 let mut spass =
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("scene-post-pass"),

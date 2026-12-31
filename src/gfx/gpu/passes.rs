@@ -6,7 +6,7 @@ use super::color::{hdr_scrgb_pixel_to_sdr_rgba8, srgb_color_to_linear, srgb_to_l
 use super::profiler::ProfileSpanKind;
 use super::{
     DrawCmd, DrawUniforms, GpuState, GpuStaticMesh, GpuTexture, GpuVertex, PassKind, PassUniforms,
-    ShadowPassUniforms, TargetKind, UiUniforms,
+    SceneGpuScope, ShadowPassUniforms, TargetKind, UiUniforms,
 };
 
 impl GpuState {
@@ -146,7 +146,11 @@ impl GpuState {
             );
         }
 
+        let mut profiler = self.profiler.take();
         if self.sky.sky_lut_dirty {
+            let ts_writes = profiler
+                .as_mut()
+                .and_then(|p| p.alloc_span(ProfileSpanKind::SkyLut));
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky-lut-gen-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -159,7 +163,7 @@ impl GpuState {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: ts_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -185,7 +189,6 @@ impl GpuState {
             Cloth,
         }
 
-        let mut profiler = self.profiler.take();
         if let Some(p) = &mut profiler {
             p.current.dyn_verts = p.current.dyn_verts.saturating_add(self.staging.cpu_vertices.len() as u32);
         }
@@ -218,6 +221,7 @@ impl GpuState {
                     let ts_writes = profiler.as_mut().and_then(|p| match layer {
                         0 => p.alloc_span(ProfileSpanKind::ShadowC0),
                         1 => p.alloc_span(ProfileSpanKind::ShadowC1),
+                        2 => p.alloc_span(ProfileSpanKind::ShadowHeadlight),
                         _ => None,
                     });
                     let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -545,11 +549,14 @@ impl GpuState {
                         let mut last_tex_ptr: Option<*const GpuTexture> = None;
                         let mut last_mask_ptr: Option<*const GpuTexture> = None;
                         let mut last_rt_bound = false;
+                        let mut active_sub: Option<(ProfileSpanKind, u32)> = None;
+                        let profile_subpass = pass.target == TargetKind::Main;
 
                         for cmd in &pass.draws {
                             let (
                                 pipeline,
                                 cmd_use_rt,
+                                cmd_scope,
                                 pass_offset,
                                 draw_offset,
                                 tex,
@@ -561,6 +568,7 @@ impl GpuState {
                                 DrawCmd::Dynamic3D {
                                     pipeline,
                                     use_rt,
+                                    scope,
                                     pass_offset,
                                     draw_offset,
                                     tex,
@@ -570,6 +578,7 @@ impl GpuState {
                                 } => (
                                     *pipeline,
                                     *use_rt,
+                                    *scope,
                                     *pass_offset,
                                     *draw_offset,
                                     tex,
@@ -581,6 +590,7 @@ impl GpuState {
                                 DrawCmd::Static3D {
                                     pipeline,
                                     use_rt,
+                                    scope,
                                     pass_offset,
                                     draw_offset,
                                     mesh,
@@ -594,6 +604,7 @@ impl GpuState {
                                     (
                                         *pipeline,
                                         *use_rt,
+                                        *scope,
                                         *pass_offset,
                                         *draw_offset,
                                         tex,
@@ -613,6 +624,7 @@ impl GpuState {
                                 } => (
                                     *pipeline,
                                     false,
+                                    SceneGpuScope::Scenery,
                                     *pass_offset,
                                     *draw_offset,
                                     tex,
@@ -623,6 +635,14 @@ impl GpuState {
                                 ),
                                 DrawCmd::GpuParticles { pass_offset, mode } => {
                                     if let Some(particles) = &self.particles {
+                                        if profile_subpass && let Some(p) = &mut profiler {
+                                            p.begin_subpass_scope(
+                                                &mut rpass,
+                                                &mut active_sub,
+                                                ProfileSpanKind::MainParticles,
+                                            );
+                                            p.record_draw_counts(SceneGpuScope::Particles, false, 0);
+                                        }
                                         particles.draw_into_pass(
                                             &mut rpass,
                                             &self.staging.scene_pass_bg,
@@ -655,6 +675,18 @@ impl GpuState {
                             };
 
                             let use_rt = cmd_use_rt && rt_active_for_pass;
+                            let eff_scope = match pipeline {
+                                PipelineKind::Sky | PipelineKind::Stars => SceneGpuScope::Sky,
+                                PipelineKind::Effects | PipelineKind::Smoke => {
+                                    SceneGpuScope::Effects
+                                }
+                                PipelineKind::SkidMarks => SceneGpuScope::Terrain,
+                                _ => cmd_scope,
+                            };
+                            if profile_subpass && let Some(p) = &mut profiler {
+                                let sub_kind = ProfileSpanKind::from_scope(eff_scope, use_rt);
+                                p.begin_subpass_scope(&mut rpass, &mut active_sub, sub_kind);
+                            }
                             let layout_group = match pipeline {
                                 PipelineKind::Sky | PipelineKind::Stars => LayoutGroup::Sky,
                                 PipelineKind::Effects
@@ -774,14 +806,16 @@ impl GpuState {
                                 }
                                 rpass.draw_indexed(0..mesh.index_count, 0, 0..1);
                                 if let Some(p) = &mut profiler {
+                                    let tris = mesh.index_count / 3;
                                     match pass.target {
                                         TargetKind::Main => {
                                             p.current.main_draws += 1;
-                                            p.current.main_tris += mesh.index_count / 3;
+                                            p.current.main_tris += tris;
+                                            p.record_draw_counts(eff_scope, use_rt, tris);
                                         }
                                         TargetKind::RenderTarget(_) => {
                                             p.current.mirror_draws += 1;
-                                            p.current.mirror_tris += mesh.index_count / 3;
+                                            p.current.mirror_tris += tris;
                                         }
                                     }
                                 }
@@ -801,14 +835,16 @@ impl GpuState {
                                         0..1,
                                     );
                                     if let Some(p) = &mut profiler {
+                                        let tris = index_count / 3;
                                         match pass.target {
                                             TargetKind::Main => {
                                                 p.current.main_draws += 1;
-                                                p.current.main_tris += index_count / 3;
+                                                p.current.main_tris += tris;
+                                                p.record_draw_counts(eff_scope, use_rt, tris);
                                             }
                                             TargetKind::RenderTarget(_) => {
                                                 p.current.mirror_draws += 1;
-                                                p.current.mirror_tris += index_count / 3;
+                                                p.current.mirror_tris += tris;
                                             }
                                         }
                                     }
@@ -824,18 +860,23 @@ impl GpuState {
                                 }
                                 rpass.draw_indexed(first_index..(first_index + index_count), 0, 0..1);
                                 if let Some(p) = &mut profiler {
+                                    let tris = index_count / 3;
                                     match pass.target {
                                         TargetKind::Main => {
                                             p.current.main_draws += 1;
-                                            p.current.main_tris += index_count / 3;
+                                            p.current.main_tris += tris;
+                                            p.record_draw_counts(eff_scope, use_rt, tris);
                                         }
                                         TargetKind::RenderTarget(_) => {
                                             p.current.mirror_draws += 1;
-                                            p.current.mirror_tris += index_count / 3;
+                                            p.current.mirror_tris += tris;
                                         }
                                     }
                                 }
                             }
+                        }
+                        if profile_subpass && let Some(p) = &mut profiler {
+                            p.end_subpass_scope(&mut rpass, &mut active_sub);
                         }
                     }
 
@@ -953,19 +994,27 @@ impl GpuState {
         }
     }
 
-    pub fn present(&mut self) {
+    /// Presents the current frame and returns `(flush_submit_ms, present_wait_ms)`.
+    pub fn present(&mut self) -> (f64, f64) {
+        let t_flush_start = std::time::Instant::now();
         self.flush_passes();
+        let t_after_flush = std::time::Instant::now();
         let frame = match self.surface.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.surface.configure(&self.device, &self.surface.surface_config);
-                return;
+                let ms = (t_after_flush - t_flush_start).as_secs_f64() * 1000.0;
+                return (ms, 0.0);
             }
             wgpu::CurrentSurfaceTexture::Timeout
             | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return,
+            | wgpu::CurrentSurfaceTexture::Validation => {
+                let ms = (t_after_flush - t_flush_start).as_secs_f64() * 1000.0;
+                return (ms, 0.0);
+            }
         };
+        let t_after_acquire = std::time::Instant::now();
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self
             .device
@@ -1003,7 +1052,9 @@ impl GpuState {
             .as_mut()
             .is_some_and(|p| p.resolve_into_encoder(&mut encoder));
         self.queue.submit(std::iter::once(encoder.finish()));
+        let t_after_submit = std::time::Instant::now();
         self.queue.present(frame);
+        let t_after_present = std::time::Instant::now();
         if let Some(p) = &mut profiler {
             p.current.phys_width = self.surface.output_target.width;
             p.current.phys_height = self.surface.output_target.height;
@@ -1015,5 +1066,12 @@ impl GpuState {
         self.profiler = profiler;
         self.staging.main_color_initialized = false;
         self.poll_3d_ready();
+        let flush_submit_ms =
+            ((t_after_flush - t_flush_start) + (t_after_submit - t_after_acquire)).as_secs_f64()
+                * 1000.0;
+        let present_wait_ms =
+            ((t_after_acquire - t_after_flush) + (t_after_present - t_after_submit)).as_secs_f64()
+                * 1000.0;
+        (flush_submit_ms, present_wait_ms)
     }
 }

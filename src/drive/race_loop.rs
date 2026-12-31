@@ -6,7 +6,7 @@ use crate::gamepad::{Gamepads, PadInput};
 use crate::gfx::{
     Camera3D, Color, KeyCode, LensCameraProfile, Quat, Vec2, Vec3, WHITE, clear_background,
     draw_rectangle, draw_text, get_screen_data, is_key_down, is_key_pressed, mouse_wheel,
-    screen_height, screen_width, set_camera, set_default_camera, set_gpu_timestamp_readback,
+    screen_height, screen_width, set_camera, set_default_camera,
     set_lens_params, vec2, vec3,
 };
 use glam::{FloatExt, Vec3Swizzles};
@@ -50,6 +50,11 @@ pub(super) struct RenderFrameOutput {
     pub(super) size: (u32, u32),
     pub(super) submitted_particles: usize,
     pub(super) exit_review: bool,
+    pub(super) cloth_ms: f64,
+    pub(super) render_shadows_ms: f64,
+    pub(super) render_mirrors_ms: f64,
+    pub(super) render_scene_ms: f64,
+    pub(super) render_ui_ms: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -69,7 +74,10 @@ pub(super) fn step_race_physics(
     }
     if is_key_pressed(KeyCode::F8) {
         session.dev.development_mode = !session.dev.development_mode;
-        set_gpu_timestamp_readback(session.dev.development_mode);
+        crate::gfx::set_gpu_profile_consumer(
+            crate::gfx::ProfileConsumer::DevHud,
+            session.dev.development_mode,
+        );
     }
     if !paused && is_key_pressed(KeyCode::O) {
         session.scene.panels_mut().toggle_openings();
@@ -845,6 +853,7 @@ pub(super) fn render_race_frame(
         audio.set_camera_profile(audio_profile, session.audio_fx.audio_cut);
     }
     let mut mirrors_enabled = session.camera.env_mirrors_enabled
+        && crate::gfx::profiler_mirrors_enabled()
         && !map_review_active
         && !session.camera.free_camera.is_active()
         && !matches!(
@@ -885,9 +894,12 @@ pub(super) fn render_race_frame(
     if !paused && !session.sim.automated_review {
         session.scene.advance_atmosphere_clock(frame_time);
     }
+    let perf_open = crate::gfx::perf_ui::is_open();
+    let t_cloth_start = perf_open.then(Instant::now);
     if !paused && !session.dev.harnesses.cloth_review_active() {
         session.scene.step_cloth(frame_time, render_car.position);
     }
+    let cloth_ms = t_cloth_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     session
         .scene
         .begin_frame(&render_car, &session.terrain, &session.audio_fx.particles);
@@ -917,6 +929,7 @@ pub(super) fn render_race_frame(
         gpu_dt,
     );
     crate::gfx::submit_gpu_particles_frame(gpu_frame);
+    let t_shadows_start = perf_open.then(Instant::now);
     session.scene.render_shadows(
         &render_car,
         target,
@@ -925,6 +938,8 @@ pub(super) fn render_race_frame(
         fraction,
         &session.audio_fx.particles,
     );
+    let render_shadows_ms = t_shadows_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+    let t_mirrors_start = perf_open.then(Instant::now);
     if mirrors_enabled {
         if !paused {
             session
@@ -941,6 +956,7 @@ pub(super) fn render_race_frame(
             cockpit_view,
         );
     }
+    let render_mirrors_ms = t_mirrors_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     session.camera.billboard = billboard_basis(target, camera_eye);
     clear_background(session.scene.horizon_clear_color(&session.audio_fx.particles));
     let camera = Camera3D {
@@ -994,6 +1010,7 @@ pub(super) fn render_race_frame(
         frame_time,
         camera_cut,
     ));
+    let t_scene_start = perf_open.then(Instant::now);
     set_camera(&camera);
     session.camera.weather_eye = camera_eye;
     let submitted_particles = session.scene.draw(
@@ -1022,12 +1039,15 @@ pub(super) fn render_race_frame(
     {
         session.scene.draw_ghost(sample.pose());
     }
+    let render_scene_ms = t_scene_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+    let t_ui_start = perf_open.then(Instant::now);
     set_default_camera();
     if !map_review_active {
         if !paused
             && session.replay.finish.is_none()
             && camera_mode.is_chase()
             && !crate::gfx::lens_ui::is_open()
+            && !crate::gfx::perf_ui::is_mouse_over_panel()
             && !session.sim.live_tuning.is_open()
         {
             session
@@ -1135,6 +1155,7 @@ pub(super) fn render_race_frame(
             }
         }
     }
+    let render_ui_ms = t_ui_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     let size = (screen_width() as u32, screen_height() as u32);
     let render_end = Instant::now();
     let exit_review = {
@@ -1156,5 +1177,10 @@ pub(super) fn render_race_frame(
         size,
         submitted_particles,
         exit_review,
+        cloth_ms,
+        render_shadows_ms,
+        render_mirrors_ms,
+        render_scene_ms,
+        render_ui_ms,
     }
 }

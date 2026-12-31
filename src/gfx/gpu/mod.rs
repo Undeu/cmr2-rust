@@ -44,7 +44,7 @@ pub use gpu_particles::{
     PARTICLE_KIND_WATER_DROP, PARTICLE_SIM_FLAG_ALLOW_LENS_SPLASH, ParticleQuality,
     ParticleSimUniforms, pack_particle_meta,
 };
-pub use profiler::GpuProfileStats;
+pub use profiler::{GpuProfileStats, ProfileConsumer, SceneGpuScope};
 use profiler::GpuProfiler;
 
 pub(crate) use color::srgb_to_linear_f32;
@@ -261,6 +261,7 @@ enum DrawCmd {
     Dynamic3D {
         pipeline: PipelineKind,
         use_rt: bool,
+        scope: SceneGpuScope,
         pass_offset: u32,
         draw_offset: u32,
         tex: Arc<GpuTexture>,
@@ -271,6 +272,7 @@ enum DrawCmd {
     Static3D {
         pipeline: PipelineKind,
         use_rt: bool,
+        scope: SceneGpuScope,
         pass_offset: u32,
         draw_offset: u32,
         mesh: Arc<GpuStaticMesh>,
@@ -548,6 +550,7 @@ pub(super) struct ActivePassState {
     pub(super) active_lighting: LightingParams,
     pub(super) active_lens_params: LensFrameParams,
     pub(super) active_shadow_pass: Option<(usize, u32)>,
+    pub(super) active_profile_scope: SceneGpuScope,
 }
 
 pub(super) struct RtResources {
@@ -615,11 +618,19 @@ impl GpuState {
         self.rt.rt_reflections_enabled = enabled;
     }
 
+    pub fn rt_reflections_enabled(&self) -> bool {
+        self.rt.env_rt_override.unwrap_or(self.rt.rt_reflections_enabled)
+    }
+
     pub fn lens_effects_active(&self) -> bool {
         if let Some(ov) = self.post.review_lens_override.or(self.post.env_lens_override) {
             return ov;
         }
         self.post.lens_effects_enabled && self.post.lens_tuning.enabled
+    }
+
+    pub fn lens_effects_enabled(&self) -> bool {
+        self.post.lens_effects_enabled
     }
 
     pub fn set_lens_effects_enabled(&mut self, enabled: bool) {

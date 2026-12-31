@@ -216,6 +216,7 @@ impl GpuState {
         self.active.active_viewport = None;
         self.active.active_scissor = None;
         self.active.active_lens_params = LensFrameParams::default();
+        self.active.active_profile_scope = super::SceneGpuScope::Other;
     }
 
     pub fn set_lighting(&mut self, params: LightingParams) {
@@ -651,9 +652,11 @@ impl GpuState {
         self.staging.cpu_indices
             .extend(indices.iter().map(|&i| base_vertex + u32::from(i)));
         let index_count = indices.len() as u32;
+        let scope = self.active.active_profile_scope;
         self.ensure_pass(true).draws.push(DrawCmd::Dynamic3D {
             pipeline,
             use_rt,
+            scope,
             pass_offset,
             draw_offset,
             tex,
@@ -707,9 +710,11 @@ impl GpuState {
             );
         let pass_offset = self.push_pass_uniform(pass_u);
         let draw_offset = self.push_draw_uniform(draw_u);
+        let scope = self.active.active_profile_scope;
         self.ensure_pass(true).draws.push(DrawCmd::Static3D {
             pipeline,
             use_rt,
+            scope,
             pass_offset,
             draw_offset,
             mesh: mesh.inner.clone(),

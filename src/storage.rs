@@ -114,6 +114,7 @@ pub(crate) const AUTOMATED_REVIEW_ENV_VARS: &[&str] = &[
     "CMR2_MAP_REVIEW",
     "CMR2_RETRO_REVIEW",
     "CMR2_SETUP_REVIEW",
+    "CMR2_PERF_UI_REVIEW",
 ];
 
 pub(crate) fn is_automated_review_env() -> bool {

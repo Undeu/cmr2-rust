@@ -417,6 +417,7 @@ async fn drive(
         }
         let overlay_open = session.sim.live_tuning.is_open();
         let capturing_text = session.sim.live_tuning.is_capturing_text();
+        crate::gfx::perf_ui::set_keyboard_blocked(capturing_text);
         let signal = race.input_with_overlay(&pad, overlay_open, capturing_text);
         if matches!(signal, RaceInput::Return) {
             pads.stop_rumble();
@@ -484,6 +485,27 @@ async fn drive(
         );
         if render_out.exit_review {
             return None;
+        }
+        if crate::gfx::perf_ui::is_open() {
+            let sim_total_ms = (simulation_end - frame_start).as_secs_f64() * 1000.0;
+            let part_cpu_ms = step_out.particle_time.as_secs_f64() * 1000.0;
+            let audio_ms = ((audio_parameters_end - simulation_end)
+                + (render_out.audio_end - render_out.camera_end))
+                .as_secs_f64()
+                * 1000.0;
+            let (p_alive, _) = session.audio_fx.particles.particle_counts();
+            crate::gfx::perf_ui::record_drive_cpu_sample(crate::gfx::perf_ui::CpuDriveSample {
+                physics_ms: (sim_total_ms - part_cpu_ms).max(0.0),
+                particles_cpu_ms: part_cpu_ms,
+                cloth_ms: render_out.cloth_ms,
+                audio_ms,
+                render_shadows_ms: render_out.render_shadows_ms,
+                render_mirrors_ms: render_out.render_mirrors_ms,
+                render_scene_ms: render_out.render_scene_ms,
+                render_ui_ms: render_out.render_ui_ms,
+                physics_steps: step_out.physics_steps,
+                particles_alive: p_alive,
+            });
         }
         next_frame().await;
         if session.dev.development_mode {
