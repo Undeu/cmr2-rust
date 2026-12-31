@@ -6,24 +6,26 @@ use super::super::physics::Impacts;
 use super::acoustics::{ImpactReflections, ImpactRoute};
 use super::calibration::{
     IMPACT_DECOR_MAX_SPL_DB, IMPACT_LANDING_MAX_SPL_DB, IMPACT_SCRAPE_MAX_SPL_DB,
-    IMPACT_SIGN_MAX_SPL_DB, spl_to_linear,
+    IMPACT_SIGN_MAX_SPL_DB, IMPACT_SOFT_MAX_SPL_DB, spl_to_linear,
 };
 use super::{ramp, wav::Pcm};
 use crate::{Result, archive, decode};
 
-const TRACKS: usize = 4;
+const TRACKS: usize = 5;
 const VOICES_PER_TRACK: usize = 2;
 const TRACK_MAX_SPL_DB: [f32; TRACKS] = [
     IMPACT_DECOR_MAX_SPL_DB,
     IMPACT_SCRAPE_MAX_SPL_DB,
     IMPACT_LANDING_MAX_SPL_DB,
     IMPACT_SIGN_MAX_SPL_DB,
+    IMPACT_SOFT_MAX_SPL_DB,
 ];
 const SAMPLES: [[&str; 3]; TRACKS] = [
     ["collis1.wav", "collis3.wav", "collis5.wav"],
     ["swipe1.wav", "swipe2.wav", "swipe4.wav"],
     ["land1.wav", "land2.wav", "land3.wav"],
     ["swipe1.wav", "swipe2.wav", "swipe3.wav"],
+    ["land1.wav", "land2.wav", "land3.wav"],
 ];
 
 #[derive(Default)]
@@ -47,6 +49,7 @@ impl ImpactCommands {
             (hits.scrape, 0.18, 2.7),
             (hits.ground, 0.80, 5.5),
             (hits.sign, 1.20, 18.0),
+            (hits.soft, 0.70, 12.0),
         ]) {
             if hit.strength > minimum {
                 let strength = ramp(hit.strength, minimum, heavy);
@@ -102,12 +105,18 @@ impl ImpactMixer {
         let entries = archive(&data)?;
         let samples = SAMPLES
             .into_iter()
-            .map(|[light, medium, heavy]| {
+            .enumerate()
+            .map(|(track_idx, [light, medium, heavy])| {
                 let mut variants = [
                     Pcm::load(&entries, light)?,
                     Pcm::load(&entries, medium)?,
                     Pcm::load(&entries, heavy)?,
                 ];
+                if track_idx == 4 {
+                    for pcm in &mut variants {
+                        lowpass_pcm_muffled(pcm, 260.0);
+                    }
+                }
                 for pcm in &mut variants {
                     pcm.normalize_peak(1.0, 24.0);
                 }
@@ -254,6 +263,24 @@ impl ImpactMixer {
     }
 }
 
+fn lowpass_pcm_muffled(pcm: &mut Pcm, cutoff_hz: f32) {
+    if pcm.samples.is_empty() || pcm.rate <= 0.0 {
+        return;
+    }
+    let dt = 1.0 / pcm.rate;
+    let rc = 1.0 / (std::f32::consts::TAU * cutoff_hz);
+    let alpha = (dt / (rc + dt)).clamp(0.001, 1.0);
+    let mut buf = pcm.samples.to_vec();
+    for _ in 0..2 {
+        let mut prev = 0.0_f32;
+        for s in &mut buf {
+            prev += alpha * (*s - prev);
+            *s = prev;
+        }
+    }
+    pcm.samples = std::sync::Arc::from(buf);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,22 +293,23 @@ mod tests {
             strength,
             ..Default::default()
         };
-        let signal = |scenery, scrape, ground, sign| Impacts {
+        let signal = |scenery, scrape, ground, sign, soft| Impacts {
             scenery: hit(scenery),
             scrape: hit(scrape),
             ground: hit(ground),
             sign: hit(sign),
+            soft: hit(soft),
         };
         let snapshot = || commands.0.lock().unwrap().map(|command| command.gain);
 
-        commands.send(signal(0.85, 0.31, 1.04, 2.04));
+        commands.send(signal(0.85, 0.31, 1.04, 2.04, 1.265));
         let light = snapshot();
-        commands.send(signal(0.451, 0.181, 0.801, 1.201));
+        commands.send(signal(0.451, 0.181, 0.801, 1.201, 0.701));
         assert_eq!(snapshot(), light);
 
-        commands.send(signal(8.5, 2.7, 5.5, 18.0));
+        commands.send(signal(8.5, 2.7, 5.5, 18.0, 12.0));
         let heavy = snapshot();
-        assert_eq!(heavy, [255, 255, 255, 255]);
+        assert_eq!(heavy, [255, 255, 255, 255, 255]);
         for (light, heavy) in light.into_iter().zip(heavy) {
             assert!(light > 0 && f32::from(light) < 0.08 * f32::from(heavy));
         }

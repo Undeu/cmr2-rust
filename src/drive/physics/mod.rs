@@ -68,6 +68,7 @@ pub(super) struct Impacts {
     pub scrape: Impact,
     pub ground: Impact,
     pub sign: Impact,
+    pub soft: Impact,
 }
 
 impl Impact {
@@ -111,6 +112,7 @@ impl Impacts {
             (&mut self.scrape, next.scrape),
             (&mut self.ground, next.ground),
             (&mut self.sign, next.sign),
+            (&mut self.soft, next.soft),
         ] {
             let max_strength = loudest.strength.max(hit.strength);
             if hit.energy_j > loudest.energy_j

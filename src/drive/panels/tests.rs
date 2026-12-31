@@ -199,7 +199,7 @@ use super::*;
             panels.step(&car, &terrain, None, STEP);
         }
         let fly = panels.slots[PanelId::RearWing.index()].flying.unwrap();
-        assert!(fly.position.y >= 0.0 && fly.position.y < 0.5);
+        assert!(fly.body.position.y >= 0.0 && fly.body.position.y < 0.5);
 
         panels.reset();
         assert_eq!(panels.slots[PanelId::RearWing.index()].status, PanelStatus::Intact);
@@ -601,16 +601,16 @@ use super::*;
         panels.detach_panel(PanelId::Hood, car.pose(), Vec3::ZERO, Vec3::ZERO);
         panels.detach_panel(PanelId::FrontBumper, car.pose(), Vec3::ZERO, Vec3::ZERO);
         let fa = panels.slots[PanelId::Hood.index()].flying.as_mut().unwrap();
-        fa.position = car.position + vec3(5.0, 1.0, 0.0);
-        fa.velocity = vec3(0.0, 0.0, 6.0);
-        fa.resting = false;
+        fa.body.position = car.position + vec3(5.0, 1.0, 0.0);
+        fa.body.velocity = vec3(0.0, 0.0, 6.0);
+        fa.body.wake();
         let fb = panels.slots[PanelId::FrontBumper.index()]
             .flying
             .as_mut()
             .unwrap();
-        fb.position = car.position + vec3(5.0, 1.0, 0.65);
-        fb.velocity = vec3(0.0, 0.0, -6.0);
-        fb.resting = false;
+        fb.body.position = car.position + vec3(5.0, 1.0, 0.65);
+        fb.body.velocity = vec3(0.0, 0.0, -6.0);
+        fb.body.wake();
 
         let events = panels.step(&car, &terrain, None, 1.0 / 120.0);
         assert!(
@@ -627,16 +627,16 @@ use super::*;
         panels.detach_panel(PanelId::Hood, car.pose(), Vec3::ZERO, Vec3::ZERO);
         let front_z = panels.body_max.z + 0.35;
         let fly = panels.slots[PanelId::Hood.index()].flying.as_mut().unwrap();
-        fly.position = car.position + vec3(0.0, 0.20, front_z);
-        fly.velocity = vec3(0.0, 0.0, -10.0);
-        fly.resting = false;
+        fly.body.position = car.position + vec3(0.0, 0.20, front_z);
+        fly.body.velocity = vec3(0.0, 0.0, -10.0);
+        fly.body.wake();
 
         let events = panels.step(&car, &terrain, None, 1.0 / 120.0);
         let fly = panels.slots[PanelId::Hood.index()].flying.as_ref().unwrap();
         assert!(
-            fly.velocity.z > 0.0,
+            fly.body.velocity.z > 0.0,
             "le panneau dÃ©tachÃ© doit rebondir vers l'extÃ©rieur (+Z) : {:?}",
-            fly.velocity
+            fly.body.velocity
         );
         assert!(
             events.iter().any(|ev| ev.energy_j > 0.0),
@@ -673,6 +673,7 @@ use super::*;
             .flying
             .as_mut()
             .unwrap()
+            .body
             .position = car.position + vec3(10.0, 0.0, 0.0);
         assert_eq!(
             panels.exhaust_occlusion(exhaust_local, listener_local, car.pose()),
@@ -788,30 +789,90 @@ use super::*;
         let b = PanelId::Tailgate.index();
         assert!(b > a);
         sys.slots[a].status = PanelStatus::Detached;
-        sys.slots[a].flying = Some(FlyingPanel {
-            position: vec3(0.0, 0.5, 0.0),
-            rotation: Quat::IDENTITY,
-            velocity: Vec3::ZERO,
-            spin: Vec3::ZERO,
-            resting: true,
-        });
+        let mut fly_a = FlyingPanel::new(
+            PanelId::Hood,
+            vec3(0.0, 0.5, 0.0),
+            Quat::IDENTITY,
+            vec3(0.7, 0.08, 0.5),
+            Vec3::ZERO,
+            Vec3::ZERO,
+        );
+        fly_a.body.sleeping = true;
+        sys.slots[a].flying = Some(fly_a);
         sys.slots[b].status = PanelStatus::Detached;
-        sys.slots[b].flying = Some(FlyingPanel {
-            position: vec3(0.0, 0.5, 0.65),
-            rotation: Quat::IDENTITY,
-            velocity: vec3(0.0, 0.0, -5.0),
-            spin: Vec3::ZERO,
-            resting: false,
-        });
+        let fly_b = FlyingPanel::new(
+            PanelId::Tailgate,
+            vec3(0.0, 0.5, 0.65),
+            Quat::IDENTITY,
+            vec3(0.65, 0.25, 0.35),
+            vec3(0.0, 0.0, -5.0),
+            Vec3::ZERO,
+        );
+        sys.slots[b].flying = Some(fly_b);
         let mut events = Vec::new();
-        sys.resolve_panel_to_panel_collisions(car.pose(), Vec3::ZERO, &mut events);
+        sys.resolve_panel_to_panel_collisions(car.pose(), Vec3::ZERO, 1.0 / 120.0, &mut events);
         let fly_a = sys.slots[a].flying.unwrap();
         assert!(
-            !fly_a.resting,
+            !fly_a.body.sleeping,
             "lower-indexed resting panel should wake when hit by higher-indexed flying panel"
         );
         assert!(
-            fly_a.velocity.length() > 0.1,
+            fly_a.body.velocity.length() > 0.1,
             "lower-indexed resting panel should receive collision impulse"
         );
+    }
+
+    #[test]
+    fn sleeping_flat_hood_wakes_on_wheel_rollover_and_aerodynamic_wake() {
+        let (terrain, mut car) = flat_terrain_and_car();
+        let mut panels = sample_panels();
+        panels.detach_panel(PanelId::Hood, car.pose(), Vec3::ZERO, Vec3::ZERO);
+        {
+            let fly = panels.slots[PanelId::Hood.index()].flying.as_mut().unwrap();
+            fly.body.position = vec3(0.70, 0.06, 5.0);
+            fly.body.rotation = Quat::IDENTITY;
+            fly.body.velocity = Vec3::ZERO;
+            fly.body.angular_velocity = Vec3::ZERO;
+            fly.body.sleeping = true;
+            fly.body.sync_previous();
+        }
+        // 1. Drive back over the left side of the sleeping flat hood at 45 km/h.
+        car.set_rolling_velocity(vec2(0.0, 12.5), panels.axles);
+        for _ in 0..80 {
+            car.position += car.velocity * STEP;
+            panels.step(&car, &terrain, None, STEP);
+        }
+        let fly = panels.slots[PanelId::Hood.index()].flying.unwrap();
+        assert!(
+            fly.body.position.distance(vec3(0.70, 0.06, 5.0)) > 0.35,
+            "hood should slide/flip when driven over, got {:?}",
+            fly.body.position
+        );
+        assert!(
+            fly.body.position.y >= 0.0,
+            "hood must never be pushed underground, got y={:.3}",
+            fly.body.position.y
+        );
+
+        // 2. Sleep it beside the lane and pass close at 105 km/h -> aerodynamic wake wakes & moves it!
+        {
+            let fly = panels.slots[PanelId::Hood.index()].flying.as_mut().unwrap();
+            fly.body.position = vec3(1.65, 0.06, 20.0);
+            fly.body.rotation = Quat::IDENTITY;
+            fly.body.velocity = Vec3::ZERO;
+            fly.body.angular_velocity = Vec3::ZERO;
+            fly.body.sleeping = true;
+            fly.body.sync_previous();
+        }
+        car.position = vec3(0.0, 0.0, 14.0);
+        car.set_rolling_velocity(vec2(0.0, 29.0), panels.axles);
+        let mut woke = false;
+        for _ in 0..60 {
+            car.position += car.velocity * STEP;
+            panels.step(&car, &terrain, None, STEP);
+            if !panels.slots[PanelId::Hood.index()].flying.unwrap().body.sleeping {
+                woke = true;
+            }
+        }
+        assert!(woke, "passing car at 105 km/h should wake the resting flat hood via aero wake");
     }

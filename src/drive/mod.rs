@@ -6,6 +6,7 @@ pub(crate) mod championship_calendar;
 pub(crate) mod cloth;
 pub(crate) mod damage;
 mod development;
+mod dynamic_body;
 mod effects;
 mod engine;
 mod engine_audio;

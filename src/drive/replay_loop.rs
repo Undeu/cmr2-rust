@@ -13,7 +13,7 @@ use super::camera;
 use super::effects;
 use super::engine_audio::CarAudio;
 use super::physics::{self, Controls, STEP};
-use super::props::{replay_props, step_props};
+use super::props::{replay_props_in_world, step_props};
 use super::replay::ReplayCamera;
 use super::session::{
     DriveSession, acoustic_camera, apply_step_impacts, billboard_basis, camera_target,
@@ -151,7 +151,12 @@ pub(super) fn step_replay_frame(
                     .shell_mut()
                     .restore_offsets(&session.sim.initial_shell_offsets);
             }
-            replay_props(&mut session.props, tick.strikes, &session.terrain);
+            replay_props_in_world(
+                &mut session.props,
+                tick.strikes,
+                &session.terrain,
+                Some(session.obstacles.at(session.camera.billboard)),
+            );
             let mut car = tick.car;
             car.populate_replay_contacts(tick.previous_car, &session.terrain, session.scene.axles);
             (car, tick.previous_car, tick.flashes)

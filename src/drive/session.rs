@@ -57,6 +57,7 @@ pub(super) fn apply_step_impacts(
         (car.impacts.ground, true, false),
         (car.impacts.scrape, false, true),
         (car.impacts.sign, false, false),
+        (car.impacts.soft, false, false),
     ] {
         if hit.energy_j <= 0.0 {
             continue;

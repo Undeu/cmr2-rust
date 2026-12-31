@@ -66,6 +66,9 @@ pub(super) const IMPACT_SCRAPE_MAX_SPL_DB: f32 = 110.0;
 /// Crête maximale d'impact panneau léger (~108 dB SPL à 1 m).
 pub(super) const IMPACT_SIGN_MAX_SPL_DB: f32 = 108.0;
 
+/// Crête maximale d'impact doux/amorti (paille, pneus, bois, ~112 dB SPL à 1 m).
+pub(super) const IMPACT_SOFT_MAX_SPL_DB: f32 = 112.0;
+
 /// Facteur d'échelle linéaire pour qu'une boucle normalisée à
 /// [`DEFAULT_NOMINAL_RMS`] émette exactement `target_spl_db` (RMS) à 1 m.
 #[inline]

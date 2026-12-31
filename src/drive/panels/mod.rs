@@ -17,9 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     damage::{REF_MASS_KG, VolumeShape},
+    dynamic_body::{apply_car_wake, collide_car_chassis, collide_car_wheels, step_body},
     obstacles::{CarPose, NearbyObstacles},
     physics::Car,
-    suspension::GRAVITY,
+    suspension::{Axles, GRAVITY},
     terrain::Terrain,
 };
 
@@ -261,6 +262,7 @@ pub(super) struct PanelSystem {
     slots: [PanelSlot; PANEL_COUNT],
     body_min: Vec3,
     body_max: Vec3,
+    axles: Axles,
     prev_vel3: Vec3,
     filtered_accel: Vec3,
     has_prev_vel: bool,
@@ -273,6 +275,15 @@ impl Default for PanelSystem {
             slots: [PanelSlot::default(); PANEL_COUNT],
             body_min: vec3(-0.82, -0.25, -1.75),
             body_max: vec3(0.82, 0.95, 1.75),
+            axles: Axles::new(
+                [
+                    vec3(0.76, -0.323, 1.16),
+                    vec3(-0.76, -0.323, 1.16),
+                    vec3(0.76, -0.323, -1.29),
+                    vec3(-0.76, -0.323, -1.29),
+                ],
+                [0.327; 4],
+            ),
             prev_vel3: Vec3::ZERO,
             filtered_accel: Vec3::ZERO,
             has_prev_vel: false,
@@ -282,6 +293,9 @@ impl Default for PanelSystem {
 }
 
 impl PanelSystem {
+    pub fn set_axles(&mut self, axles: Axles) {
+        self.axles = axles;
+    }
     pub fn from_bounds(bounds: [(bool, Vec3, Vec3); PANEL_COUNT]) -> Self {
         Self::from_bounds_with_spec(bounds, None)
     }
@@ -1023,121 +1037,62 @@ impl PanelSystem {
                 }
                 PanelStatus::Detached => {
                     if let Some(fly) = &mut slot.flying {
-                        let half = (slot.geom.max - slot.geom.min) * 0.45;
-                        let inv_rot = pose.rotation.inverse();
-                        // Wake a resting detached panel if the car drives back into it.
-                        if fly.resting {
-                            let local_c = inv_rot * (fly.position - pose.position);
-                            let pad = half + Vec3::splat(0.05);
-                            if (local_c + pad).cmpge(self.body_min).all()
-                                && (local_c - pad).cmple(self.body_max).all()
-                            {
-                                fly.resting = false;
-                            } else {
-                                continue;
-                            }
-                        }
-                        fly.velocity.y -= GRAVITY * dt;
-                        let step_move = fly.velocity * dt;
-                        // Bounce detached debris off fixed scenery (trees, walls, poles)
-                        if let Some(obs) = obstacles {
-                            let corners = panel_box_corners(-half, half, |c| {
-                                fly.position + fly.rotation * c
+                        let mut car_copy = *car;
+                        // 1. Wake & disturb lightweight detached panel via aerodynamic wake
+                        apply_car_wake(&mut fly.body, &car_copy, pose, dt);
+
+                        // 2. Car chassis <-> Panel OBB (with flat-ground anti-crush -Y guard)
+                        if let Some(hit) = collide_car_chassis(
+                            &mut fly.body,
+                            &mut car_copy,
+                            pose,
+                            self.axles,
+                            self.body_min - Vec3::splat(0.02),
+                            self.body_max + Vec3::splat(0.02),
+                            terrain,
+                            dt,
+                        ) && hit.approach_speed > 1.5
+                            && slot.hit_cooldown <= 0.0
+                        {
+                            slot.hit_cooldown = 0.09;
+                            let energy_j =
+                                (0.5 * fly.body.mass_kg * hit.approach_speed * hit.approach_speed)
+                                    .min(12_000.0);
+                            events.push(PanelCollisionEvent {
+                                local_point: hit.local_point.clamp(self.body_min, self.body_max),
+                                local_normal: -hit.local_normal,
+                                world_point: hit.world_point,
+                                world_normal: -hit.world_normal,
+                                energy_j,
+                                audio_strength: (hit.approach_speed * 0.55).clamp(0.8, 8.0),
+                                car_dv_xz: hit.car_dv_xz,
+                                car_dyaw: hit.car_dyaw,
+                                is_scrape: false,
                             });
-                            if let Some(hit) = obs.panel_box_hit(&corners, step_move) {
-                                let vn = fly.velocity.dot(hit.normal);
-                                if vn < 0.0 {
-                                    fly.velocity -= hit.normal * (vn * 1.45);
-                                    fly.spin += hit.normal.cross(fly.velocity) * 0.4;
-                                }
-                            }
                         }
-                        fly.position += fly.velocity * dt;
-                        fly.rotation =
-                            (Quat::from_scaled_axis(fly.spin * dt) * fly.rotation).normalize();
-                        // Self-collision against the car body hull so detached panels bounce
-                        // off and deform the car instead of clipping through it.
-                        let corners = panel_box_corners(-half, half, |c| {
-                            inv_rot * (fly.position + fly.rotation * c - pose.position)
-                        });
-                        let mut pmin = Vec3::splat(f32::INFINITY);
-                        let mut pmax = Vec3::splat(f32::NEG_INFINITY);
-                        for c in corners {
-                            pmin = pmin.min(c);
-                            pmax = pmax.max(c);
+
+                        // 3. Wheels <-> Low/flat detached panel resting on road
+                        if let Some(whit) =
+                            collide_car_wheels(&mut fly.body, &mut car_copy, pose, self.axles, dt)
+                            && slot.hit_cooldown <= 0.0
+                            && whit.car_up_dv > 0.12
+                        {
+                            slot.hit_cooldown = 0.12;
+                            events.push(PanelCollisionEvent {
+                                local_point: inv_rot * (whit.world_point - pose.position),
+                                local_normal: Vec3::Y,
+                                world_point: whit.world_point,
+                                world_normal: Vec3::Y,
+                                energy_j: 0.0,
+                                audio_strength: (whit.car_up_dv * 4.0).clamp(0.8, 2.1),
+                                car_dv_xz: Vec2::ZERO,
+                                car_dyaw: 0.0,
+                                is_scrape: true,
+                            });
                         }
-                        let bmin = self.body_min - Vec3::splat(0.02);
-                        let bmax = self.body_max + Vec3::splat(0.02);
-                        if pmax.cmpge(bmin).all() && pmin.cmple(bmax).all() {
-                            let overlaps = [
-                                (bmax.x - pmin.x, Vec3::X),
-                                (pmax.x - bmin.x, Vec3::NEG_X),
-                                (bmax.y - pmin.y, Vec3::Y),
-                                (pmax.y - bmin.y, Vec3::NEG_Y),
-                                (bmax.z - pmin.z, Vec3::Z),
-                                (pmax.z - bmin.z, Vec3::NEG_Z),
-                            ];
-                            let (depth, local_normal) = overlaps
-                                .into_iter()
-                                .min_by(|a, b| a.0.total_cmp(&b.0))
-                                .unwrap_or((0.0, Vec3::Y));
-                            if depth > 0.0 {
-                                let world_normal = (pose.rotation * local_normal).normalize_or_zero();
-                                fly.position += world_normal * (depth + 0.015);
-                                let v_rel = fly.velocity - vel3;
-                                let vn = v_rel.dot(world_normal);
-                                if vn < 0.0 {
-                                    fly.velocity -= world_normal * (vn * 1.35);
-                                    let tangent = v_rel - world_normal * vn;
-                                    fly.velocity -= tangent * 0.25;
-                                    fly.spin += world_normal.cross(v_rel) * 0.45;
-                                    if -vn > 1.5 && slot.hit_cooldown <= 0.0 {
-                                        slot.hit_cooldown = 0.09;
-                                        let local_point =
-                                            (inv_rot * (fly.position - pose.position))
-                                                .clamp(self.body_min, self.body_max);
-                                        let world_point = pose.position + pose.rotation * local_point;
-                                        let energy_j = (0.5 * 14.0 * vn * vn).min(12_000.0);
-                                        events.push(PanelCollisionEvent {
-                                            local_point,
-                                            local_normal: -local_normal,
-                                            world_point,
-                                            world_normal: -world_normal,
-                                            energy_j,
-                                            audio_strength: (-vn * 0.55).clamp(0.8, 8.0),
-                                            car_dv_xz: Vec2::ZERO,
-                                            car_dyaw: 0.0,
-                                            is_scrape: false,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                        let half_h = ((slot.geom.max.y - slot.geom.min.y) * 0.35).max(0.05);
-                        if let Some(ground) = terrain.ground(fly.position.xz(), fly.position.y) {
-                            let depth = ground.height + half_h - fly.position.y;
-                            if depth > 0.0 {
-                                fly.position.y += depth;
-                                let vn = fly.velocity.dot(ground.normal);
-                                if vn < 0.0 {
-                                    let rest = if vn < -1.2 { 0.28 } else { 0.0 };
-                                    fly.velocity -= ground.normal * (vn * (1.0 + rest));
-                                    let tangent =
-                                        fly.velocity - ground.normal * fly.velocity.dot(ground.normal);
-                                    fly.velocity -= tangent * 0.35;
-                                    fly.spin *= 0.72;
-                                }
-                                if fly.velocity.length_squared() < 0.08
-                                    && fly.spin.length_squared() < 0.25
-                                {
-                                    fly.velocity = Vec3::ZERO;
-                                    fly.spin = Vec3::ZERO;
-                                    fly.resting = true;
-                                }
-                            }
-                        } else if fly.position.y < -15.0 {
-                            fly.resting = true;
-                        }
+
+                        // 4. Gravity, drag, fixed-scenery bounces, multi-point terrain, and sleep
+                        step_body(&mut fly.body, terrain, obstacles, dt);
                     }
                     continue;
                 }
@@ -1176,7 +1131,7 @@ impl PanelSystem {
         for (pid, kick) in pending_detaches {
             self.detach_panel(pid, pose, vel3, kick);
         }
-        self.resolve_panel_to_panel_collisions(pose, vel3, &mut events);
+        self.resolve_panel_to_panel_collisions(pose, vel3, dt, &mut events);
         events
     }
 
@@ -1289,13 +1244,13 @@ impl PanelSystem {
                     return 0.0;
                 };
                 let inv_rot = car_pose.rotation.inverse();
-                let center_local = inv_rot * (fly.position - car_pose.position);
+                let center_local = inv_rot * (fly.body.position - car_pose.position);
                 if center_local.distance_squared(exhaust_local) > 2.5 * 2.5 {
                     return 0.0;
                 }
                 let half = (slot.geom.max - slot.geom.min) * 0.45;
                 panel_box_corners(-half, half, |c| {
-                    inv_rot * (fly.position + fly.rotation * c - car_pose.position)
+                    inv_rot * (fly.body.position + fly.body.rotation * c - car_pose.position)
                 })
             }
             _ => return 0.0,
@@ -1361,15 +1316,25 @@ impl PanelSystem {
         }
     }
 
-    pub fn panel_transform(&self, pid: PanelId, _car_pose: CarPose) -> Option<PanelTransform> {
+    pub fn panel_transform(&self, pid: PanelId, car_pose: CarPose) -> Option<PanelTransform> {
+        self.panel_transform_interpolated(pid, car_pose, 1.0)
+    }
+
+    pub fn panel_transform_interpolated(
+        &self,
+        pid: PanelId,
+        _car_pose: CarPose,
+        fraction: f32,
+    ) -> Option<PanelTransform> {
         let slot = &self.slots[pid.index()];
         if !slot.geom.present {
             return None;
         }
         if let Some(fly) = slot.flying {
+            let (position, rotation) = fly.body.interpolated_pose(fraction);
             return Some(PanelTransform::World {
-                position: fly.position,
-                rotation: fly.rotation,
+                position,
+                rotation,
                 pivot: slot.geom.center,
             });
         }

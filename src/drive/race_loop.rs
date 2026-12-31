@@ -270,7 +270,7 @@ pub(super) fn step_race_physics(
             session
                 .scene
                 .advance_exhaust(&session.sim.car, &mut session.audio_fx.exhaust_elapsed);
-            step_props(
+            let prop_fx = step_props(
                 &mut session.props,
                 &session.obstacles,
                 &session.scene.collider,
@@ -281,6 +281,16 @@ pub(super) fn step_race_physics(
                 session.scene.axles,
                 session.replay.replay.as_mut().map(Replay::prop_strikes),
             );
+            for fx in prop_fx {
+                session.audio_fx.particles.emit_soft_prop_burst(
+                    fx.position,
+                    fx.normal,
+                    fx.velocity,
+                    fx.intensity,
+                    fx.straw,
+                    &session.terrain,
+                );
+            }
             impacts.accumulate(session.sim.car.impacts);
             apply_step_impacts(
                 &session.sim.car,
@@ -593,7 +603,8 @@ pub(super) fn render_race_frame(
     let impact_energy = impacts.scenery.energy_j
         + impacts.scrape.energy_j
         + impacts.ground.energy_j
-        + impacts.sign.energy_j;
+        + impacts.sign.energy_j
+        + impacts.soft.energy_j * 0.4;
     if driving && !paused && session.replay.finish.is_none() {
         let roughness = match render_car.surface {
             terrain::ASPHALT => 0.08,

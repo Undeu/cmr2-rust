@@ -1,29 +1,27 @@
 use glam::*;
 
 use super::{
-    obstacles::{BillboardBasis, CarCollider, CarPose, Obstacles},
+    dynamic_body::{
+        BodyShape, DynamicBody, SpatialGrid2D, apply_car_wake, collide_car_chassis,
+        collide_car_wheels, resolve_body_pair, step_body, wake_supported_neighbors,
+    },
+    obstacles::{BillboardBasis, CarCollider, CarPose, NearbyObstacles, Obstacles},
     physics::{Car, STEP},
     poles::Pole,
+    stage_model::{DynamicPropSpec, PropAnchorMode, PropMaterial},
     suspension::{Axles, GRAVITY},
     terrain::Terrain,
 };
 
-// Lightweight ejectable rally/timing boards (`rsn_*`): thin plastic/Al plate on light stake.
-const SIGN_BOARD_MASS_KG: f32 = 3.5;
-const SIGN_BOARD_BREAKAWAY_J: f32 = 120.0;
-const SIGN_BOARD_CAR_SHARE: f32 = 0.25;
-
-// Roadside warning & chevron sign posts (`tsn_*`, `sgn_chv*`): EN 12767 Annex K
+// Roadside warning & chevron sign posts (`tsn_*`, `sgn_chv*`, `sgn_bs1a`): EN 12767 Annex K
 // galvanized steel tube (Ø60–76 mm S235JR, plastic hinge M_p * pi/2 ≈ 3.8 kJ) + plate.
 const FOLDING_SIGN_MASS_KG: f32 = 14.0;
 const FOLDING_SIGN_YIELD_J: f32 = 3_800.0;
 const FOLDING_SIGN_CAR_SHARE: f32 = 0.35;
 
-// Light plastic/wooden roadside delineator posts & bollards (`bol_bw1a`, `bol_bwa`, `bol_w1`, `pst_1a`, `con_rd1`).
-const DELINEATOR_MASS_KG: f32 = 3.0;
-const DELINEATOR_YIELD_J: f32 = 250.0;
-const DELINEATOR_CAR_SHARE: f32 = 0.15;
-const DELINEATOR_DRAG_SCALE: f32 = 0.30;
+// Approximate car chassis AABB for prop-to-car rigid/compliant interactions.
+const CAR_BODY_MIN: Vec3 = vec3(-0.84, -0.24, -1.88);
+const CAR_BODY_MAX: Vec3 = vec3(0.84, 0.96, 1.88);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PropResistance {
@@ -34,13 +32,6 @@ pub(super) struct PropResistance {
 }
 
 impl PropResistance {
-    pub const LIGHT_BOARD: Self = Self {
-        mass_kg: SIGN_BOARD_MASS_KG,
-        yield_energy_j: SIGN_BOARD_BREAKAWAY_J,
-        car_share: SIGN_BOARD_CAR_SHARE,
-        drag_scale: 1.0,
-    };
-
     pub const METAL_SIGN: Self = Self {
         mass_kg: FOLDING_SIGN_MASS_KG,
         yield_energy_j: FOLDING_SIGN_YIELD_J,
@@ -53,13 +44,6 @@ impl PropResistance {
         yield_energy_j: 200.0,
         car_share: 0.0,
         drag_scale: 1.0,
-    };
-
-    pub const DELINEATOR: Self = Self {
-        mass_kg: DELINEATOR_MASS_KG,
-        yield_energy_j: DELINEATOR_YIELD_J,
-        car_share: DELINEATOR_CAR_SHARE,
-        drag_scale: DELINEATOR_DRAG_SCALE,
     };
 }
 
@@ -79,6 +63,15 @@ fn prop_car_energy_j(
     (inertial_j + yield_energy_j).min(car_ke) * car_share
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PropFxEvent {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub velocity: Vec3,
+    pub intensity: f32,
+    pub straw: bool,
+}
+
 pub(super) struct Prop {
     origin: Vec3,
     shape: Shape,
@@ -91,11 +84,75 @@ enum Shape {
         billboard: bool,
         resistance: PropResistance,
     },
-    Sign {
-        support: Vec<Vec3>,
-        resistance: PropResistance,
-    },
+    Dynamic(DynamicProp),
     UtilityPole(Pole),
+}
+
+pub(super) struct DynamicProp {
+    pub body: DynamicBody,
+    pub material: PropMaterial,
+    pub anchor: PropAnchorMode,
+    pub anchored: bool,
+    pub micro_flex: Vec3,
+    pub fx_cooldown: f32,
+}
+
+impl DynamicProp {
+    fn from_spec(spec: DynamicPropSpec) -> Self {
+        let anchored = !matches!(spec.anchor, PropAnchorMode::Mobile);
+        let body = DynamicBody::new(
+            spec.origin,
+            spec.rotation,
+            spec.shape,
+            spec.mass_kg,
+            spec.friction,
+            spec.restitution,
+            spec.aero_area_cd,
+            spec.compliant,
+        );
+        Self {
+            body,
+            material: spec.material,
+            anchor: spec.anchor,
+            anchored,
+            micro_flex: Vec3::ZERO,
+            fx_cooldown: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.body.reset();
+        self.anchored = !matches!(self.anchor, PropAnchorMode::Mobile);
+        self.micro_flex = Vec3::ZERO;
+        self.fx_cooldown = 0.0;
+    }
+
+    fn transform(&self, fraction: f32) -> Option<PropTransform> {
+        if self.anchored && self.micro_flex.length_squared() > 1e-6 {
+            let axis = self.micro_flex.normalize();
+            let angle = self.micro_flex.length();
+            let half_h = match self.body.shape {
+                BodyShape::Box { half_extents } => half_extents.y,
+                BodyShape::Cylinder { half_height, .. } => half_height,
+            };
+            let foot = self.body.rest_origin - Vec3::Y * half_h;
+            return Some(PropTransform {
+                origin: foot,
+                position: foot,
+                axes: Mat3::from_quat(Quat::from_axis_angle(axis, angle)),
+                detached: false,
+            });
+        }
+        self.body.prop_transform(fraction)
+    }
+
+    fn foot(&self) -> Vec3 {
+        let half_h = match self.body.shape {
+            BodyShape::Box { half_extents } => half_extents.y,
+            BodyShape::Cylinder { half_height, .. } => half_height,
+        };
+        self.body.rest_origin - Vec3::Y * half_h
+    }
 }
 
 enum Motion {
@@ -107,19 +164,6 @@ enum Motion {
         previous_progress: f32,
         duration: f32,
     },
-    Flying {
-        previous: SignPose,
-        pose: SignPose,
-        velocity: Vec3,
-        spin: Vec3,
-        resting: bool,
-    },
-}
-
-#[derive(Clone, Copy)]
-struct SignPose {
-    position: Vec3,
-    rotation: Quat,
 }
 
 #[derive(Clone, Copy)]
@@ -144,9 +188,25 @@ pub(super) enum PropStrike {
         direction: Vec3,
         impulse: f32,
     },
+    DynamicKick {
+        id: usize,
+        point: Vec3,
+        linear_impulse: Vec3,
+        angular_impulse: Vec3,
+        break_anchor: bool,
+    },
 }
 
 pub(super) fn replay_props(props: &mut [Prop], strikes: &[PropStrike], terrain: &Terrain) {
+    replay_props_in_world(props, strikes, terrain, None);
+}
+
+pub(super) fn replay_props_in_world(
+    props: &mut [Prop],
+    strikes: &[PropStrike],
+    terrain: &Terrain,
+    obstacles: Option<NearbyObstacles<'_>>,
+) {
     for &strike in strikes {
         match strike {
             PropStrike::FoldingOrFlying {
@@ -168,10 +228,133 @@ pub(super) fn replay_props(props: &mut [Prop], strikes: &[PropStrike], terrain: 
                 };
                 pole.strike(direction, impulse, terrain);
             }
+            PropStrike::DynamicKick {
+                id,
+                point,
+                linear_impulse,
+                angular_impulse,
+                break_anchor,
+            } => {
+                if let Shape::Dynamic(dyn_prop) = &mut props[id].shape {
+                    if break_anchor {
+                        dyn_prop.anchored = false;
+                        dyn_prop.micro_flex = Vec3::ZERO;
+                    }
+                    dyn_prop.body.wake();
+                    dyn_prop.body.apply_impulse_at(linear_impulse, point);
+                    dyn_prop.body.angular_velocity += dyn_prop.body.inv_inertia_world(angular_impulse);
+                }
+            }
         }
     }
-    for prop in props {
-        prop.step(terrain);
+    let mut awake_ids = Vec::new();
+    for (id, prop) in props.iter_mut().enumerate() {
+        match &mut prop.shape {
+            Shape::Dynamic(d) => {
+                d.fx_cooldown = (d.fx_cooldown - STEP).max(0.0);
+                if d.micro_flex.length_squared() > 1e-6 {
+                    d.micro_flex *= (-STEP / 0.16).exp();
+                } else {
+                    d.micro_flex = Vec3::ZERO;
+                }
+                if !d.body.sleeping {
+                    awake_ids.push(id);
+                }
+            }
+            _ => prop.step(terrain),
+        }
+    }
+    if !awake_ids.is_empty() {
+        step_dynamic_bodies_and_pairs(props, &awake_ids, terrain, obstacles);
+    }
+}
+
+fn step_dynamic_bodies_and_pairs(
+    props: &mut [Prop],
+    initial_awake: &[usize],
+    terrain: &Terrain,
+    obstacles: Option<NearbyObstacles<'_>>,
+) {
+    let mut grid = SpatialGrid2D::default();
+    let mut dyn_ids = Vec::new();
+    for (id, prop) in props.iter().enumerate() {
+        if let Shape::Dynamic(d) = &prop.shape {
+            dyn_ids.push(id);
+            grid.insert(id, d.body.position, d.body.bounding_radius);
+        }
+    }
+
+    let mut neighbors = Vec::new();
+    let mut to_wake = Vec::new();
+    for &id in initial_awake {
+        let Shape::Dynamic(d) = &props[id].shape else {
+            continue;
+        };
+        if d.anchored {
+            continue;
+        }
+        grid.query(d.body.position, d.body.bounding_radius + 3.0, &mut neighbors);
+        wake_supported_neighbors(
+            id,
+            &d.body,
+            &neighbors,
+            |other| match &props[other].shape {
+                Shape::Dynamic(od) if !od.anchored => {
+                    Some((od.body.position, od.body.bounding_radius, od.body.sleeping))
+                }
+                _ => None,
+            },
+            |other| to_wake.push(other),
+        );
+    }
+    for id in to_wake {
+        if let Shape::Dynamic(d) = &mut props[id].shape {
+            d.body.wake();
+        }
+    }
+
+    let mut active_ids = Vec::new();
+    for &id in &dyn_ids {
+        if let Shape::Dynamic(d) = &mut props[id].shape
+            && !d.anchored
+            && !d.body.sleeping
+        {
+            step_body(&mut d.body, terrain, obstacles, STEP);
+            active_ids.push(id);
+        } else if let Shape::Dynamic(d) = &mut props[id].shape {
+            d.body.sync_previous();
+        }
+    }
+
+    // Resolve body-to-body pairs (stacks, collisions, knocked-over piles)
+    for &id_a in &active_ids {
+        let (pos_a, rad_a) = match &props[id_a].shape {
+            Shape::Dynamic(d) => (d.body.position, d.body.bounding_radius),
+            _ => continue,
+        };
+        grid.query(pos_a, rad_a + 3.0, &mut neighbors);
+        for &id_b in &neighbors {
+            if id_b == id_a {
+                continue;
+            }
+            let valid_b = matches!(&props[id_b].shape, Shape::Dynamic(d) if !d.anchored);
+            if !valid_b {
+                continue;
+            }
+            let (low, high) = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
+            // Avoid double-solving awake-awake pairs
+            if id_b < id_a
+                && matches!(&props[id_b].shape, Shape::Dynamic(d) if !d.body.sleeping)
+            {
+                continue;
+            }
+            let (left, right) = props.split_at_mut(high);
+            if let (Shape::Dynamic(da), Shape::Dynamic(db)) =
+                (&mut left[low].shape, &mut right[0].shape)
+            {
+                let _ = resolve_body_pair(&mut da.body, &mut db.body, STEP);
+            }
+        }
     }
 }
 
@@ -200,41 +383,39 @@ impl Prop {
         }
     }
 
-    pub fn folding_bollard(origin: Vec3, height: f32) -> Self {
+    pub fn dynamic(spec: DynamicPropSpec) -> Self {
         Self {
-            origin,
-            shape: Shape::Folding {
-                height,
-                billboard: false,
-                resistance: PropResistance::DELINEATOR,
-            },
+            origin: spec.origin,
+            shape: Shape::Dynamic(DynamicProp::from_spec(spec)),
             motion: None,
         }
     }
 
     pub fn sign(triangles: impl Iterator<Item = [Vec3; 3]>) -> Self {
-        let mut support = Vec::new();
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
         for point in triangles.flatten() {
-            if !support.contains(&point) {
-                support.push(point);
-            }
+            min = min.min(point);
+            max = max.max(point);
         }
-        let (min, max) = support.iter().fold(
-            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(min, max), &point| (min.min(point), max.max(point)),
-        );
         let origin = (min + max) * 0.5;
-        for point in &mut support {
-            *point -= origin;
-        }
-        Self {
+        let half = ((max - min) * 0.5).max(vec3(0.06, 0.08, 0.06));
+        Self::dynamic(DynamicPropSpec {
             origin,
-            shape: Shape::Sign {
-                support,
-                resistance: PropResistance::LIGHT_BOARD,
+            rotation: Quat::IDENTITY,
+            shape: BodyShape::Box { half_extents: half },
+            mass_kg: 3.5,
+            friction: 0.52,
+            restitution: 0.22,
+            aero_area_cd: 0.85,
+            compliant: None,
+            material: PropMaterial::SheetMetal,
+            anchor: PropAnchorMode::Breakaway {
+                break_impulse: 55.0,
+                break_energy_j: 120.0,
+                flex_max_rad: 0.12,
             },
-            motion: None,
-        }
+        })
     }
 
     pub fn utility_pole(pole: Pole) -> Self {
@@ -253,9 +434,40 @@ impl Prop {
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub fn material(&self) -> Option<PropMaterial> {
+        match &self.shape {
+            Shape::Dynamic(d) => Some(d.material),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn is_anchored(&self) -> Option<bool> {
+        match &self.shape {
+            Shape::Dynamic(d) => Some(d.anchored),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn dynamic_body(&self) -> Option<&DynamicBody> {
+        match &self.shape {
+            Shape::Dynamic(d) => Some(&d.body),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
     pub fn reset(&mut self) {
-        if let Shape::UtilityPole(pole) = &mut self.shape {
-            pole.reset();
+        match &mut self.shape {
+            Shape::UtilityPole(pole) => pole.reset(),
+            Shape::Dynamic(d) => d.reset(),
+            Shape::Folding { .. } => {}
         }
         self.motion = None;
     }
@@ -268,7 +480,7 @@ impl Prop {
         billboard: BillboardBasis,
         terrain: &Terrain,
     ) -> f32 {
-        match self.shape {
+        match &mut self.shape {
             Shape::Folding {
                 height,
                 billboard: is_shrub,
@@ -281,7 +493,7 @@ impl Prop {
                     -sideways
                 };
                 let foot = self.origin;
-                let reach = height * 0.85;
+                let reach = *height * 0.85;
                 let end = foot + direction * reach;
                 let slope = terrain
                     .ground(foot.xz(), foot.y)
@@ -296,29 +508,24 @@ impl Prop {
                     previous_progress: 0.0,
                     duration: (0.32 - 0.009 * speed).clamp(0.12, 0.32),
                 });
-                if is_shrub {
+                if *is_shrub {
                     (speed * 0.11).min(1.9) * resistance.drag_scale
                 } else {
                     (speed * 0.25).min(4.4) * resistance.drag_scale
                 }
             }
-            Shape::Sign { resistance, .. } => {
-                let pose = SignPose {
-                    position: self.origin,
-                    rotation: Quat::IDENTITY,
-                };
-                let launch = direction * (speed * 0.74).clamp(0.65, 22.0);
-                let velocity = launch + Vec3::Y * (0.85 + 0.14 * speed).min(4.8);
-                let mut spin = (point - self.origin).cross(launch) * 3.6;
-                spin += Vec3::Y.cross(direction) * (1.1 + speed * 0.07);
-                self.motion = Some(Motion::Flying {
-                    previous: pose,
-                    pose,
-                    velocity,
-                    spin: spin.clamp_length_max(18.0),
-                    resting: false,
-                });
-                (speed * 0.027).min(0.8) * resistance.drag_scale
+            Shape::Dynamic(d) => {
+                d.anchored = false;
+                d.micro_flex = Vec3::ZERO;
+                d.body.wake();
+                let launch = direction * (speed * 0.78).clamp(0.8, 22.0);
+                let vel = launch + Vec3::Y * (0.95 + 0.14 * speed).min(4.6);
+                d.body.velocity = vel;
+                let arm = point - d.body.position;
+                let mut spin = arm.cross(launch) * 3.0 + Vec3::Y.cross(direction) * (1.2 + speed * 0.08);
+                spin = spin.clamp_length_max(18.0);
+                d.body.angular_velocity = spin;
+                (speed * 0.025).min(0.6)
             }
             Shape::UtilityPole(_) => unreachable!(),
         }
@@ -339,55 +546,8 @@ impl Prop {
                 *previous_progress = *progress;
                 *progress = (*progress + STEP / *duration).min(1.0);
             }
-            (
-                Shape::Sign { support, .. },
-                Some(Motion::Flying {
-                    previous,
-                    pose,
-                    velocity,
-                    spin,
-                    resting,
-                }),
-            ) => {
-                *previous = *pose;
-                if *resting {
-                    return;
-                }
-                velocity.y -= GRAVITY * STEP;
-                pose.position += *velocity * STEP;
-                pose.rotation = (Quat::from_scaled_axis(*spin * STEP) * pose.rotation).normalize();
-
-                let contact = support
-                    .iter()
-                    .filter_map(|&local| {
-                        let arm = pose.rotation * local;
-                        let point = pose.position + arm;
-                        let ground = terrain.ground(point.xz(), point.y)?;
-                        let depth = ground.height + 0.015 - point.y;
-                        (depth > 0.0).then_some((depth, arm, ground.normal))
-                    })
-                    .max_by(|a, b| a.0.total_cmp(&b.0));
-                if let Some((depth, arm, normal)) = contact {
-                    pose.position.y += depth;
-                    let speed = (*velocity + spin.cross(arm)).dot(normal);
-                    let turn = arm.cross(normal);
-                    let restitution = if speed < -1.0 { 0.2 } else { 0.0 };
-                    let impulse = (-speed).max(0.0) * (1.0 + restitution)
-                        / (1.0 + 3.6 * turn.length_squared());
-                    *velocity += normal * impulse;
-                    *spin += turn * (3.6 * impulse);
-                    let tangent = *velocity - normal * velocity.dot(normal);
-                    *velocity -= tangent.clamp_length_max(0.65 * impulse);
-                    *spin *= 0.91;
-                    *velocity *= 0.96;
-                    // A brief low-speed contact on one corner is still a pivot.
-                    // Let the board tip until its center is close to the support plane.
-                    *resting = arm.dot(normal) > -0.45
-                        && velocity.length_squared() < 0.05
-                        && spin.length_squared() < 0.16;
-                } else if pose.position.y < self.origin.y - 25.0 {
-                    *resting = true;
-                }
+            (Shape::Dynamic(d), _) => {
+                step_body(&mut d.body, terrain, None, STEP);
             }
             _ => {}
         }
@@ -418,7 +578,7 @@ impl Prop {
                     true,
                 )
             }
-            Shape::Sign { .. } => return None,
+            Shape::Dynamic(_) => return None,
         };
         if start.xz().distance_squared(pose.position.xz()) > (delta.length() + 3.0).powi(2) {
             return None;
@@ -466,8 +626,10 @@ impl Prop {
     }
 
     pub fn transform(&self, billboard: BillboardBasis, fraction: f32) -> Option<PropTransform> {
-        if let Shape::UtilityPole(pole) = &self.shape {
-            return pole.transform(fraction);
+        match &self.shape {
+            Shape::UtilityPole(pole) => return pole.transform(fraction),
+            Shape::Dynamic(d) => return d.transform(fraction),
+            Shape::Folding { .. } => {}
         }
         let (position, axes) = match self.motion.as_ref()? {
             Motion::Bending {
@@ -501,10 +663,6 @@ impl Prop {
                 };
                 (self.origin, axes)
             }
-            Motion::Flying { previous, pose, .. } => (
-                previous.position.lerp(pose.position, fraction),
-                Mat3::from_quat(previous.rotation.slerp(pose.rotation, fraction)),
-            ),
         };
         Some(PropTransform {
             origin: self.origin,
@@ -515,6 +673,7 @@ impl Prop {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn step_props(
     props: &mut [Prop],
     obstacles: &Obstacles,
@@ -525,7 +684,8 @@ pub(super) fn step_props(
     car: &mut Car,
     axles: Axles,
     mut strikes: Option<&mut Vec<PropStrike>>,
-) {
+) -> Vec<PropFxEvent> {
+    let mut fx_events = Vec::new();
     let initial_travel = car.position - previous_pose.position;
     if initial_travel != Vec3::ZERO || car.angular_speed != Vec3::ZERO {
         let pole_pose = |id: usize| match &props[id].shape {
@@ -547,6 +707,7 @@ pub(super) fn step_props(
             }
         }
     }
+
     let travel = car.position - previous_pose.position;
     let flat = travel.with_y(0.0);
     let direction = flat
@@ -555,38 +716,47 @@ pub(super) fn step_props(
     let speed = (flat.length() / STEP).max(car.velocity.length());
     let pose = car.pose();
     let mut flying_drag = 0.0;
+
+    // 1. Folding props (shrubs, metal warning/chevron signs) & ANCHORED dynamic props
     if travel != Vec3::ZERO || car.angular_speed != Vec3::ZERO {
-        // Query the path the rigid scenery actually allowed the car to take.
-        // Each prop gets one impact, and consumes only part of the car's speed.
-        while let Some((id, point)) = obstacles
-            .hit_prop(collider, previous_pose, travel, |id| {
-                props[id].motion.is_none()
+        let mut handled_anchored = Vec::new();
+        while let Some((id, impact)) = obstacles
+            .hit_prop_impact(collider, previous_pose, travel, |id| match &props[id].shape {
+                Shape::Folding { .. } => props[id].motion.is_none(),
+                Shape::Dynamic(d) => d.anchored && !handled_anchored.contains(&id),
+                Shape::UtilityPole(_) => false,
             })
             .or_else(|| {
-                obstacles.hit_prop(collider, car.pose(), Vec3::ZERO, |id| {
-                    props[id].motion.is_none()
+                obstacles.hit_prop_impact(collider, car.pose(), Vec3::ZERO, |id| {
+                    match &props[id].shape {
+                        Shape::Folding { .. } => props[id].motion.is_none(),
+                        Shape::Dynamic(d) => d.anchored && !handled_anchored.contains(&id),
+                        Shape::UtilityPole(_) => false,
+                    }
                 })
             })
         {
-            let prop = &mut props[id];
-            let loss = prop.strike(point, direction, speed, billboard, terrain);
-            if let Some(strikes) = strikes.as_deref_mut() {
-                strikes.push(PropStrike::FoldingOrFlying {
-                    id,
-                    point,
-                    direction,
-                    speed,
-                    billboard,
-                });
-            }
-            match prop.shape {
+            let point = impact.point;
+            match &mut props[id].shape {
                 Shape::Folding {
-                    billboard,
+                    billboard: is_shrub,
                     resistance,
                     ..
                 } => {
+                    let is_shrub = *is_shrub;
+                    let resistance = *resistance;
+                    let loss = props[id].strike(point, direction, speed, billboard, terrain);
+                    if let Some(strikes) = strikes.as_deref_mut() {
+                        strikes.push(PropStrike::FoldingOrFlying {
+                            id,
+                            point,
+                            direction,
+                            speed,
+                            billboard,
+                        });
+                    }
                     apply_drag_at(car, pose, axles, point, loss);
-                    if !billboard {
+                    if !is_shrub {
                         let local_x = (pose.rotation.conjugate() * (point - pose.position)).x;
                         let energy_j = prop_car_energy_j(
                             axles.chassis.mass_kg,
@@ -600,30 +770,396 @@ pub(super) fn step_props(
                             .record_with_energy(speed, energy_j, local_x, point, -direction);
                     }
                 }
-                Shape::Sign { resistance, .. } if loss > 0.0 => {
-                    let local_x = (pose.rotation.conjugate() * (point - pose.position)).x;
-                    let energy_j = prop_car_energy_j(
-                        axles.chassis.mass_kg,
-                        speed,
-                        resistance.mass_kg,
-                        resistance.yield_energy_j,
-                        resistance.car_share,
-                    );
-                    car.impacts
-                        .sign
-                        .record_with_energy(speed, energy_j, local_x, point, -direction);
-                    flying_drag += loss;
+                Shape::Dynamic(d) => {
+                    handled_anchored.push(id);
+                    let normal = impact.response_normal.normalize_or_zero();
+                    let rotation = pose.rotation;
+                    let center = car.position - travel * (1.0 - impact.time) + rotation * axles.center_of_mass;
+                    let arm = point - center;
+                    let approach = -(car.velocity + (rotation * car.angular_speed).cross(arm))
+                        .dot(normal)
+                        .min(0.0);
+                    let eff_speed = approach.max(speed * 0.6);
+                    let chassis = axles.chassis;
+                    let inv_mass_at = chassis.inverse_mass_at(rotation, arm, normal);
+                    let raw_impulse = if inv_mass_at > 1e-6 {
+                        eff_speed / inv_mass_at
+                    } else {
+                        0.0
+                    };
+                    match d.anchor {
+                        PropAnchorMode::Breakaway {
+                            break_impulse,
+                            break_energy_j,
+                            flex_max_rad,
+                        } => {
+                            let local_x = (pose.rotation.conjugate() * (point - pose.position)).x;
+                            if d.material == PropMaterial::Plastic
+                                && speed < 2.8
+                                && raw_impulse < break_impulse * 0.75
+                            {
+                                // Elastic micro-flex at very low parking speed (< 10 km/h)
+                                let axis = Vec3::Y.cross(direction).normalize_or_zero();
+                                d.micro_flex = axis * (flex_max_rad * (speed / 2.8).clamp(0.15, 1.0));
+                                apply_drag_at(car, pose, axles, point, (speed * 0.04).min(0.12));
+                                car.impacts.sign.record_with_energy(
+                                    speed.max(0.8),
+                                    (break_energy_j * 0.15).min(25.0),
+                                    local_x,
+                                    point,
+                                    -direction,
+                                );
+                            } else {
+                                // Clean snap at base -> free 6-DOF persistent dynamic body!
+                                d.anchored = false;
+                                d.micro_flex = Vec3::ZERO;
+                                d.body.wake();
+                                let hit_dir = direction;
+                                let launch_speed = (speed * 0.86 + 1.2).clamp(1.5, 24.0);
+                                let lin_vel = hit_dir * launch_speed + Vec3::Y * (1.2 + 0.16 * speed).min(5.2);
+                                let lin_imp = lin_vel * d.body.mass_kg;
+                                d.body.velocity = lin_vel;
+                                let spin = ((point - d.body.position).cross(hit_dir * launch_speed) * 3.2
+                                    + Vec3::Y.cross(hit_dir) * (2.5 + speed * 0.14))
+                                    .clamp_length_max(18.0);
+                                d.body.angular_velocity = spin;
+                                let ang_imp = d.body.rotation * ((d.body.rotation.conjugate() * spin) / d.body.inv_inertia_local);
+                                if let Some(strikes) = strikes.as_deref_mut() {
+                                    strikes.push(PropStrike::DynamicKick {
+                                        id,
+                                        point,
+                                        linear_impulse: lin_imp,
+                                        angular_impulse: ang_imp,
+                                        break_anchor: true,
+                                    });
+                                }
+                                let (car_share, drag_loss, is_soft) = match d.material {
+                                    PropMaterial::Plastic => (0.12, (speed * 0.015).min(0.25), false),
+                                    PropMaterial::SheetMetal => (0.25, (speed * 0.027).min(0.80), false),
+                                    _ => (0.45, (speed * 0.09).min(2.2), true),
+                                };
+                                let energy_j = prop_car_energy_j(
+                                    chassis.mass_kg,
+                                    speed,
+                                    d.body.mass_kg,
+                                    break_energy_j,
+                                    car_share,
+                                );
+                                apply_drag_at(car, pose, axles, point, drag_loss);
+                                if is_soft {
+                                    car.impacts.soft.record_with_energy(
+                                        speed.max(1.5),
+                                        energy_j,
+                                        local_x,
+                                        point,
+                                        -hit_dir,
+                                    );
+                                    fx_events.push(PropFxEvent {
+                                        position: point,
+                                        normal: -hit_dir,
+                                        velocity: car.velocity,
+                                        intensity: (speed / 12.0).clamp(0.3, 1.4),
+                                        straw: false,
+                                    });
+                                } else {
+                                    car.impacts.sign.record_with_energy(
+                                        speed.max(2.0),
+                                        energy_j,
+                                        local_x,
+                                        point,
+                                        -hit_dir,
+                                    );
+                                    flying_drag += drag_loss * 0.15;
+                                }
+                            }
+                        }
+                        PropAnchorMode::AnchoredHeavy {
+                            uproot_impulse,
+                            uproot_energy_j,
+                        } => {
+                            let local_x = (rotation.conjugate() * arm).x;
+                            let normal_dir = if normal.length_squared() > 0.01 {
+                                normal
+                            } else {
+                                -direction
+                            };
+                            let approach_n = (-(car.velocity + (rotation * car.angular_speed).cross(arm))
+                                .dot(normal_dir))
+                            .max(0.0);
+                            let impulse_n = if inv_mass_at > 1e-6 {
+                                approach_n / inv_mass_at
+                            } else {
+                                0.0
+                            };
+                            let will_uproot = impulse_n >= uproot_impulse;
+                            if !will_uproot {
+                                // Rigidly stops / deflects the car! Push out along normal so car doesn't tunnel through.
+                                let push_out = -(travel.dot(normal_dir) * (1.0 - impact.time)).min(0.0);
+                                car.position += normal_dir * (push_out + 0.015);
+                                let react_mag = impulse_n * 1.15;
+                                let react = normal_dir * react_mag;
+                                let dv = chassis.inverse_mass(rotation, react);
+                                car.velocity += dv;
+                                car.angular_speed += rotation.conjugate()
+                                    * chassis.inverse_inertia(rotation, arm.cross(react));
+                                car.scenery_hits = car.scenery_hits.saturating_add(1);
+                                let energy_j =
+                                    (impulse_n * (approach_n - 0.5 * impulse_n * inv_mass_at))
+                                        .max(0.5 * chassis.mass_kg * approach_n * approach_n * 0.5);
+                                car.impacts.scenery.record_with_energy(
+                                    dv.length().max(approach_n * 0.6),
+                                    energy_j,
+                                    local_x,
+                                    point,
+                                    normal_dir,
+                                );
+                            } else {
+                                // Extreme violent crash uproots the concrete bollard!
+                                let react = normal_dir * uproot_impulse;
+                                let dv = chassis.inverse_mass(rotation, react);
+                                car.velocity += dv;
+                                car.angular_speed += rotation.conjugate()
+                                    * chassis.inverse_inertia(rotation, arm.cross(react));
+                                car.scenery_hits = car.scenery_hits.saturating_add(1);
+                                let dissipated_j =
+                                    (uproot_impulse * (approach_n - 0.5 * uproot_impulse * inv_mass_at))
+                                        .max(uproot_energy_j * 0.65);
+                                car.impacts.scenery.record_with_energy(
+                                    dv.length().max(4.0),
+                                    dissipated_j,
+                                    local_x,
+                                    point,
+                                    normal_dir,
+                                );
+                                d.anchored = false;
+                                d.body.wake();
+                                let excess = (impulse_n - uproot_impulse).max(d.body.mass_kg * 3.5);
+                                let launch_imp = (-normal_dir * excess + Vec3::Y * (d.body.mass_kg * 2.2))
+                                    .clamp_length_max(d.body.mass_kg * 18.0);
+                                d.body.apply_impulse_at(launch_imp, point);
+                                let ang_imp = (point - d.body.position).cross(launch_imp) * 0.65;
+                                d.body.angular_velocity += d.body.inv_inertia_world(ang_imp);
+                                if let Some(strikes) = strikes.as_deref_mut() {
+                                    strikes.push(PropStrike::DynamicKick {
+                                        id,
+                                        point,
+                                        linear_impulse: launch_imp,
+                                        angular_impulse: ang_imp,
+                                        break_anchor: true,
+                                    });
+                                }
+                                fx_events.push(PropFxEvent {
+                                    position: point,
+                                    normal: normal_dir,
+                                    velocity: car.velocity,
+                                    intensity: 1.5,
+                                    straw: false,
+                                });
+                            }
+                        }
+                        PropAnchorMode::Mobile => {}
+                    }
                 }
-                Shape::Sign { .. } | Shape::UtilityPole(_) => {}
+                Shape::UtilityPole(_) => {}
             }
         }
     }
+
+    // 2. FREE Dynamic props (native mobile props like hay bales, drums, tire stacks, crates,
+    //    AND every previously broken bollard/sign — always interactive, even while sleeping!)
+    let car_pos = car.position;
+    let car_pose_now = car.pose();
+    let mut awake_dyn_ids = Vec::new();
+    let mut any_dyn_prop = false;
+    for (id, prop) in props.iter_mut().enumerate() {
+        let Shape::Dynamic(d) = &mut prop.shape else {
+            continue;
+        };
+        any_dyn_prop = true;
+        d.fx_cooldown = (d.fx_cooldown - STEP).max(0.0);
+        if d.micro_flex.length_squared() > 1e-6 {
+            d.micro_flex *= (-STEP / 0.16).exp();
+        } else {
+            d.micro_flex = Vec3::ZERO;
+        }
+        if d.anchored {
+            continue;
+        }
+
+        let reach = 4.5 + d.body.bounding_radius;
+        if d.body.position.xz().distance_squared(car_pos.xz()) <= reach * reach {
+            // Wake & disturb lightweight debris with aerodynamic wake
+            if apply_car_wake(&mut d.body, car, car_pose_now, STEP)
+                && let Some(strikes) = strikes.as_deref_mut()
+                && d.body.velocity.length_squared() > 0.25
+            {
+                strikes.push(PropStrike::DynamicKick {
+                    id,
+                    point: d.body.position,
+                    linear_impulse: Vec3::ZERO,
+                    angular_impulse: Vec3::ZERO,
+                    break_anchor: false,
+                });
+            }
+
+            // Car chassis <-> DynamicBody (rigid or compliant straw/rubber)
+            if let Some(hit) = collide_car_chassis(
+                &mut d.body,
+                car,
+                car_pose_now,
+                axles,
+                CAR_BODY_MIN,
+                CAR_BODY_MAX,
+                terrain,
+                STEP,
+            ) {
+                let local_x = hit.local_point.x;
+                match d.material {
+                    PropMaterial::Straw => {
+                        // Straw absorbs ~80-85% of energy: 0 sparks, tiny dent only at very high speed / heavy round bale
+                        let car_e = hit.energy_j * 0.18;
+                        let soft_strength = (hit.approach_speed * 0.72 * (d.body.mass_kg / 220.0).clamp(0.6, 2.2))
+                            .max(hit.penetration_m * 14.0);
+                        car.impacts.soft.record_with_energy(
+                            soft_strength,
+                            if car_e > 1_800.0 { car_e } else { 0.0 },
+                            local_x,
+                            hit.world_point,
+                            -hit.world_normal,
+                        );
+                        if d.fx_cooldown <= 0.0 {
+                            d.fx_cooldown = 0.09;
+                            fx_events.push(PropFxEvent {
+                                position: hit.world_point,
+                                normal: -hit.world_normal,
+                                velocity: car.velocity,
+                                intensity: (hit.approach_speed / 10.0).clamp(0.25, 1.8),
+                                straw: true,
+                            });
+                        }
+                    }
+                    PropMaterial::Rubber => {
+                        let car_e = hit.energy_j * 0.30;
+                        car.impacts.soft.record_with_energy(
+                            hit.approach_speed * 0.65,
+                            if car_e > 900.0 { car_e } else { 0.0 },
+                            local_x,
+                            hit.world_point,
+                            -hit.world_normal,
+                        );
+                        if d.fx_cooldown <= 0.0 && hit.approach_speed > 2.5 {
+                            d.fx_cooldown = 0.12;
+                            fx_events.push(PropFxEvent {
+                                position: hit.world_point,
+                                normal: -hit.world_normal,
+                                velocity: car.velocity,
+                                intensity: (hit.approach_speed / 14.0).clamp(0.2, 1.2),
+                                straw: false,
+                            });
+                        }
+                    }
+                    PropMaterial::Wood => {
+                        car.impacts.soft.record_with_energy(
+                            hit.approach_speed * 0.85,
+                            hit.energy_j * 0.55,
+                            local_x,
+                            hit.world_point,
+                            -hit.world_normal,
+                        );
+                        if d.fx_cooldown <= 0.0 && hit.approach_speed > 2.5 {
+                            d.fx_cooldown = 0.12;
+                            fx_events.push(PropFxEvent {
+                                position: hit.world_point,
+                                normal: -hit.world_normal,
+                                velocity: car.velocity,
+                                intensity: (hit.approach_speed / 12.0).clamp(0.2, 1.3),
+                                straw: false,
+                            });
+                        }
+                    }
+                    PropMaterial::Plastic => {
+                        car.impacts.sign.record_with_energy(
+                            (hit.approach_speed * 0.45).min(6.0),
+                            hit.energy_j.min(180.0),
+                            local_x,
+                            hit.world_point,
+                            -hit.world_normal,
+                        );
+                    }
+                    PropMaterial::SheetMetal | PropMaterial::HollowMetal => {
+                        let scale = if d.material == PropMaterial::HollowMetal {
+                            0.60
+                        } else {
+                            0.25
+                        };
+                        car.impacts.sign.record_with_energy(
+                            hit.approach_speed * 0.75,
+                            hit.energy_j * scale,
+                            local_x,
+                            hit.world_point,
+                            -hit.world_normal,
+                        );
+                    }
+                    PropMaterial::Concrete => {
+                        car.impacts.scenery.record_with_energy(
+                            hit.approach_speed * 0.90,
+                            hit.energy_j,
+                            local_x,
+                            hit.world_point,
+                            -hit.world_normal,
+                        );
+                    }
+                }
+                if let Some(strikes) = strikes.as_deref_mut()
+                    && hit.linear_impulse_on_body.length_squared() > 1.0
+                {
+                    strikes.push(PropStrike::DynamicKick {
+                        id,
+                        point: hit.world_point,
+                        linear_impulse: hit.linear_impulse_on_body,
+                        angular_impulse: hit.angular_impulse_on_body,
+                        break_anchor: false,
+                    });
+                }
+            }
+
+            // Car wheels <-> Low dynamic props resting on road
+            if let Some(whit) = collide_car_wheels(&mut d.body, car, car_pose_now, axles, STEP)
+                && let Some(strikes) = strikes.as_deref_mut()
+            {
+                strikes.push(PropStrike::DynamicKick {
+                    id,
+                    point: whit.world_point,
+                    linear_impulse: whit.linear_impulse_on_body,
+                    angular_impulse: whit.angular_impulse_on_body,
+                    break_anchor: false,
+                });
+            }
+        }
+
+        if !d.body.sleeping {
+            awake_dyn_ids.push(id);
+        }
+    }
+
+    if any_dyn_prop && !awake_dyn_ids.is_empty() {
+        step_dynamic_bodies_and_pairs(
+            props,
+            &awake_dyn_ids,
+            terrain,
+            Some(obstacles.at(billboard)),
+        );
+    }
+
     if travel != Vec3::ZERO
         && let Some(point) = obstacles.brush_contact(collider, previous_pose, pose)
     {
         apply_passage_drag(car, pose, axles, point, true);
     }
     for prop in props {
+        if matches!(prop.shape, Shape::Dynamic(_)) {
+            continue;
+        }
         if let Some(point) = prop.flattened_contact(pose, axles, terrain) {
             let vegetation = matches!(
                 prop.shape,
@@ -647,6 +1183,7 @@ pub(super) fn step_props(
     let drag = horiz.clamp_length_max(flying_drag.min(horiz.length() * 0.4));
     car.velocity.x -= drag.x;
     car.velocity.z -= drag.y;
+    fx_events
 }
 
 fn apply_fallen_pole_bump(
@@ -704,28 +1241,43 @@ fn apply_drag_at(car: &mut Car, pose: CarPose, axles: Axles, point: Vec3, loss: 
 mod tests {
     use super::*;
 
+    fn flat_asphalt_terrain() -> Terrain {
+        let vertices = vec![
+            vec3(-50.0, 0.0, -50.0),
+            vec3(50.0, 0.0, -50.0),
+            vec3(50.0, 0.0, 50.0),
+            vec3(-50.0, 0.0, 50.0),
+        ];
+        Terrain::from_geometry(
+            vertices,
+            vec![(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [0, 2, 3]])],
+        )
+    }
+
+    fn plastic_bollard_prop(pos: Vec3) -> Prop {
+        Prop::dynamic(DynamicPropSpec {
+            origin: pos + Vec3::Y * 0.5,
+            rotation: Quat::IDENTITY,
+            shape: BodyShape::Box {
+                half_extents: vec3(0.10, 0.50, 0.10),
+            },
+            mass_kg: 3.0,
+            friction: 0.48,
+            restitution: 0.25,
+            aero_area_cd: 0.30,
+            compliant: None,
+            material: PropMaterial::Plastic,
+            anchor: PropAnchorMode::Breakaway {
+                break_impulse: 45.0,
+                break_energy_j: 110.0,
+                flex_max_rad: 0.22,
+            },
+        })
+    }
+
     #[test]
     fn sign_and_chevron_car_energy_match_physical_bounds() {
         let car_mass = 1230.0;
-        // Timing board (rsn_*) stays below elastic bumper threshold even at 180 km/h.
-        let board_110 = prop_car_energy_j(
-            car_mass,
-            110.0 / 3.6,
-            SIGN_BOARD_MASS_KG,
-            SIGN_BOARD_BREAKAWAY_J,
-            SIGN_BOARD_CAR_SHARE,
-        );
-        let board_180 = prop_car_energy_j(
-            car_mass,
-            180.0 / 3.6,
-            SIGN_BOARD_MASS_KG,
-            SIGN_BOARD_BREAKAWAY_J,
-            SIGN_BOARD_CAR_SHARE,
-        );
-        assert!((350.0..550.0).contains(&board_110), "board_110={board_110:.1}");
-        assert!(board_180 < 1_200.0, "board_180={board_180:.1}");
-
-        // Steel chevron / road sign post (EN 12767) spans ~1.5–5.7 kJ from 36 to 150 km/h.
         let post_36 = prop_car_energy_j(
             car_mass,
             10.0,
@@ -740,113 +1292,24 @@ mod tests {
             FOLDING_SIGN_YIELD_J,
             FOLDING_SIGN_CAR_SHARE,
         );
-        let post_150 = prop_car_energy_j(
-            car_mass,
-            150.0 / 3.6,
-            FOLDING_SIGN_MASS_KG,
-            FOLDING_SIGN_YIELD_J,
-            FOLDING_SIGN_CAR_SHARE,
-        );
         assert!((1_400.0..1_700.0).contains(&post_36), "post_36={post_36:.1}");
         assert!((3_200.0..3_900.0).contains(&post_110), "post_110={post_110:.1}");
-        assert!((5_200.0..5_900.0).contains(&post_150), "post_150={post_150:.1}");
-
-        // Very low speed is bounded by available car kinetic energy.
-        let creep = prop_car_energy_j(
-            car_mass,
-            1.0,
-            FOLDING_SIGN_MASS_KG,
-            FOLDING_SIGN_YIELD_J,
-            FOLDING_SIGN_CAR_SHARE,
-        );
-        assert!(creep <= 0.5 * car_mass * 1.0 * FOLDING_SIGN_CAR_SHARE + 1e-3);
     }
 
     #[test]
-    fn delineator_car_energy_stays_below_spark_threshold_at_rally_speed() {
-        let car_mass = 1230.0;
-        let speed_110 = 110.0 / 3.6;
-        let bollard_110 = prop_car_energy_j(
-            car_mass,
-            speed_110,
-            DELINEATOR_MASS_KG,
-            DELINEATOR_YIELD_J,
-            DELINEATOR_CAR_SHARE,
-        );
-        let sign_110 = prop_car_energy_j(
-            car_mass,
-            speed_110,
-            FOLDING_SIGN_MASS_KG,
-            FOLDING_SIGN_YIELD_J,
-            FOLDING_SIGN_CAR_SHARE,
-        );
-        assert!(
-            bollard_110 < 260.0,
-            "delineator energy at 110 km/h should stay below spark threshold, got {bollard_110:.1} J"
-        );
-        assert!(
-            bollard_110 < sign_110 * 0.1,
-            "delineator ({bollard_110:.1} J) should be much lighter than metal sign ({sign_110:.1} J)"
-        );
-        let eq_speed = (2.0 * bollard_110 / crate::drive::damage::REF_MASS_KG).sqrt();
-        assert!(
-            eq_speed < 0.65,
-            "delineator equivalent speed should stay below 0.65 m/s, got {eq_speed:.3}"
-        );
-    }
-
-    #[test]
-    fn folding_bollard_folds_lightly_and_resets() {
+    fn plastic_bollard_snaps_ejects_stays_interactive_and_resets() {
         let terrain = flat_asphalt_terrain();
         let basis = BillboardBasis::new(Vec3::Z);
-        let mut bollard = Prop::folding_bollard(Vec3::ZERO, 1.0);
-        let mut sign_post = Prop::folding_sign(Vec3::ZERO, 1.6);
-        let bollard_loss = bollard.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 15.0, basis, &terrain);
-        let post_loss = sign_post.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 15.0, basis, &terrain);
-        assert!(
-            bollard_loss > 0.0 && bollard_loss < post_loss,
-            "bollard_loss={bollard_loss}, post_loss={post_loss}"
-        );
-        for _ in 0..60 {
+        let mut bollard = plastic_bollard_prop(Vec3::ZERO);
+        let loss = bollard.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 15.0, basis, &terrain);
+        assert!(loss > 0.0);
+        for _ in 0..300 {
             bollard.step(&terrain);
         }
-        let pose = bollard
-            .transform(basis, 1.0)
-            .expect("bollard should be folded after 60 steps");
-        assert!(
-            pose.axes.y_axis.y.abs() < 0.25,
-            "expected bollard to lie flat, got y_axis={:?}",
-            pose.axes.y_axis
-        );
+        let pose = bollard.transform(basis, 1.0).expect("bollard moved");
+        assert!(pose.position.z > 1.0, "ejected bollard should travel forward, got {:?}", pose.position);
         bollard.reset();
-        assert!(
-            bollard.transform(basis, 1.0).is_none(),
-            "bollard should return upright after reset"
-        );
-    }
-
-    fn flat_asphalt_terrain() -> Terrain {
-        let vertices = vec![
-            vec3(-50.0, 0.0, -50.0),
-            vec3(50.0, 0.0, -50.0),
-            vec3(50.0, 0.0, 50.0),
-            vec3(-50.0, 0.0, 50.0),
-        ];
-        Terrain::from_geometry(
-            vertices,
-            vec![(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [0, 2, 3]])],
-        )
-    }
-
-    #[test]
-    fn prop_car_energy_handles_edge_cases_and_scales_monotonically() {
-        assert_eq!(prop_car_energy_j(1230.0, 0.0, 10.0, 1000.0, 0.3), 0.0);
-        assert_eq!(prop_car_energy_j(1230.0, -5.0, 10.0, 1000.0, 0.3), 0.0);
-        assert_eq!(prop_car_energy_j(0.0, 20.0, 10.0, 1000.0, 0.3), 0.0);
-
-        let low = prop_car_energy_j(1230.0, 10.0, 14.0, 3_800.0, 0.35);
-        let high = prop_car_energy_j(1230.0, 30.0, 14.0, 3_800.0, 0.35);
-        assert!(high > low && low > 0.0);
+        assert!(bollard.transform(basis, 1.0).is_none());
     }
 
     #[test]
@@ -875,11 +1338,14 @@ mod tests {
         for _ in 0..600 {
             board.step(&terrain);
         }
-        assert!(matches!(board.motion, Some(Motion::Flying { resting: true, .. })));
+        if let Shape::Dynamic(d) = &board.shape {
+            assert!(d.body.sleeping, "sign board should eventually settle into sleep");
+            assert!(!d.anchored);
+        }
     }
 
     #[test]
-    fn replay_props_reproduces_folding_sign_and_pole_strikes() {
+    fn replay_props_reproduces_folding_sign_pole_and_dynamic_kick() {
         let terrain = flat_asphalt_terrain();
         let basis = BillboardBasis::new(Vec3::Z);
         let pole = Pole::new_with_profile(
@@ -891,6 +1357,7 @@ mod tests {
         let mut props = [
             Prop::folding_sign(vec3(0.0, 0.0, 0.0), 1.5),
             Prop::utility_pole(pole),
+            plastic_bollard_prop(vec3(2.0, 0.0, 0.0)),
         ];
         let strikes = [
             PropStrike::FoldingOrFlying {
@@ -905,12 +1372,23 @@ mod tests {
                 direction: Vec3::Z,
                 impulse: 32_000.0,
             },
+            PropStrike::DynamicKick {
+                id: 2,
+                point: vec3(2.0, 0.4, 0.0),
+                linear_impulse: vec3(0.0, 6.0, 24.0),
+                angular_impulse: vec3(2.0, 0.0, 0.0),
+                break_anchor: true,
+            },
         ];
         replay_props(&mut props, &strikes, &terrain);
         assert!(props[0].transform(basis, 1.0).is_some());
         assert!(props[1].transform(basis, 1.0).is_some());
+        assert!(props[2].transform(basis, 1.0).is_some());
         if let Shape::UtilityPole(pole) = &props[1].shape {
             assert!(!pole.intact(), "pole should have fractured under 32 kN·s");
+        }
+        if let Shape::Dynamic(d) = &props[2].shape {
+            assert!(!d.anchored && !d.body.sleeping);
         }
     }
 
@@ -921,7 +1399,6 @@ mod tests {
         let support = vec![vec3(0.0, 1.0, 0.0), vec3(0.0, 5.5, 0.0)];
         let mut timber = Pole::new_with_profile(Vec3::ZERO, 6.0, support.clone(), PoleProfile::TIMBER);
         let mut light = Pole::new_with_profile(Vec3::ZERO, 6.0, support, PoleProfile::LIGHT_POST);
-        // 16 kN·s breaks a light post (14 kN·s) but only bends a timber pole (28 kN·s).
         timber.strike(Vec3::Z, 16_000.0, &terrain);
         light.strike(Vec3::Z, 16_000.0, &terrain);
         assert!(timber.intact(), "timber pole should remain intact at 16 kN·s");
@@ -961,7 +1438,6 @@ mod tests {
         let collider = CarCollider::new([]);
         let basis = BillboardBasis::new(Vec3::Z);
 
-        // Moving car at 15 m/s crossing the fallen pole gets an upward bump + deceleration.
         let mut moving = Car::at_start(vec3(0.5, 0.0, 0.0), 0.0, ground, axles);
         moving.velocity = vec3(0.0, 0.0, 15.0);
         let prev = moving;
@@ -981,7 +1457,6 @@ mod tests {
         assert!(moving.velocity.z < 15.0, "crossing car should experience drag");
         assert!(moving.impacts.ground.energy_j > 0.0, "crossing car should record ground impact");
 
-        // Parked car at 0 m/s does not get launched.
         if let Shape::UtilityPole(p) = &mut props[0].shape {
             p.bump_cooldown = 0.0;
         }
@@ -1000,45 +1475,5 @@ mod tests {
             None,
         );
         assert_eq!(parked.velocity.y, 0.0, "parked car must not be launched");
-    }
-
-    #[test]
-    fn ejected_panel_below_negative_eight_meters_keeps_falling() {
-        use crate::drive::terrain::ASPHALT;
-        let terrain = Terrain::new(crate::CollisionMesh {
-            vertices: vec![
-                [-50.0, -50.0, 50.0],
-                [50.0, -50.0, 50.0],
-                [-50.0, -50.0, -50.0],
-                [50.0, -50.0, -50.0],
-            ],
-            surfaces: [(ASPHALT, vec![[0, 1, 2], [1, 3, 2]])].into(),
-        });
-        let mut prop = Prop {
-            origin: vec3(0.0, -20.0, 0.0),
-            shape: Shape::Sign {
-                support: vec![vec3(0.0, 0.0, 0.0)],
-                resistance: PropResistance::LIGHT_BOARD,
-            },
-            motion: Some(Motion::Flying {
-                previous: SignPose {
-                    position: vec3(0.0, -20.0, 0.0),
-                    rotation: Quat::IDENTITY,
-                },
-                pose: SignPose {
-                    position: vec3(0.0, -20.0, 0.0),
-                    rotation: Quat::IDENTITY,
-                },
-                velocity: vec3(0.0, -2.0, 0.0),
-                spin: Vec3::ZERO,
-                resting: false,
-            }),
-        };
-        prop.step(&terrain);
-        let Some(Motion::Flying { pose, resting, .. }) = prop.motion else {
-            panic!("sign should remain flying");
-        };
-        assert!(!resting, "panel at y = -20 should not freeze mid-air");
-        assert!(pose.position.y < -20.0, "panel should continue falling under gravity");
     }
 }

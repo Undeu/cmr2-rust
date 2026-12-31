@@ -345,7 +345,8 @@ impl Scene {
                 }
             }
         }
-        let panels = PanelSystem::from_bounds_with_spec(panel_bounds, car.panels.as_ref());
+        let mut panels = PanelSystem::from_bounds_with_spec(panel_bounds, car.panels.as_ref());
+        panels.set_axles(car.axles);
         let (hood_eye_local, bumper_eye_local) = compute_gopro_mounts(&parts);
         let mut cockpit = match cockpit_stem {
             Some(stem) => load_installed_cockpit(
@@ -900,7 +901,7 @@ impl Scene {
                 .unwrap_or(Vec3::Z);
             let shadow_billboard = BillboardBasis::new(-sun_horiz);
 
-            let models = self.compute_car_part_models(car, pose, false);
+            let models = self.compute_car_part_models(car, pose, false, fraction);
 
             for (cascade_idx, &(c_center, half_extent)) in cascades.iter().enumerate() {
                 let (light_vp, texel_size) =
@@ -1634,7 +1635,7 @@ impl Scene {
         self.prepare_frame(effects);
         let pose = car.pose();
         let draw_pc_cockpit = cockpit_view && self.cockpit.is_some();
-        let models = self.compute_car_part_models(car, pose, draw_pc_cockpit);
+        let models = self.compute_car_part_models(car, pose, draw_pc_cockpit, fraction);
         let car_model = Mat4::from_rotation_translation(pose.rotation, pose.position);
         let prev_car_model = self.prev_car_model.unwrap_or(car_model);
         let car_world_to_prev = prev_car_model * car_model.inverse();
@@ -1790,6 +1791,7 @@ impl Scene {
         car: &Car,
         pose: CarPose,
         cockpit_filter: bool,
+        fraction: f32,
     ) -> Vec<Option<Mat4>> {
         let mut models = Vec::with_capacity(self.car.len());
         for part in &mut self.car {
@@ -1841,7 +1843,7 @@ impl Scene {
                     part.mesh.vertices.copy_from_slice(&part.local);
                     part.flex_dirty = false;
                 }
-                let m = match self.panels.panel_transform(pid, pose) {
+                let m = match self.panels.panel_transform_interpolated(pid, pose, fraction) {
                     Some(PanelTransform::Local(mat)) => car_m * mat,
                     Some(PanelTransform::World {
                         position: wpos,

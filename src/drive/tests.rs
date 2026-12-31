@@ -868,12 +868,28 @@ fn collisions_on_installed_finland() -> Result<()> {
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "requiert les données de l’installation PC"]
-fn uk3_roadside_bollards_fold_on_impact() -> Result<()> {
+fn uk3_roadside_bollards_break_eject_and_stay_interactive() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let data = DriveData::load_installed(&game, false, Stage::new(RallyCountry::Uk, 3))?;
     let mut props = data.stage.props;
     let obstacles = data.obstacles;
     let terrain = data.terrain;
+
+    let plastic_count = props
+        .iter()
+        .filter(|p| p.material() == Some(stage_model::PropMaterial::Plastic))
+        .count();
+    let concrete_count = props
+        .iter()
+        .filter(|p| p.material() == Some(stage_model::PropMaterial::Concrete))
+        .count();
+    let straw_count = props
+        .iter()
+        .filter(|p| p.material() == Some(stage_model::PropMaterial::Straw))
+        .count();
+    assert_eq!(plastic_count, 12, "UK3 doit contenir 12 potelets plastique bol_bw1a");
+    assert_eq!(concrete_count, 8, "UK3 doit contenir 8 bornes béton pst_1a (u >= 0.5)");
+    assert_eq!(straw_count, 71, "UK3 doit contenir 67 bottes rect + 4 rondes = 71");
 
     let car_export = car::export_206(
         &decode(&game.join("Game/Cars/206a1N.c3d"))?,
@@ -928,43 +944,241 @@ fn uk3_roadside_bollards_fold_on_impact() -> Result<()> {
 
     let along = (car.position - target).with_y(0.0).dot(dir);
     let end_speed = car.horizontal_speed();
-    let bollard = props
+    let bollard_id = props
         .iter()
-        .filter_map(|prop| prop.transform(basis, 1.0))
-        .find(|pose| pose.origin.xz().distance(target.xz()) < 0.35)
-        .expect("Le potelet bol_bw1a #8 doit se coucher à l'impact");
+        .position(|p| p.origin().xz().distance(target.xz()) < 0.35)
+        .expect("Le potelet bol_bw1a #8 doit exister");
+    let bollard = props[bollard_id]
+        .transform(basis, 1.0)
+        .expect("Le potelet bol_bw1a #8 doit casser et être éjecté à l'impact");
 
     println!(
-        "UK3 bol_bw1a #8 : scenery_hits={scenery_hits}, max_sign_strength={max_sign_strength:.2}, max_sign_energy={max_sign_energy:.1} J, along={along:.2} m, end_speed={end_speed:.2} m/s, y_axis={:?}",
-        bollard.axes.y_axis
+        "UK3 bol_bw1a #8 : scenery_hits={scenery_hits}, max_sign_strength={max_sign_strength:.2}, max_sign_energy={max_sign_energy:.1} J, along={along:.2} m, end_speed={end_speed:.2} m/s, pos={:?}",
+        bollard.position
     );
-    assert_eq!(scenery_hits, 0, "aucun choc rigide ne doit survenir sur le potelet");
-    assert_eq!(bollard.position, bollard.origin);
+    assert_eq!(scenery_hits, 0, "aucun choc rigide ne doit survenir sur le potelet plastique");
     assert!(
-        bollard.axes.y_axis.y.abs() < 0.35,
-        "le potelet doit être couché au sol : {:?}",
-        bollard.axes.y_axis
-    );
-    assert!(
-        max_sign_strength > 5.0,
-        "l'impact léger doit déclencher car.impacts.sign : {max_sign_strength:.2}"
+        bollard.position.distance(bollard.origin) > 1.0,
+        "le potelet plastique doit être éjecté en corps libre 6 DDL, got {:?}",
+        bollard.position
     );
     assert!(
         max_sign_energy < 300.0,
-        "l'énergie transmise par le potelet doit rester faible : {max_sign_energy:.1} J"
+        "l'énergie transmise par le potelet plastique doit rester faible : {max_sign_energy:.1} J"
     );
     assert!(
         end_speed > 6.5 && along > 1.0,
         "la voiture doit traverser le potelet sans blocage : end_speed={end_speed:.2} m/s, along={along:.2} m"
     );
 
+    // Let it settle to sleep, then drive over its resting spot -> MUST wake and move again!
+    for _ in 0..480 {
+        step_props(
+            &mut props,
+            &obstacles,
+            collider,
+            &terrain,
+            basis,
+            car.pose(),
+            &mut car,
+            axles,
+            None,
+        );
+    }
+    let settled_pos = props[bollard_id].dynamic_body().unwrap().position;
+    let repass_start = (settled_pos - dir * 2.5).with_y(settled_pos.y + 0.3);
+    if let Some(rg) = terrain.ground(repass_start.xz(), repass_start.y) {
+        let mut car2 = Car::at_start(repass_start, heading, rg, axles);
+        car2.set_rolling_velocity(vec2(dir.x, dir.z) * 14.0, axles);
+        for _ in 0..60 {
+            let before = car2;
+            car2.position += vec3(car2.velocity.x, 0.0, car2.velocity.z) * STEP;
+            step_props(
+                &mut props,
+                &obstacles,
+                collider,
+                &terrain,
+                basis,
+                before.pose(),
+                &mut car2,
+                axles,
+                None,
+            );
+        }
+        let after_repass = props[bollard_id].dynamic_body().unwrap().position;
+        assert!(
+            after_repass.distance(settled_pos) > 0.25,
+            "le potelet au sol doit rester interactif au 2e passage: before={settled_pos:?}, after={after_repass:?}"
+        );
+    }
+
     props.iter_mut().for_each(Prop::reset);
     assert!(
         props
             .iter()
             .all(|prop| prop.transform(basis, 1.0).is_none()),
-        "tous les props doivent revenir debout après reset"
+        "tous les props doivent revenir à leur pose initiale après reset"
     );
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn uk3_concrete_pst1a_blocks_at_medium_speed_and_uproots_at_high_speed() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let data = DriveData::load_installed(&game, false, Stage::new(RallyCountry::Uk, 3))?;
+    let mut props = data.stage.props;
+    let obstacles = data.obstacles;
+    let terrain = data.terrain;
+
+    let car_export = car::export_206(
+        &decode(&game.join("Game/Cars/206a1N.c3d"))?,
+        "peugeot-206.mtl",
+    )?;
+    let textures = decode(&game.join("Game/Cars/206a1.bfl"))?;
+    let materials = car_materials(&car_export, &textures)?;
+    let geometry = car_geometry(&car_export.obj, &materials)?;
+    let axles = geometry.axles.with_profile(suspension_profile::DEFAULT_PROFILE)?;
+    let collider = &geometry.collider;
+    let basis = BillboardBasis::new(Vec3::Z);
+
+    let pst_id = props
+        .iter()
+        .position(|p| p.material() == Some(stage_model::PropMaterial::Concrete))
+        .expect("UK3 doit avoir au moins une borne béton pst_1a");
+    let target = props[pst_id].origin();
+    let dir = Vec3::Z;
+    let start = target - dir * 3.5;
+    let ground = terrain.ground(start.xz(), start.y).expect("sol devant borne béton");
+
+    // 1. Medium speed (30 km/h = 8.33 m/s): must rigidly block/deflect with real crash damage & stay anchored!
+    let mut slow = Car::at_start(start, 0.0, ground, axles);
+    slow.set_rolling_velocity(vec2(0.0, 8.33), axles);
+    let mut slow_scenery_e = 0.0_f32;
+    for _ in 0..80 {
+        let before = slow;
+        slow.position += vec3(slow.velocity.x, 0.0, slow.velocity.z) * STEP;
+        step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut slow, axles, None);
+        slow_scenery_e = slow_scenery_e.max(slow.impacts.scenery.energy_j);
+    }
+    assert_eq!(props[pst_id].is_anchored(), Some(true), "la borne béton doit rester ancrée à 30 km/h");
+    assert!(slow_scenery_e > 3_000.0, "choc réel attendu sur borne béton à 30 km/h, got {slow_scenery_e:.1} J");
+    assert!(slow.horizontal_speed() < 4.0, "la borne béton doit stopper/freiner fortement à 30 km/h, got {:.2}", slow.horizontal_speed());
+
+    // 2. Extreme violent hit (120 km/h = 33.3 m/s): uproots the bollard while dissipating huge energy!
+    props.iter_mut().for_each(Prop::reset);
+    let mut fast = Car::at_start(start, 0.0, ground, axles);
+    fast.set_rolling_velocity(vec2(0.0, 33.3), axles);
+    let mut fast_scenery_e = 0.0_f32;
+    for _ in 0..40 {
+        let before = fast;
+        fast.position += vec3(fast.velocity.x, 0.0, fast.velocity.z) * STEP;
+        step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut fast, axles, None);
+        fast_scenery_e = fast_scenery_e.max(fast.impacts.scenery.energy_j);
+    }
+    assert_eq!(props[pst_id].is_anchored(), Some(false), "la borne béton doit se desceller à choc violent 120 km/h");
+    assert!(fast_scenery_e > 15_000.0, "grosse dissipation d'énergie attendue, got {fast_scenery_e:.1} J");
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let data = DriveData::load_installed(&game, false, Stage::new(RallyCountry::Uk, 3))?;
+    let mut props = data.stage.props;
+    let obstacles = data.obstacles;
+    let terrain = data.terrain;
+
+    let car_export = car::export_206(
+        &decode(&game.join("Game/Cars/206a1N.c3d"))?,
+        "peugeot-206.mtl",
+    )?;
+    let textures = decode(&game.join("Game/Cars/206a1.bfl"))?;
+    let materials = car_materials(&car_export, &textures)?;
+    let geometry = car_geometry(&car_export.obj, &materials)?;
+    let axles = geometry.axles.with_profile(suspension_profile::DEFAULT_PROFILE)?;
+    let collider = &geometry.collider;
+    let basis = BillboardBasis::new(Vec3::Z);
+
+    // 1. Spawn stability: 240 ticks (2 s) far from bales -> ZERO movement & tiny CPU cost!
+    let far_ground = terrain.ground(data.position.xz(), data.position.y).unwrap();
+    let mut parked = Car::at_start(data.position, data.heading, far_ground, axles);
+    let t0 = std::time::Instant::now();
+    for _ in 0..240 {
+        step_props(&mut props, &obstacles, collider, &terrain, basis, parked.pose(), &mut parked, axles, None);
+    }
+    let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 240.0;
+    println!("UK3 71 bottes au repos : {avg_ms:.4} ms/step");
+    assert!(
+        props
+            .iter()
+            .filter(|p| p.material() == Some(stage_model::PropMaterial::Straw))
+            .all(|p| p.transform(basis, 1.0).is_none()),
+        "aucune botte de paille ne doit bouger ni s'écrouler au spawn"
+    );
+    assert!(avg_ms < 0.15, "coût CPU au repos trop élevé : {avg_ms:.4} ms/step");
+
+    // 2. Hit a rectangular hay bale at 55 km/h (15.3 m/s) -> soft compliant impact, 0 sparks, straw burst!
+    let rect_id = props
+        .iter()
+        .position(|p| {
+            p.material() == Some(stage_model::PropMaterial::Straw)
+                && matches!(p.dynamic_body().unwrap().shape, dynamic_body::BodyShape::Box { .. })
+                && terrain.ground(p.origin().xz(), p.origin().y).is_some()
+        })
+        .expect("UK3 doit contenir une botte rectangulaire sur HPC");
+    let rect_pos = props[rect_id].origin();
+    let start = rect_pos - Vec3::Z * 4.0;
+    let rg = terrain.ground(start.xz(), start.y).unwrap_or(far_ground);
+    let mut car = Car::at_start(start, 0.0, rg, axles);
+    car.position.y = rect_pos.y + 0.15;
+    car.set_rolling_velocity(vec2(0.0, 15.3), axles);
+    let mut soft_strength = 0.0_f32;
+    let mut scenery_e = 0.0_f32;
+    let mut straw_fx = 0usize;
+    for _ in 0..80 {
+        let before = car;
+        car.position += vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
+        let fx = step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut car, axles, None);
+        straw_fx += fx.iter().filter(|e| e.straw).count();
+        soft_strength = soft_strength.max(car.impacts.soft.strength);
+        scenery_e = scenery_e.max(car.impacts.scenery.energy_j);
+    }
+    let rect_after = props[rect_id].dynamic_body().unwrap().position;
+    println!("UK3 botte rect : move={:.2} m, car_v_z={:.2}, soft={soft_strength:.2}, scenery_e={scenery_e:.1}, straw_fx={straw_fx}", rect_after.distance(rect_pos), car.velocity.z);
+    assert_eq!(scenery_e, 0.0, "la paille ne doit jamais déclencher de choc rigide/étincelle");
+    assert!(soft_strength > 0.5, "choc doux attendu sur la paille");
+    assert!(straw_fx > 0, "des particules de paille doivent être émises");
+    assert!(rect_after.distance(rect_pos) > 0.5, "la botte doit bouger");
+    assert!(car.velocity.z < 15.0, "la botte de paille doit freiner sensiblement la voiture");
+
+    props.iter_mut().for_each(Prop::reset);
+    assert!(
+        props.iter().all(|p| p.transform(basis, 1.0).is_none()),
+        "toutes les bottes doivent revenir exactement au repos après reset"
+    );
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn audited_prop_materials_match_real_installed_stages() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let count_mat = |country, stage: u8, mat: stage_model::PropMaterial| -> Result<usize> {
+        let data = DriveData::load_installed(&game, false, Stage::new(country, stage))?;
+        Ok(data.stage.props.iter().filter(|p| p.material() == Some(mat)).count())
+    };
+    assert!(count_mat(RallyCountry::Uk, 2, stage_model::PropMaterial::Wood)? >= 3, "uk02 pst_1a bois");
+    assert!(count_mat(RallyCountry::Uk, 2, stage_model::PropMaterial::Concrete)? >= 10, "uk02 pst_1a béton");
+    assert_eq!(count_mat(RallyCountry::Uk, 11, stage_model::PropMaterial::Rubber)?, 13, "uk11 tyr_st1a");
+    assert!(count_mat(RallyCountry::France, 1, stage_model::PropMaterial::Plastic)? >= 1, "fra01 con_rd1");
+    assert!(count_mat(RallyCountry::Italy, 1, stage_model::PropMaterial::Plastic)? >= 1, "ita01 bol_bwa");
+    assert_eq!(count_mat(RallyCountry::Sweden, 1, stage_model::PropMaterial::HollowMetal)?, 8, "swe01 drm_*");
+    assert_eq!(count_mat(RallyCountry::Uk, 1, stage_model::PropMaterial::Wood)?, 16, "uk01 wd_box1a");
     Ok(())
 }
 

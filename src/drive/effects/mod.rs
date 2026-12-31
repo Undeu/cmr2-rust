@@ -583,6 +583,77 @@ impl Effects {
         }
     }
 
+    /// Emits dust/chaff particles for soft/non-metallic prop impacts (hay bales, rubber, wood, concrete dust).
+    /// Never emits metallic sparks.
+    pub(in crate::drive) fn emit_soft_prop_burst(
+        &mut self,
+        position: Vec3,
+        normal: Vec3,
+        velocity: Vec3,
+        intensity: f32,
+        straw: bool,
+        terrain: &Terrain,
+    ) {
+        let intensity = intensity.clamp(0.1, 2.0);
+        let ground_y = terrain
+            .ground(position.xz(), position.y)
+            .map_or(position.y - 0.3, |g| g.height);
+        let n = normal.try_normalize().unwrap_or(Vec3::Y);
+        let smoke_color = if straw {
+            Color::new(0.76, 0.63, 0.32, (0.16 + 0.12 * intensity).min(0.32))
+        } else {
+            let dust_rgb = terrain
+                .ground_colors
+                .at(position)
+                .unwrap_or(Color::new(0.68, 0.61, 0.54, 1.0));
+            Color {
+                a: (0.12 + 0.08 * intensity).min(0.24),
+                ..dust_rgb
+            }
+        };
+        let puff_count = if straw {
+            (2.0 + intensity * 3.0).round().clamp(2.0, 6.0) as usize
+        } else {
+            (1.0 + intensity * 2.0).round().clamp(1.0, 4.0) as usize
+        };
+        for _ in 0..puff_count {
+            self.spawn_smoke(
+                position + jitter(0.28),
+                velocity * 0.25 + n * rand::gen_range(0.4, 1.1) + Vec3::Y * rand::gen_range(0.5, 1.3) + jitter(0.85),
+                SmokeKind::ImpactDust,
+                smoke_color,
+                0.22 + 0.08 * intensity,
+                1.35 + 0.45 * intensity,
+                rand::gen_range(1.1, 2.2),
+                0.70,
+                ground_y,
+            );
+        }
+        if straw {
+            let count = (10.0 + intensity * 24.0).clamp(10.0, 48.0) as u32;
+            if let Some(em) = self.gpu_ring.make_emitter(
+                position + n * 0.08,
+                velocity * 0.35 + n * 1.4 + Vec3::Y * 1.6,
+                2.8 + intensity * 1.5,
+                n,
+                0.30,
+                [0.62, 0.48, 0.16],
+                0.20,
+                0.024,
+                0.068,
+                0.65,
+                1.65,
+                PARTICLE_KIND_GRASS_LEAF,
+                0.15,
+                0.90,
+                1.35,
+                count,
+            ) {
+                self.pending_gpu_emitters.push(em);
+            }
+        }
+    }
+
     pub fn break_window(&mut self, zone: usize, car: &Car) {
         if zone >= self.broken.len() || self.broken[zone] {
             return;

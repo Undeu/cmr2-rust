@@ -890,14 +890,24 @@ impl Obstacles {
         travel: Vec3,
         enabled: impl Fn(usize) -> bool,
     ) -> Option<(usize, Vec3)> {
-        let (id, hit) = self.hit_movable(car, pose, travel, &self.prop_cells, |id| {
+        let (id, hit) = self.hit_prop_impact(car, pose, travel, enabled)?;
+        Some((id, hit.point))
+    }
+
+    pub fn hit_prop_impact(
+        &self,
+        car: &CarCollider,
+        pose: CarPose,
+        travel: Vec3,
+        enabled: impl Fn(usize) -> bool,
+    ) -> Option<(usize, Impact)> {
+        self.hit_movable(car, pose, travel, &self.prop_cells, |id| {
             if enabled(id) {
                 PropGeometry::Fixed
             } else {
                 PropGeometry::Disabled
             }
-        })?;
-        Some((id, hit.point))
+        })
     }
 
     pub fn hit_pole(

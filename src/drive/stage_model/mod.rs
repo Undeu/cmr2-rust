@@ -4,9 +4,10 @@ use glam::*;
 use std::collections::BTreeMap;
 
 use self::classify::{
-    forest_trunks, is_continuous_barrier, is_folding_bollard, is_shrub, is_start_cable,
-    pole_family, pole_profile,
+    classify_placed_prop, forest_trunks, is_continuous_barrier, is_folding_sign, is_shrub,
+    is_start_cable, pole_family, pole_profile,
 };
+pub(in crate::drive) use self::classify::{DynamicPropSpec, PropAnchorMode, PropMaterial};
 use super::{
     obstacles::Obstacles,
     poles::{PoleFace, split_pole_with_profile},
@@ -768,44 +769,24 @@ fn enrich_placed_objects(
         } else if !backdrops
             && billboard.is_none()
             && !faces.is_empty()
-            && faces.iter().all(|(name, _)| {
-                name.starts_with("tsn_") || name.starts_with("sgn_chv")
-            })
-        {
-            prop = Some(props.len());
-            let (min, max) = points().fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(min, max), vertex| (min.min(vertex.position), max.max(vertex.position)),
-            );
-            let foot = ((min + max) * 0.5).with_y(min.y);
-            props.push(Prop::folding_sign(foot, max.y - min.y));
-        } else if !backdrops
-            && billboard.is_none()
-            && !faces.is_empty()
-            && faces.iter().all(|(name, _)| name.starts_with("rsn_"))
-        {
-            prop = Some(props.len());
-            props.push(Prop::sign(
-                faces
-                    .iter()
-                    .map(|(_, triangle)| triangle.map(|v| v.position)),
-            ));
-        } else if !backdrops
-            && billboard.is_none()
-            && !faces.is_empty()
-            && faces.iter().all(|(name, _)| is_folding_bollard(name))
+            && faces.iter().all(|(name, _)| is_folding_sign(name))
         {
             let (min, max) = points().fold(
                 (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
                 |(min, max), vertex| (min.min(vertex.position), max.max(vertex.position)),
             );
             let size = max - min;
-            // Exclut les géométries géantes anormales utilisant une texture de borne (ex. `bol_w1` de 24 m dans `cha05`).
-            if (0.2..=2.5).contains(&size.y) && size.x.max(size.z) <= 0.6 {
+            if size.y <= 5.0 && size.x.max(size.z) <= 3.5 {
                 prop = Some(props.len());
                 let foot = ((min + max) * 0.5).with_y(min.y);
-                props.push(Prop::folding_bollard(foot, size.y));
+                props.push(Prop::folding_sign(foot, size.y));
             }
+        } else if !backdrops
+            && billboard.is_none()
+            && let Some(spec) = classify_placed_prop(&faces)
+        {
+            prop = Some(props.len());
+            props.push(Prop::dynamic(spec));
         }
         let mut split = Vec::new();
         let mut pole_foot = None;
