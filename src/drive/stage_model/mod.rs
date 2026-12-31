@@ -863,9 +863,9 @@ fn enrich_placed_objects(
                 let col = *prop_tex_colors
                     .entry(tex_name.as_str())
                     .or_insert_with(|| {
-                        textures
-                            .get(tex_name.as_str())
-                            .and_then(|bytes| crate::drive::ground_color::average_texture_srgb(bytes))
+                        texture_bytes(textures, tex_name.as_str())
+                            .ok()
+                            .and_then(crate::drive::ground_color::average_texture_srgb)
                     });
                 if let Some(c) = col {
                     sum[0] += c.r;

@@ -1207,7 +1207,8 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     assert_eq!(scenery_e, 0.0, "la paille ne doit jamais déclencher de choc rigide/étincelle");
     assert!(soft_strength > 0.5, "choc doux attendu sur la paille");
     assert!(straw_fx > 0, "des particules de paille doivent être émises");
-    assert!(straw_sampled_color.is_some(), "la couleur réelle DDS de la botte doit être échantillonnée");
+    let sc = straw_sampled_color.expect("la couleur réelle DDS de la botte doit être échantillonnée");
+    println!("UK3 straw sampled sRGB: ({:.3}, {:.3}, {:.3})", sc.r, sc.g, sc.b);
     assert!(rect_after.distance(rect_pos) > 0.5, "la botte inférieure doit bouger");
     assert!(car.velocity.z < 15.0, "la botte de paille doit freiner sensiblement la voiture");
     assert!(
