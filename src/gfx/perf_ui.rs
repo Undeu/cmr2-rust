@@ -285,7 +285,8 @@ pub fn finish_frame(
             }
             let alpha = exp_alpha(dt_s, EMA_STAGE_TAU_S);
             blend_metrics(&mut st.ema_fast, &sample, alpha);
-            blend_metrics(&mut st.ema, &st.ema_fast, alpha);
+            let fast = st.ema_fast;
+            blend_metrics(&mut st.ema, &fast, alpha);
         }
         if st.history.len() >= HISTORY_LEN {
             st.history.pop_front();
