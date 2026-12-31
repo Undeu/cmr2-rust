@@ -14,6 +14,24 @@ use super::{
     SHADOW_CASCADES, SHADOW_MAP_SIZE, ShadowPassUniforms, TargetKind, UiUniforms,
 };
 
+pub(super) fn halton(mut index: u32, base: u32) -> f32 {
+    let mut f = 1.0_f32;
+    let mut r = 0.0_f32;
+    let bf = base as f32;
+    while index > 0 {
+        f /= bf;
+        r += f * (index % base) as f32;
+        index /= base;
+    }
+    r
+}
+
+/// Returns pixel jitter `(jx_px, jy_px)` in `[-0.5, +0.5)` for a 16-sample Halton(2, 3) sequence.
+pub(super) fn taa_jitter_px(frame_index: u32) -> [f32; 2] {
+    let idx = (frame_index % 16) + 1;
+    [halton(idx, 2) - 0.5, halton(idx, 3) - 0.5]
+}
+
 impl GpuState {
     fn target_dimensions(&self, target: TargetKind) -> (u32, u32) {
         match target {
@@ -86,11 +104,13 @@ impl GpuState {
                 clear_depth: is_3d,
                 viewport: vp,
                 scissor: sc,
-                camera_vp: self.active.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
+                camera_vp: self.active.active_camera_unjittered_mvp.unwrap_or(glam::Mat4::IDENTITY),
                 camera_pos: self.active.active_camera_eye,
                 camera_fovy: self.active.active_camera_fovy,
                 camera_z_near: self.active.active_camera_z_near,
                 camera_z_far: self.active.active_camera_z_far,
+                taa_eligible: self.active.active_taa_eligible,
+                jitter_uv: self.active.active_jitter_uv,
                 lens_params: self.active.active_lens_params,
                 lighting: self.active.active_lighting.clone(),
                 draws: Vec::new(),
@@ -132,11 +152,13 @@ impl GpuState {
             clear_depth: true,
             viewport: vp,
             scissor: sc,
-            camera_vp: self.active.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY),
+            camera_vp: self.active.active_camera_unjittered_mvp.unwrap_or(glam::Mat4::IDENTITY),
             camera_pos: self.active.active_camera_eye,
             camera_fovy: self.active.active_camera_fovy,
             camera_z_near: self.active.active_camera_z_near,
             camera_z_far: self.active.active_camera_z_far,
+            taa_eligible: self.active.active_taa_eligible,
+            jitter_uv: self.active.active_jitter_uv,
             lens_params: self.active.active_lens_params,
             lighting: self.active.active_lighting.clone(),
             draws: Vec::new(),
@@ -149,7 +171,6 @@ impl GpuState {
             None => TargetKind::Main,
         };
         self.active.active_target = target;
-        self.active.active_camera_mvp = Some(mvp);
         self.active.active_camera_eye = cam.position;
         self.active.active_camera_fovy = cam.fovy;
         self.active.active_camera_z_near = cam.z_near.max(0.01);
@@ -177,9 +198,36 @@ impl GpuState {
             .passes
             .last()
             .is_some_and(|p| p.target == target && p.draws.is_empty() && p.clear_depth);
+        let overlay = if can_upgrade_empty_clear {
+            self.staging
+                .passes
+                .last()
+                .is_some_and(|p| p.clear_color_srgb.is_none())
+        } else {
+            true
+        };
+        let taa_eligible =
+            target == TargetKind::Main && cam.viewport.is_none() && !overlay && self.taa_active();
+        let (jittered_mvp, jitter_uv) = if taa_eligible {
+            let (tw, th) = self.target_dimensions(TargetKind::Main);
+            let wf = tw.max(1) as f32;
+            let hf = th.max(1) as f32;
+            let [jx_px, jy_px] = taa_jitter_px(self.post.taa_frame_index);
+            let jx_ndc = (2.0 * jx_px) / wf;
+            let jy_ndc = (-2.0 * jy_px) / hf;
+            let jmat = glam::Mat4::from_translation(glam::Vec3::new(jx_ndc, jy_ndc, 0.0));
+            (jmat * mvp, [jx_px / wf, jy_px / hf])
+        } else {
+            (mvp, [0.0, 0.0])
+        };
+        self.active.active_camera_mvp = Some(jittered_mvp);
+        self.active.active_camera_unjittered_mvp = Some(mvp);
+        self.active.active_prev_camera_mvp = Some(self.post.prev_camera_vp.unwrap_or(mvp));
+        self.active.active_taa_eligible = taa_eligible;
+        self.active.active_jitter_uv = jitter_uv;
+
         if can_upgrade_empty_clear {
             if let Some(last) = self.staging.passes.last_mut() {
-                let overlay = last.clear_color_srgb.is_none();
                 last.kind = PassKind::Scene3D { overlay };
                 last.viewport = self.active.active_viewport;
                 last.scissor = self.active.active_scissor;
@@ -188,6 +236,8 @@ impl GpuState {
                 last.camera_fovy = cam.fovy;
                 last.camera_z_near = self.active.active_camera_z_near;
                 last.camera_z_far = self.active.active_camera_z_far;
+                last.taa_eligible = taa_eligible;
+                last.jitter_uv = jitter_uv;
                 last.lens_params = self.active.active_lens_params;
                 last.lighting = self.active.active_lighting.clone();
             }
@@ -204,6 +254,8 @@ impl GpuState {
                 camera_fovy: cam.fovy,
                 camera_z_near: self.active.active_camera_z_near,
                 camera_z_far: self.active.active_camera_z_far,
+                taa_eligible,
+                jitter_uv,
                 lens_params: self.active.active_lens_params,
                 lighting: self.active.active_lighting.clone(),
                 draws: Vec::new(),
@@ -214,6 +266,10 @@ impl GpuState {
     pub fn set_default_camera(&mut self) {
         self.active.active_target = TargetKind::Main;
         self.active.active_camera_mvp = None;
+        self.active.active_camera_unjittered_mvp = None;
+        self.active.active_prev_camera_mvp = None;
+        self.active.active_taa_eligible = false;
+        self.active.active_jitter_uv = [0.0, 0.0];
         self.active.active_viewport = None;
         self.active.active_scissor = None;
         self.active.active_lens_params = LensFrameParams::default();
@@ -322,6 +378,8 @@ impl GpuState {
             camera_fovy: 60.0_f32.to_radians(),
             camera_z_near: 0.1,
             camera_z_far: 1000.0,
+            taa_eligible: false,
+            jitter_uv: [0.0, 0.0],
             lens_params: LensFrameParams::default(),
             lighting: self.active.active_lighting.clone(),
             draws: Vec::new(),
@@ -339,8 +397,14 @@ impl GpuState {
     fn current_scene_uniforms(
         &self,
         model: glam::Mat4,
+        prev_model: glam::Mat4,
     ) -> (PipelineKind, PassUniforms, DrawUniforms, Option<Arc<GpuTexture>>) {
         let vp = self.active.active_camera_mvp.unwrap_or(glam::Mat4::IDENTITY);
+        let unjit_vp = self
+            .active
+            .active_camera_unjittered_mvp
+            .unwrap_or(vp);
+        let prev_vp = self.active.active_prev_camera_mvp.unwrap_or(unjit_vp);
         let l = self.active.active_lighting;
         let is_mirror = if matches!(self.active.active_target, TargetKind::RenderTarget(_)) {
             1.0
@@ -402,6 +466,8 @@ impl GpuState {
         };
         let pass_u = PassUniforms {
             view_proj: vp.to_cols_array_2d(),
+            unjittered_view_proj: unjit_vp.to_cols_array_2d(),
+            prev_view_proj: prev_vp.to_cols_array_2d(),
             light_vp_0: l.light_vp[0].to_cols_array_2d(),
             light_vp_1: l.light_vp[1].to_cols_array_2d(),
             camera_pos: [
@@ -565,6 +631,7 @@ impl GpuState {
         let nm = compute_normal_matrix(model);
         let draw_u = DrawUniforms {
             model: model.to_cols_array_2d(),
+            prev_model: prev_model.to_cols_array_2d(),
             normal_mat_0: nm[0],
             normal_mat_1: nm[1],
             normal_mat_2: nm[2],
@@ -580,7 +647,16 @@ impl GpuState {
     }
 
     pub fn draw_mesh_with_model(&mut self, mesh: &Mesh, model: glam::Mat4) {
-        self.draw_mesh_indexed_with_model(mesh, &mesh.indices, model);
+        self.draw_mesh_indexed_with_prev_model(mesh, &mesh.indices, model, model);
+    }
+
+    pub fn draw_mesh_with_prev_model(
+        &mut self,
+        mesh: &Mesh,
+        model: glam::Mat4,
+        prev_model: glam::Mat4,
+    ) {
+        self.draw_mesh_indexed_with_prev_model(mesh, &mesh.indices, model, prev_model);
     }
 
     pub fn draw_mesh_indexed_with_model(
@@ -588,6 +664,16 @@ impl GpuState {
         mesh: &Mesh,
         indices: &[u16],
         model: glam::Mat4,
+    ) {
+        self.draw_mesh_indexed_with_prev_model(mesh, indices, model, model);
+    }
+
+    pub fn draw_mesh_indexed_with_prev_model(
+        &mut self,
+        mesh: &Mesh,
+        indices: &[u16],
+        model: glam::Mat4,
+        prev_model: glam::Mat4,
     ) {
         if indices.is_empty() || mesh.vertices.is_empty() {
             return;
@@ -601,6 +687,7 @@ impl GpuState {
             let nm = compute_normal_matrix(model);
             let draw_u = DrawUniforms {
                 model: model.to_cols_array_2d(),
+                prev_model: prev_model.to_cols_array_2d(),
                 normal_mat_0: nm[0],
                 normal_mat_1: nm[1],
                 normal_mat_2: nm[2],
@@ -632,7 +719,7 @@ impl GpuState {
             }
             return;
         }
-        let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model);
+        let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model, prev_model);
         let tex = mesh
             .texture
             .as_ref()
@@ -674,6 +761,15 @@ impl GpuState {
     }
 
     pub fn draw_static_mesh_with_model(&mut self, mesh: &StaticMesh, model: glam::Mat4) {
+        self.draw_static_mesh_with_prev_model(mesh, model, model);
+    }
+
+    pub fn draw_static_mesh_with_prev_model(
+        &mut self,
+        mesh: &StaticMesh,
+        model: glam::Mat4,
+        prev_model: glam::Mat4,
+    ) {
         if mesh.inner.index_count == 0 {
             return;
         }
@@ -686,6 +782,7 @@ impl GpuState {
             let nm = compute_normal_matrix(model);
             let draw_u = DrawUniforms {
                 model: model.to_cols_array_2d(),
+                prev_model: prev_model.to_cols_array_2d(),
                 normal_mat_0: nm[0],
                 normal_mat_1: nm[1],
                 normal_mat_2: nm[2],
@@ -703,7 +800,7 @@ impl GpuState {
             }
             return;
         }
-        let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model);
+        let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model, prev_model);
         let has_headlights =
             self.active.active_lighting.car_headlight_l_intensity + self.active.active_lighting.car_headlight_r_intensity > 0.001;
         let rt_headlights = has_headlights && self.active.active_rt_headlights_allowed;
@@ -737,7 +834,8 @@ impl GpuState {
         if self.active.active_shadow_pass.is_some() {
             return;
         }
-        let (pipeline, pass_u, draw_u, _mask_tex) = self.current_scene_uniforms(glam::Mat4::IDENTITY);
+        let (pipeline, pass_u, draw_u, _mask_tex) =
+            self.current_scene_uniforms(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY);
         let pass_offset = self.push_pass_uniform(pass_u);
         let draw_offset = self.push_draw_uniform(draw_u);
         self.ensure_pass(true).draws.push(DrawCmd::Cloth3D {
@@ -1387,7 +1485,8 @@ impl GpuState {
         if self.active.active_shadow_pass.is_some() {
             return;
         }
-        let (_, pass_u, _, _) = self.current_scene_uniforms(glam::Mat4::IDENTITY);
+        let (_, pass_u, _, _) =
+            self.current_scene_uniforms(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY);
         let pass_offset = self.push_pass_uniform(pass_u);
         self.ensure_pass(true).draws.push(DrawCmd::GpuParticles {
             pass_offset,
@@ -1395,4 +1494,48 @@ impl GpuState {
         });
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halton_and_taa_jitter_stay_within_half_pixel() {
+        assert!((halton(1, 2) - 0.5).abs() < 1e-6);
+        assert!((halton(2, 2) - 0.25).abs() < 1e-6);
+        assert!((halton(3, 2) - 0.75).abs() < 1e-6);
+        assert!((halton(1, 3) - (1.0 / 3.0)).abs() < 1e-6);
+        assert!((halton(2, 3) - (2.0 / 3.0)).abs() < 1e-6);
+        for i in 0..32 {
+            let [jx, jy] = taa_jitter_px(i);
+            assert!(jx >= -0.5 && jx < 0.5, "jx out of bounds: {jx}");
+            assert!(jy >= -0.5 && jy < 0.5, "jy out of bounds: {jy}");
+        }
+        assert_eq!(taa_jitter_px(0), taa_jitter_px(16));
+    }
+
+    #[test]
+    fn taa_jitter_matrix_shifts_ndc_xy_and_preserves_zw() {
+        let proj = glam::Mat4::perspective_rh(60.0_f32.to_radians(), 16.0 / 9.0, 0.1, 500.0);
+        let view = glam::Mat4::look_at_rh(glam::vec3(0.0, 2.0, 5.0), glam::Vec3::ZERO, glam::Vec3::Y);
+        let mvp = proj * view;
+        let w = 1920.0_f32;
+        let h = 1080.0_f32;
+        let [jx_px, jy_px] = taa_jitter_px(5);
+        let jmat = glam::Mat4::from_translation(glam::vec3(
+            (2.0 * jx_px) / w,
+            (-2.0 * jy_px) / h,
+            0.0,
+        ));
+        let p = glam::vec4(1.2, 0.5, -3.4, 1.0);
+        let c_base = mvp * p;
+        let c_jit = (jmat * mvp) * p;
+        assert!((c_jit.w - c_base.w).abs() < 1e-5);
+        assert!((c_jit.z - c_base.z).abs() < 1e-5);
+        let ndc_base = c_base.truncate() / c_base.w;
+        let ndc_jit = c_jit.truncate() / c_jit.w;
+        assert!(((ndc_jit.x - ndc_base.x) - (2.0 * jx_px / w)).abs() < 1e-5);
+        assert!(((ndc_jit.y - ndc_base.y) - (-2.0 * jy_px / h)).abs() < 1e-5);
+    }
 }

@@ -5,7 +5,8 @@ use crate::gfx::{
     AlphaMode as Alpha, BLACK, Camera3D, Color, LensCameraProfile, LensFrameParams,
     LightingParams, Mat4, Material, Mesh, Quat, RtSceneBuilder, RtSceneHandle, SHADOW_MAP_SIZE,
     Texture2D, Vec2, Vec3, Vertex, WHITE, begin_shadow_pass, clear_background,
-    draw_mesh, draw_plane, draw_static_mesh, draw_static_mesh_with_model, end_shadow_pass,
+    draw_mesh, draw_plane, draw_static_mesh, draw_static_mesh_with_model,
+    draw_static_mesh_with_prev_model, end_shadow_pass,
     gl_use_default_material, gl_use_material, screen_phys_size, set_camera,
     set_celestial_uniforms, set_default_camera, set_lighting, update_sky_lut_gpu,
     upload_atmosphere_luts, vec2, vec3,
@@ -178,6 +179,9 @@ pub(in crate::drive) struct Scene {
     last_car_velocity: Option<Vec3>,
     last_local_accel: Vec3,
     light_jolt_g: f32,
+    prev_car_models: Vec<Option<Mat4>>,
+    prev_car_model: Option<Mat4>,
+    prev_cockpit_wheel_model: Option<Mat4>,
     _rt_scene: Option<RtSceneHandle>,
 }
 
@@ -536,6 +540,9 @@ impl Scene {
             last_car_velocity: None,
             last_local_accel: Vec3::ZERO,
             light_jolt_g: 0.0,
+            prev_car_models: Vec::new(),
+            prev_car_model: None,
+            prev_cockpit_wheel_model: None,
             _rt_scene: rt_scene,
         })
     }
@@ -552,6 +559,12 @@ impl Scene {
 
     pub fn reset_mirrors(&mut self) {
         self.mirrors.reset();
+    }
+
+    pub fn reset_motion_history(&mut self) {
+        self.prev_car_models.clear();
+        self.prev_car_model = None;
+        self.prev_cockpit_wheel_model = None;
     }
 
     fn set_fog_range(&self, fog_range: [f32; 2]) {
@@ -1623,30 +1636,43 @@ impl Scene {
         let pose = car.pose();
         let draw_pc_cockpit = cockpit_view && self.cockpit.is_some();
         let models = self.compute_car_part_models(car, pose, draw_pc_cockpit);
+        let car_model = Mat4::from_rotation_translation(pose.rotation, pose.position);
+        let prev_car_model = self.prev_car_model.unwrap_or(car_model);
+        let car_world_to_prev = prev_car_model * car_model.inverse();
+        let mut next_cockpit_wheel_model: Option<Mat4> = None;
 
         if draw_pc_cockpit {
             // 1. Draw opaque/mask front car parts (hood, mirror housings, engine bay, front fenders).
             for alpha in [Alpha::Opaque, Alpha::Mask] {
                 gl_use_material(&self.solid);
                 self.solid.set_alpha_mode(alpha);
-                for (part, model) in self.car.iter().zip(&models) {
+                for (idx, (part, model)) in self.car.iter().zip(&models).enumerate() {
                     if part.alpha == alpha
                         && !part.cockpit_indices.is_empty()
                         && let Some(model) = *model
                     {
+                        let prev_model = self
+                            .prev_car_models
+                            .get(idx)
+                            .and_then(|m| *m)
+                            .unwrap_or(model);
                         self.solid.set_spec_strength(part_spec_strength(part));
-                        draw_part_with_model(part, Some(&part.cockpit_indices), model);
+                        draw_part_with_prev_model(
+                            part,
+                            Some(&part.cockpit_indices),
+                            model,
+                            prev_model,
+                        );
                     }
                 }
             }
             self.solid.set_spec_strength(0.0_f32);
             // 2. Draw live wing mirrors (cut out cleanly inside the mirror housing bezel).
-            self.mirrors.draw_wing_mirrors(&self.solid);
+            self.mirrors.draw_wing_mirrors(&self.solid, car_world_to_prev);
             if let Some(cockpit) = &self.cockpit {
                 // 3. Draw PC cockpit interior FIRST (dashboard, mirrored right side, A-pillars,
                 //    rollcage tubes, silver door sills, steering wheel) + center rearview mirror
                 //    so they write exact closer Z-depth before the glass pass.
-                let car_model = Mat4::from_rotation_translation(pose.rotation, pose.position);
                 let axis = cockpit.wheel_axis;
                 let angle = -(car.steering / STEERING_LOCK).clamp(-1.0, 1.0)
                     * cockpit.steering_wheel_lock_rad;
@@ -1656,20 +1682,22 @@ impl Scene {
                     * Mat4::from_translation(pivot)
                     * Mat4::from_quat(wheel_rot)
                     * Mat4::from_translation(-pivot);
+                let prev_wheel_model = self.prev_cockpit_wheel_model.unwrap_or(wheel_model);
+                next_cockpit_wheel_model = Some(wheel_model);
                 for alpha in [Alpha::Opaque, Alpha::Mask] {
                     gl_use_material(&self.solid);
                     self.solid.set_alpha_mode(alpha);
                     self.solid.set_spec_strength(0.0_f32);
                     for part in cockpit.parts.iter().filter(|part| part.alpha == alpha) {
-                        let model = if part.rotates_with_wheel {
-                            wheel_model
+                        let (model, prev_model) = if part.rotates_with_wheel {
+                            (wheel_model, prev_wheel_model)
                         } else {
-                            car_model
+                            (car_model, prev_car_model)
                         };
-                        draw_static_mesh_with_model(&part.mesh, model);
+                        draw_static_mesh_with_prev_model(&part.mesh, model, prev_model);
                     }
                 }
-                self.mirrors.draw_center_mirror(&self.solid);
+                self.mirrors.draw_center_mirror(&self.solid, car_world_to_prev);
                 // 4. Draw interior windshield (crisp non-mirrored exterior GEFCO sunstrip) &
                 //    stretched side windows LAST: Z-tested cleanly behind the closer A-pillars,
                 //    rollcage tubes, door sills, and center mirror, while blending over the
@@ -1686,7 +1714,7 @@ impl Scene {
                             .set_alpha_mode(Alpha::Glass);
                         self.transparent.set_spec_strength(0.0_f32);
                     }
-                    draw_static_mesh_with_model(&ws.mesh, car_model);
+                    draw_static_mesh_with_prev_model(&ws.mesh, car_model, prev_car_model);
                 }
                 if let Some(sw) = &cockpit.side_windows {
                     if self.broken_windows[0] || self.broken_windows[1] {
@@ -1700,15 +1728,24 @@ impl Scene {
                             .set_alpha_mode(Alpha::Glass);
                         self.transparent.set_spec_strength(0.0_f32);
                     }
-                    draw_static_mesh_with_model(&sw.mesh, car_model);
+                    draw_static_mesh_with_prev_model(&sw.mesh, car_model, prev_car_model);
                 }
             }
             gl_use_default_material();
         } else {
-            draw_scene_car_parts(&self.car, &models, &self.solid, &self.transparent);
-            self.mirrors.draw_wing_mirrors(&self.solid);
+            draw_scene_car_parts(
+                &self.car,
+                &models,
+                &self.prev_car_models,
+                &self.solid,
+                &self.transparent,
+            );
+            self.mirrors.draw_wing_mirrors(&self.solid, car_world_to_prev);
             self.vehicle_lights.draw(pose, eye, &self.shell);
         }
+        self.prev_car_models = models;
+        self.prev_car_model = Some(car_model);
+        self.prev_cockpit_wheel_model = next_cockpit_wheel_model;
         if let Some(exhaust) = &mut self.exhaust {
             exhaust.draw(pose, eye, exhaust_fraction, &self.shadow_material);
         }

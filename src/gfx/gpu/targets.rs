@@ -172,6 +172,8 @@ impl GpuState {
         queue: &wgpu::Queue,
         depth_resolve_layout: &wgpu::BindGroupLayout,
         depth_resolve_uniform_buf: &wgpu::Buffer,
+        taa_layout: &wgpu::BindGroupLayout,
+        taa_uniform_buf: &wgpu::Buffer,
         eye_adapt_layout: &wgpu::BindGroupLayout,
         eye_adapt_uniform_buf: &wgpu::Buffer,
         bloom_layout: &wgpu::BindGroupLayout,
@@ -195,8 +197,8 @@ impl GpuState {
             height,
             depth_or_array_layers: 1,
         };
-        let resolved_hdr = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("resolved-hdr"),
+        let scene_hdr = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene-hdr"),
             size: extent,
             mip_level_count: 1,
             sample_count: 1,
@@ -206,28 +208,50 @@ impl GpuState {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        let scene_hdr_view = scene_hdr.create_view(&Default::default());
+        let velocity_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene-velocity"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: wgpu::TextureFormat::Rg16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let velocity_view = velocity_tex.create_view(&Default::default());
+        let taa_history = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("taa-history"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let taa_history_view = taa_history.create_view(&Default::default());
+        let resolved_hdr = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("resolved-hdr"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
         let resolved_hdr_view = resolved_hdr.create_view(&Default::default());
-        let msaa_hdr_view = if hdr_msaa_samples > 1 {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("msaa-hdr"),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: hdr_msaa_samples,
-                dimension: wgpu::TextureDimension::D2,
-                texture_binding_view_dimension: None,
-                format: wgpu::TextureFormat::Rgba16Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            Some(tex.create_view(&Default::default()))
-        } else {
-            None
-        };
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("main-depth"),
             size: extent,
             mip_level_count: 1,
-            sample_count: hdr_msaa_samples,
+            sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
             format: wgpu::TextureFormat::Depth32Float,
@@ -235,6 +259,36 @@ impl GpuState {
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&Default::default());
+        let taa_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("taa-bg"),
+            layout: taa_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene_hdr_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&taa_history_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&velocity_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: taa_uniform_buf.as_entire_binding(),
+                },
+            ],
+        });
 
         let resolved_depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("resolved-depth"),
@@ -680,7 +734,13 @@ impl GpuState {
         ];
 
         Offscreen3dTargets {
-            msaa_hdr_view,
+            _scene_hdr: scene_hdr,
+            scene_hdr_view,
+            _velocity_tex: velocity_tex,
+            velocity_view,
+            taa_history,
+            _taa_history_view: taa_history_view,
+            taa_bg,
             resolved_hdr,
             resolved_hdr_view,
             depth_view,
@@ -731,6 +791,8 @@ impl GpuState {
                 &self.queue,
                 &self.layouts.depth_resolve_layout,
                 &self.post.depth_resolve_uniform_buf,
+                &self.layouts.taa_layout,
+                &self.post.taa_uniform_buf,
                 &self.layouts.eye_adapt_layout,
                 &self.post.eye_adapt_uniform_buf,
                 &self.layouts.bloom_layout,
@@ -751,6 +813,7 @@ impl GpuState {
             ));
         }
         self.post.prev_camera_vp = None;
+        self.post.taa_history_valid = false;
         self.post.exposure_needs_reset = true;
         self.staging.main_color_initialized = false;
     }

@@ -13,8 +13,8 @@ use crate::drive::texture_mask::{TextureMask, TexturedVertex};
 use crate::drive::vehicle::Package;
 use crate::gfx::{
     Color, FilterMode, Image, Mat4, Material, Mesh, StaticMesh, Texture2D, Vec2, Vec3, Vertex,
-    WHITE, draw_mesh, draw_mesh_indexed_with_model, draw_mesh_with_model,
-    draw_static_mesh_with_model, gl_use_default_material, gl_use_material, vec2, vec3,
+    WHITE, draw_mesh, draw_mesh_indexed_with_prev_model, draw_mesh_with_prev_model,
+    draw_static_mesh_with_prev_model, gl_use_default_material, gl_use_material, vec2, vec3,
 };
 #[cfg(test)]
 use crate::car_materials;
@@ -1085,71 +1085,87 @@ pub(super) fn sync_parts_with_shell(parts: &mut [Part], shell: &ShellDeformation
 }
 
 pub(super) fn draw_part_with_model(part: &Part, indices: Option<&[u16]>, model: Mat4) {
+    draw_part_with_prev_model(part, indices, model, model);
+}
+
+pub(super) fn draw_part_with_prev_model(
+    part: &Part,
+    indices: Option<&[u16]>,
+    model: Mat4,
+    prev_model: Mat4,
+) {
     if let Some(indices) = indices {
-        draw_mesh_indexed_with_model(&part.mesh, indices, model);
+        draw_mesh_indexed_with_prev_model(&part.mesh, indices, model, prev_model);
     } else if let Some(static_mesh) = &part.static_mesh {
-        draw_static_mesh_with_model(static_mesh, model);
+        draw_static_mesh_with_prev_model(static_mesh, model, prev_model);
     } else {
-        draw_mesh_with_model(&part.mesh, model);
+        draw_mesh_with_prev_model(&part.mesh, model, prev_model);
     }
 }
 
 pub(super) fn draw_scene_car_parts(
     parts: &[Part],
     models: &[Option<Mat4>],
+    prev_models: &[Option<Mat4>],
     solid: &Material,
     transparent: &Material,
 ) {
+    let prev_for = |idx: usize, fallback: Mat4| prev_models.get(idx).and_then(|m| *m).unwrap_or(fallback);
     // Group opaque non-RT and RT-reflective car parts so RT draws form one contiguous span.
     gl_use_material(solid);
     solid.set_alpha_mode(Alpha::Opaque);
-    for (part, model) in parts.iter().zip(models) {
+    for (idx, (part, model)) in parts.iter().zip(models).enumerate() {
         if part.alpha == Alpha::Opaque
             && part_spec_strength(part) < 0.15
             && let Some(model) = *model
         {
             solid.set_spec_strength(part_spec_strength(part));
-            draw_part_with_model(part, None, model);
+            draw_part_with_prev_model(part, None, model, prev_for(idx, model));
         }
     }
-    for (part, model) in parts.iter().zip(models) {
+    for (idx, (part, model)) in parts.iter().zip(models).enumerate() {
         if part.alpha == Alpha::Opaque
             && part_spec_strength(part) >= 0.15
             && let Some(model) = *model
         {
             solid.set_spec_strength(part_spec_strength(part));
-            draw_part_with_model(part, None, model);
+            draw_part_with_prev_model(part, None, model, prev_for(idx, model));
         }
     }
     solid.set_alpha_mode(Alpha::Mask);
-    for (part, model) in parts.iter().zip(models) {
+    for (idx, (part, model)) in parts.iter().zip(models).enumerate() {
         if part.alpha == Alpha::Mask
             && let Some(model) = *model
         {
             solid.set_spec_strength(part_spec_strength(part));
-            draw_part_with_model(part, None, model);
+            draw_part_with_prev_model(part, None, model, prev_for(idx, model));
         }
     }
     gl_use_material(solid);
     solid.set_alpha_mode(Alpha::BrokenGlass);
-    for (part, model) in parts.iter().zip(models) {
+    for (idx, (part, model)) in parts.iter().zip(models).enumerate() {
         if !part.opaque_frame_indices.is_empty()
             && let Some(model) = *model
         {
             solid.set_spec_strength(0.08_f32);
-            draw_part_with_model(part, Some(&part.opaque_frame_indices), model);
+            draw_part_with_prev_model(
+                part,
+                Some(&part.opaque_frame_indices),
+                model,
+                prev_for(idx, model),
+            );
         }
     }
     solid.set_spec_strength(0.0_f32);
     gl_use_material(transparent);
     transparent.set_alpha_mode(Alpha::Glass);
-    for (part, model) in parts.iter().zip(models) {
+    for (idx, (part, model)) in parts.iter().zip(models).enumerate() {
         if part.alpha == Alpha::Glass
             && !part.mesh.indices.is_empty()
             && let Some(model) = *model
         {
             transparent.set_spec_strength(part_spec_strength(part));
-            draw_part_with_model(part, None, model);
+            draw_part_with_prev_model(part, None, model, prev_for(idx, model));
         }
     }
     transparent.set_spec_strength(0.0_f32);

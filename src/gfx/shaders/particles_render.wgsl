@@ -179,8 +179,12 @@ fn vs_opaque(
     return out;
 }
 
-@fragment
-fn fs_opaque(v_in: OpaqueOut) -> @location(0) vec4<f32> {
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn eval_opaque_color(v_in: OpaqueOut) -> vec4<f32> {
     let kind = u32(round(v_in.aux.x));
     let subpx_fade = v_in.aux.y;
     let dist = v_in.aux.z;
@@ -220,6 +224,19 @@ fn fs_opaque(v_in: OpaqueOut) -> @location(0) vec4<f32> {
     let lit = albedo * contrast_mix + spec;
     let color = apply_aerial_perspective(lit, v_in.world_pos, u_pass.camera_pos.xyz, dist);
     return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs_opaque(v_in: OpaqueOut) -> @location(0) vec4<f32> {
+    return eval_opaque_color(v_in);
+}
+
+@fragment
+fn fs_opaque_mrt(v_in: OpaqueOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_opaque_color(v_in);
+    out.velocity = vec2<f32>(0.0);
+    return out;
 }
 
 struct TranslucentOut {
@@ -313,8 +330,7 @@ fn vs_translucent(
     return out;
 }
 
-@fragment
-fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
+fn eval_translucent_color(v_in: TranslucentOut) -> vec4<f32> {
     let kind = u32(round(v_in.aux.x));
     let dist = v_in.aux.y;
     let r2 = dot(v_in.local_uv, v_in.local_uv);
@@ -359,4 +375,17 @@ fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
     let lit = albedo * (ambient + sun_lit + car_lights);
     let color = apply_aerial_perspective(lit, v_in.world_pos, u_pass.camera_pos.xyz, dist);
     return vec4<f32>(color * alpha, alpha);
+}
+
+@fragment
+fn fs_translucent(v_in: TranslucentOut) -> @location(0) vec4<f32> {
+    return eval_translucent_color(v_in);
+}
+
+@fragment
+fn fs_translucent_mrt(v_in: TranslucentOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_translucent_color(v_in);
+    out.velocity = vec2<f32>(0.0);
+    return out;
 }

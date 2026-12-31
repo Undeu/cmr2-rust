@@ -126,8 +126,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn eval_smoke_color(in: VertexOut) -> vec4<f32> {
     let s = textureSample(t_tex, s_tex, in.uv);
     let nx = s.r * 2.0 - 1.0;
     let ny = s.g * 2.0 - 1.0;
@@ -198,4 +202,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         in.distance_to_camera,
     );
     return vec4<f32>(color * alpha, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return eval_smoke_color(in);
+}
+
+@fragment
+fn fs_main_mrt(in: VertexOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_smoke_color(in);
+    out.velocity = vec2<f32>(0.0);
+    return out;
 }

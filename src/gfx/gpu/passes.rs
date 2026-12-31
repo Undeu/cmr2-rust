@@ -446,26 +446,22 @@ impl GpuState {
                     }
                 }
                 PassKind::Scene3D { overlay } => {
-                    let (color_view, resolve_target, depth_view, pipelines_3d) = {
+                    let (color_view, vel_view, depth_view, pipelines_3d) = {
                         let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
                         let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
                         match pass.target {
                             TargetKind::Main => {
-                                if let Some(msaa_view) = &targets_3d.msaa_hdr_view {
-                                    (
-                                        msaa_view,
-                                        Some(&targets_3d.resolved_hdr_view),
-                                        &targets_3d.depth_view,
-                                        &gpu_3d.pipelines.pipelines_main,
-                                    )
+                                let hdr_view = if pass.taa_eligible {
+                                    &targets_3d.scene_hdr_view
                                 } else {
-                                    (
-                                        &targets_3d.resolved_hdr_view,
-                                        None,
-                                        &targets_3d.depth_view,
-                                        &gpu_3d.pipelines.pipelines_main,
-                                    )
-                                }
+                                    &targets_3d.resolved_hdr_view
+                                };
+                                (
+                                    hdr_view,
+                                    Some(&targets_3d.velocity_view),
+                                    &targets_3d.depth_view,
+                                    &gpu_3d.pipelines.pipelines_main,
+                                )
                             }
                             TargetKind::RenderTarget(id) => {
                                 let Some(rt) = self.render_targets.get(id).and_then(Option::as_ref)
@@ -502,17 +498,42 @@ impl GpuState {
                                 TargetKind::RenderTarget(_) => ProfileSpanKind::Mirror,
                             })
                         });
-                        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("scene3d-hdr-pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        let mrt_attachments = [
+                            Some(wgpu::RenderPassColorAttachment {
                                 view: color_view,
                                 depth_slice: None,
-                                resolve_target,
+                                resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: load_color,
                                     store: wgpu::StoreOp::Store,
                                 },
-                            })],
+                            }),
+                            vel_view.map(|vv| wgpu::RenderPassColorAttachment {
+                                view: vv,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            }),
+                        ];
+                        let single_attachments = [Some(wgpu::RenderPassColorAttachment {
+                            view: color_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: load_color,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })];
+                        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("scene3d-hdr-pass"),
+                            color_attachments: if vel_view.is_some() {
+                                &mrt_attachments
+                            } else {
+                                &single_attachments
+                            },
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
                                     view: depth_view,
@@ -791,6 +812,14 @@ impl GpuState {
                                         rpass.set_bind_group(2, &*mask_bg, &[]);
                                         last_mask_ptr = Some(mask_ptr);
                                     }
+                                    if last_draw_offset != Some(draw_offset) {
+                                        rpass.set_bind_group(
+                                            3,
+                                            &self.staging.draw_uniform_bg,
+                                            &[draw_offset],
+                                        );
+                                        last_draw_offset = Some(draw_offset);
+                                    }
                                 }
                             }
 
@@ -1059,6 +1088,7 @@ impl GpuState {
             p.current.phys_width = self.surface.output_target.width;
             p.current.phys_height = self.surface.output_target.height;
             p.current.msaa_samples = self.surface.hdr_msaa_samples;
+            p.current.taa_active = self.taa_active();
             p.current.rt_active = self.rt_reflections_active() && self.rt.rt_scene.is_some();
             p.current.hdr_active = self.hdr.output_hdr_active;
             p.finish_frame(&self.device, do_ts_readback);

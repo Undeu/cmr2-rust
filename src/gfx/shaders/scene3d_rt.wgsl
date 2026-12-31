@@ -279,7 +279,25 @@ struct VertexOut {
     @location(4) distance_to_camera: f32,
     @location(5) is_billboard: f32,
     @location(6) retroreflectivity: f32,
+    @location(7) curr_clip: vec4<f32>,
+    @location(8) prev_clip: vec4<f32>,
 };
+
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn compute_velocity(curr_clip: vec4<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
+    if (curr_clip.w <= 1e-4 || prev_clip.w <= 1e-4) {
+        return vec2<f32>(0.0);
+    }
+    let curr_ndc = curr_clip.xy / curr_clip.w;
+    let prev_ndc = prev_clip.xy / prev_clip.w;
+    let curr_uv = vec2<f32>(curr_ndc.x * 0.5 + 0.5, 0.5 - curr_ndc.y * 0.5);
+    let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+    return curr_uv - prev_uv;
+}
 
 fn sample_rt_tex(tex_idx: u32, uv: vec2<f32>, repeat: bool, lod: f32) -> vec4<f32> {
     let idx = min(tex_idx, 255u);
@@ -422,6 +440,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
         + vec3<f32>(0.0, in.aux.y, 0.0)
         + u_pass.billboard_forward.xyz * in.aux.z;
     let world_pos = (u_draw.model * vec4<f32>(in.position, 1.0)).xyz + local_offset;
+    let prev_world_pos = (u_draw.prev_model * vec4<f32>(in.position, 1.0)).xyz + local_offset;
     let normal_mat = mat3x3<f32>(
         u_draw.normal_mat_0.xyz,
         u_draw.normal_mat_1.xyz,
@@ -437,11 +456,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.distance_to_camera = clip.w;
     out.is_billboard = select(0.0, 1.0, dot(in.aux.xyz, in.aux.xyz) > 1e-6);
     out.retroreflectivity = in.aux.w;
+    out.curr_clip = u_pass.unjittered_view_proj * vec4<f32>(world_pos, 1.0);
+    out.prev_clip = u_pass.prev_view_proj * vec4<f32>(prev_world_pos, 1.0);
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+fn eval_scene_color(in: VertexOut, is_front: bool) -> vec4<f32> {
     let texel = textureSample(t_tex, s_tex, in.uv);
     let tint_lin = srgb_to_linear(in.tint.rgb);
     let alpha_flags = u_draw.flags.x;
@@ -566,4 +586,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         out_alpha = clamp(texel.a * in.tint.a + glass_fresnel, 0.0, 1.0);
     }
     return vec4<f32>(color, out_alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    return eval_scene_color(in, is_front);
+}
+
+@fragment
+fn fs_main_mrt(in: VertexOut, @builtin(front_facing) is_front: bool) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_scene_color(in, is_front);
+    out.velocity = compute_velocity(in.curr_clip, in.prev_clip);
+    return out;
 }

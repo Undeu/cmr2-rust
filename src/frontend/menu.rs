@@ -229,6 +229,7 @@ pub enum Setting {
     HdrPaperWhite,
     HdrUiNits,
     RtReflections,
+    Taa,
     LensEffects,
     ParticleQuality,
     CockpitFov,
@@ -674,6 +675,8 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub rt_reflections: bool,
     #[serde(default = "default_true")]
+    pub taa: bool,
+    #[serde(default = "default_true")]
     pub lens_effects: bool,
     #[serde(default = "default_particle_quality")]
     pub particle_quality: usize,
@@ -759,6 +762,7 @@ impl Default for Settings {
             hdr_paper_white: 0,
             hdr_ui_nits: 0,
             rt_reflections: true,
+            taa: true,
             lens_effects: true,
             particle_quality: default_particle_quality(),
             cockpit_fov: default_cockpit_fov(),
@@ -1498,6 +1502,11 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
                     }
                 },
                 Row {
+                    label: taa_label(settings.language).to_owned(),
+                    value: Some(toggle(settings.taa)),
+                    action: Some(Change(S::Taa, 2)),
+                },
+                Row {
                     label: lens_effects_label(settings.language).to_owned(),
                     value: Some(toggle(settings.lens_effects)),
                     action: Some(Change(S::LensEffects, 2)),
@@ -1665,6 +1674,16 @@ pub fn binaural_label(language: usize) -> &'static str {
         3 => "Cuffie 3D (HRTF)",
         4 => "3D-Kopfhörer (HRTF)",
         _ => "Headphones 3D (HRTF)",
+    }
+}
+
+pub fn taa_label(language: usize) -> &'static str {
+    match language {
+        1 => "Anti-aliasing (TAA)",
+        2 => "Antialiasing (TAA)",
+        3 => "Anti-aliasing (TAA)",
+        4 => "Kantenglättung (TAA)",
+        _ => "Anti-Aliasing (TAA)",
     }
 }
 

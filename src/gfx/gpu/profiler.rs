@@ -27,6 +27,7 @@ pub struct GpuProfileStats {
     pub phys_width: u32,
     pub phys_height: u32,
     pub msaa_samples: u32,
+    pub taa_active: bool,
     pub rt_active: bool,
     pub hdr_active: bool,
     pub shadow_draws: u32,
@@ -70,6 +71,7 @@ pub struct GpuProfileStats {
     pub main_particles_ms: f64,
     pub main_other_ms: f64,
     pub post_process_ms: f64,
+    pub post_taa_ms: f64,
     pub post_depth_ms: f64,
     pub post_eye_adapt_ms: f64,
     pub post_bloom_ms: f64,
@@ -131,6 +133,7 @@ pub(super) enum ProfileSpanKind {
     MainEffects,
     MainParticles,
     MainOther,
+    PostTaa,
     PostDepthResolve,
     PostEyeAdapt,
     PostBloom,
@@ -510,6 +513,10 @@ fn accumulate_span_timings(
                 ProfileSpanKind::MainEffects => stats.main_effects_ms += ms,
                 ProfileSpanKind::MainParticles => stats.main_particles_ms += ms,
                 ProfileSpanKind::MainOther => stats.main_other_ms += ms,
+                ProfileSpanKind::PostTaa => {
+                    stats.post_taa_ms += ms;
+                    stats.post_process_ms += ms;
+                }
                 ProfileSpanKind::PostDepthResolve => {
                     stats.post_depth_ms += ms;
                     stats.post_process_ms += ms;

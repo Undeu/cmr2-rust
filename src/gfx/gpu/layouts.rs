@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use super::super::types::{SkyCelestialUniforms, SkyLutUniforms};
 use super::{
     BloomUniforms, DepthResolveUniforms, DrawUniforms, EyeAdaptUniforms, LensUniforms,
-    PassUniforms, ScenePostUniforms, ShadowPassUniforms, TonemapUniforms, UiUniforms,
+    PassUniforms, ScenePostUniforms, ShadowPassUniforms, TaaUniforms, TonemapUniforms, UiUniforms,
 };
 
 #[derive(Clone)]
@@ -15,6 +15,7 @@ pub(super) struct GpuLayouts {
     pub(super) shadow_pass_layout: wgpu::BindGroupLayout,
     pub(super) ui_uniform_layout: wgpu::BindGroupLayout,
     pub(super) depth_resolve_layout: wgpu::BindGroupLayout,
+    pub(super) taa_layout: wgpu::BindGroupLayout,
     pub(super) eye_adapt_layout: wgpu::BindGroupLayout,
     pub(super) bloom_layout: wgpu::BindGroupLayout,
     pub(super) lens_flare_layout: wgpu::BindGroupLayout,
@@ -210,6 +211,68 @@ pub(super) fn create_bind_group_layouts(
             }],
         })
     };
+
+    let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("taa-layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<TaaUniforms>() as u64),
+                },
+                count: None,
+            },
+        ],
+    });
 
     let eye_adapt_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("eye-adapt-layout"),
@@ -607,6 +670,7 @@ pub(super) fn create_bind_group_layouts(
         shadow_pass_layout,
         ui_uniform_layout,
         depth_resolve_layout,
+        taa_layout,
         eye_adapt_layout,
         bloom_layout,
         lens_flare_layout,

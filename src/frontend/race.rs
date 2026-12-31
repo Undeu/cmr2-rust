@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::Path};
 use crate::gfx::{
     BLACK, Color, KeyCode, MouseButton, Rect, Texture2D, WHITE, color_u8, draw_rectangle,
     get_frame_time, get_screen_data, is_key_down, is_key_pressed, is_mouse_button_pressed,
-    is_quit_requested, screen_height, screen_width, set_lens_effects_enabled, vec2,
+    is_quit_requested, screen_height, screen_width, set_lens_effects_enabled, set_taa_enabled, vec2,
 };
 use rodio::Sink;
 
@@ -211,6 +211,7 @@ pub struct RaceOverlay<'a> {
     ghost_car: bool,
     miles: bool,
     time_of_day: usize,
+    taa: bool,
     lens_effects: bool,
     particle_quality: usize,
     cockpit_fov: usize,
@@ -288,6 +289,7 @@ pub struct PauseSettingsSnapshot {
     pub ghost_car: bool,
     pub miles: bool,
     pub time_of_day: usize,
+    pub taa: bool,
     pub lens_effects: bool,
     pub particle_quality: usize,
     pub cockpit_fov: usize,
@@ -302,6 +304,7 @@ impl PauseSettingsSnapshot {
             || config.ghost_car != self.ghost_car
             || config.miles != self.miles
             || config.time_of_day != self.time_of_day
+            || config.taa != self.taa
             || config.lens_effects != self.lens_effects
             || config.particle_quality != self.particle_quality
             || config.cockpit_fov != self.cockpit_fov
@@ -313,6 +316,7 @@ impl PauseSettingsSnapshot {
             config.ghost_car = self.ghost_car;
             config.miles = self.miles;
             config.time_of_day = self.time_of_day;
+            config.taa = self.taa;
             config.lens_effects = self.lens_effects;
             config.particle_quality = self.particle_quality;
             config.cockpit_fov = self.cockpit_fov;
@@ -560,6 +564,7 @@ impl<'a> RaceOverlay<'a> {
             ghost_car: config.ghost_car,
             miles: config.miles,
             time_of_day: config.time_of_day,
+            taa: config.taa,
             lens_effects: config.lens_effects,
             particle_quality: config.particle_quality,
             cockpit_fov: config.cockpit_fov,
@@ -621,6 +626,7 @@ impl<'a> RaceOverlay<'a> {
             ghost_car: self.ghost_car,
             miles: self.miles,
             time_of_day: self.time_of_day,
+            taa: self.taa,
             lens_effects: self.lens_effects,
             particle_quality: self.particle_quality,
             cockpit_fov: self.cockpit_fov,
@@ -749,7 +755,7 @@ impl<'a> RaceOverlay<'a> {
             );
             let count = match page {
                 PauseMenu::Main => 7,
-                PauseMenu::Graphics => 9,
+                PauseMenu::Graphics => 10,
                 PauseMenu::Sound => 3,
                 PauseMenu::Controls => 1,
                 _ => 2,
@@ -799,21 +805,25 @@ impl<'a> RaceOverlay<'a> {
                         let _ = self.cycle_time_of_day();
                     }
                     (PauseMenu::Graphics, 3) => {
+                        self.taa = !self.taa;
+                        set_taa_enabled(self.taa);
+                    }
+                    (PauseMenu::Graphics, 4) => {
                         self.lens_effects = !self.lens_effects;
                         set_lens_effects_enabled(self.lens_effects);
                     }
-                    (PauseMenu::Graphics, 4) => {
+                    (PauseMenu::Graphics, 5) => {
                         self.cockpit_fov =
                             (self.cockpit_fov + 1) % super::menu::COCKPIT_FOV_DEGREES.len();
                     }
-                    (PauseMenu::Graphics, 5) => {
+                    (PauseMenu::Graphics, 6) => {
                         self.cockpit_head_motion = (self.cockpit_head_motion + 1)
                             % super::menu::COCKPIT_HEAD_MOTION_LEVELS.len();
                     }
-                    (PauseMenu::Graphics, 6) => {
+                    (PauseMenu::Graphics, 7) => {
                         self.ghost_car = !self.ghost_car;
                     }
-                    (PauseMenu::Graphics, 7) => {
+                    (PauseMenu::Graphics, 8) => {
                         self.particle_quality = (self.particle_quality + 1) % 3;
                         crate::gfx::set_particle_quality(crate::gfx::ParticleQuality::from_index(
                             self.particle_quality,
@@ -1782,6 +1792,7 @@ impl<'a> RaceOverlay<'a> {
                     menu[0x151].as_str(),
                     game[0x39].as_str(),
                     crate::drive::atmosphere::TimeOfDay::setting_label(self.config.language),
+                    super::menu::taa_label(self.config.language),
                     super::menu::lens_effects_label(self.config.language),
                     super::menu::cockpit_fov_label(self.config.language),
                     super::menu::cockpit_head_motion_label(self.config.language),
@@ -1793,6 +1804,7 @@ impl<'a> RaceOverlay<'a> {
                     menu[0x152 + self.dash].clone(),
                     game[0x9e + usize::from(self.miles)].clone(),
                     self.time_of_day().label(self.config.language).to_owned(),
+                    menu[0x133 + usize::from(self.taa)].clone(),
                     menu[0x133 + usize::from(self.lens_effects)].clone(),
                     format!("{}°", self.cockpit_fov_degrees()),
                     format!("{} %", self.cockpit_head_motion_percent()),

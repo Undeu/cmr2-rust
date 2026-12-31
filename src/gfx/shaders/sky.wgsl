@@ -48,7 +48,25 @@ struct VertexIn {
 struct VertexOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) view_dir: vec3<f32>,
+    @location(1) curr_clip: vec4<f32>,
+    @location(2) prev_clip: vec4<f32>,
 };
+
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn compute_velocity(curr_clip: vec4<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
+    if (curr_clip.w <= 1e-4 || prev_clip.w <= 1e-4) {
+        return vec2<f32>(0.0);
+    }
+    let curr_ndc = curr_clip.xy / curr_clip.w;
+    let prev_ndc = prev_clip.xy / prev_clip.w;
+    let curr_uv = vec2<f32>(curr_ndc.x * 0.5 + 0.5, 0.5 - curr_ndc.y * 0.5);
+    let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+    return curr_uv - prev_uv;
+}
 
 // #include "common_sky.wgsl"
 // #include "common_clouds.wgsl"
@@ -65,11 +83,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip_position = u_pass.view_proj * vec4<f32>(world_pos, 1.0);
     out.view_dir = in.position;
+    out.curr_clip = u_pass.unjittered_view_proj * vec4<f32>(in.position, 0.0);
+    out.prev_clip = u_pass.prev_view_proj * vec4<f32>(in.position, 0.0);
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn eval_sky_color(in: VertexOut) -> vec4<f32> {
     let V = normalize(in.view_dir);
     // Uniform control flow pixel angular width for crisp anti-aliased Sun & Moon discs
     let px_rad = max(max(length(dpdx(V)), length(dpdy(V))), 0.00022);
@@ -210,4 +229,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(max(sky, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return eval_sky_color(in);
+}
+
+@fragment
+fn fs_main_mrt(in: VertexOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_sky_color(in);
+    out.velocity = compute_velocity(in.curr_clip, in.prev_clip);
+    return out;
 }

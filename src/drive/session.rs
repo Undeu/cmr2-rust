@@ -260,6 +260,7 @@ impl DriveSession {
         self.sim.damage.set_damage_spec(self.scene.damage_spec());
         self.scene.sync_panel_collider();
         self.scene.reset_mirrors();
+        self.scene.reset_motion_history();
         crate::gfx::reset_gpu_particles();
         self.camera.head_motion.reset();
         self.audio_fx.firework_sinks.clear();
@@ -329,6 +330,7 @@ pub(super) fn reset_replay_effects(
     scene.panels_mut().reset();
     scene.sync_panel_collider();
     scene.reset_cloth();
+    scene.reset_motion_history();
     firework_sinks.clear();
     *exhaust_elapsed = 0.0;
     if let Some(audio) = audio {

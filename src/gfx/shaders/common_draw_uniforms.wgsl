@@ -5,6 +5,7 @@ const ALPHA_FLAG_BROKEN_GLASS: u32 = 8u;
 
 struct DrawUniforms {
     model: mat4x4<f32>,
+    prev_model: mat4x4<f32>,
     normal_mat_0: vec4<f32>,
     normal_mat_1: vec4<f32>,
     normal_mat_2: vec4<f32>,

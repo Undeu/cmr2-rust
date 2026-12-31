@@ -74,8 +74,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn eval_effect_color(in: VertexOut) -> vec4<f32> {
     var stamp = textureSample(t_tex, s_tex, in.uv);
     if (in.ground_tint > 0.5) {
         let luma = dot(stamp.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -128,4 +132,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         in.distance_to_camera,
     );
     return vec4<f32>(color * alpha, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return eval_effect_color(in);
+}
+
+@fragment
+fn fs_main_mrt(in: VertexOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_effect_color(in);
+    out.velocity = vec2<f32>(0.0);
+    return out;
 }

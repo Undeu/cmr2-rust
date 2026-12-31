@@ -9,7 +9,7 @@ struct TonemapUniforms {
     // z = vignette_k (cos^4 optical falloff strength),
     // w = dither_enabled (1.0 in SDR when post active, 0.0 otherwise)
     post_params: vec4<f32>,
-    // x = auto_exposure_apply (0..1), y/z/w = reserved
+    // x = auto_exposure_apply (0..1), y = rcas_strength, z/w = reserved
     post_params2: vec4<f32>,
 };
 
@@ -110,12 +110,57 @@ fn triangular_dither(p: vec2<f32>) -> f32 {
     return (n1 - n2) * (1.0 / 255.0);
 }
 
+fn luma_rgb(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn karis_fwd(c: vec3<f32>) -> vec3<f32> {
+    let s = sanitize_hdr(c);
+    return s / (1.0 + luma_rgb(s));
+}
+
+fn karis_inv(c: vec3<f32>) -> vec3<f32> {
+    let s = max(c, vec3<f32>(0.0));
+    let l = min(luma_rgb(s), 0.999);
+    return sanitize_hdr(s / max(1.0 - l, 1e-4));
+}
+
+// Non-feedback FidelityFX-style RCAS operating in Karis-compressed HDR space so highlights never ring.
+fn apply_rcas(coord: vec2<i32>, dims: vec2<i32>, center_hdr: vec3<f32>, strength: f32) -> vec3<f32> {
+    let max_coord = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
+    let c = karis_fwd(center_hdr);
+    let n = karis_fwd(textureLoad(t_hdr, clamp(coord + vec2<i32>(0, -1), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let s = karis_fwd(textureLoad(t_hdr, clamp(coord + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let w = karis_fwd(textureLoad(t_hdr, clamp(coord + vec2<i32>(-1, 0), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let e = karis_fwd(textureLoad(t_hdr, clamp(coord + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord), 0).rgb);
+
+    let l_c = luma_rgb(c);
+    let l_n = luma_rgb(n);
+    let l_s = luma_rgb(s);
+    let l_w = luma_rgb(w);
+    let l_e = luma_rgb(e);
+
+    let min_l = min(l_c, min(min(l_n, l_s), min(l_w, l_e)));
+    let max_l = max(l_c, max(max(l_n, l_s), max(l_w, l_e)));
+    let hit_min = min_l / max(4.0 * max_l, 1e-4);
+    let hit_max = (1.0 - max_l) / max(4.0 * min_l - 4.0, -1e-4);
+    let lobe_rgb = max(-hit_min, hit_max);
+    let lobe = clamp(lobe_rgb * clamp(strength, 0.0, 1.0), -0.18, 0.0);
+
+    let sharpened = max((c + lobe * (n + s + w + e)) / max(1.0 + 4.0 * lobe, 1e-4), vec3<f32>(0.0));
+    return karis_inv(sharpened);
+}
+
 @fragment
 fn fs_opaque(in: VertexOut) -> @location(0) vec4<f32> {
     let coord = vec2<i32>(in.clip_position.xy);
+    let idims = vec2<i32>(textureDimensions(t_hdr));
+    let dims = vec2<f32>(idims);
     var hdr = sanitize_hdr(textureLoad(t_hdr, coord, 0).rgb);
+    if (u.post_params2.y > 0.001) {
+        hdr = apply_rcas(coord, idims, hdr, u.post_params2.y);
+    }
 
-    let dims = vec2<f32>(textureDimensions(t_hdr));
     let uv = in.clip_position.xy / max(dims, vec2<f32>(1.0));
 
     if (u.post_params2.x > 0.001) {

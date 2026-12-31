@@ -724,7 +724,7 @@ impl MirrorRig {
         plans
     }
 
-    pub(super) fn draw_wing_mirrors(&self, solid: &Material) {
+    pub(super) fn draw_wing_mirrors(&self, solid: &Material, car_world_to_prev: Mat4) {
         for m in &self.mirrors {
             if !m.active || m.panel_id.is_none() {
                 continue;
@@ -732,18 +732,18 @@ impl MirrorRig {
             if let (Some(mat), Some(mask_tex)) = (&self.masked_material, &m.mask_texture) {
                 gl_use_material(mat);
                 mat.set_mask_texture(mask_tex.clone());
-                draw_mesh(&m.glass_mesh);
+                draw_mesh_with_prev_model(&m.glass_mesh, Mat4::IDENTITY, car_world_to_prev);
             } else {
                 gl_use_material(solid);
                 solid.set_alpha_mode(crate::gfx::AlphaMode::Opaque);
                 solid.set_spec_strength(0.0);
-                draw_mesh(&m.glass_mesh);
+                draw_mesh_with_prev_model(&m.glass_mesh, Mat4::IDENTITY, car_world_to_prev);
             }
         }
         gl_use_default_material();
     }
 
-    pub(super) fn draw_center_mirror(&self, solid: &Material) {
+    pub(super) fn draw_center_mirror(&self, solid: &Material, car_world_to_prev: Mat4) {
         gl_use_material(solid);
         solid.set_alpha_mode(crate::gfx::AlphaMode::Opaque);
         solid.set_spec_strength(0.0);
@@ -752,9 +752,9 @@ impl MirrorRig {
                 continue;
             }
             if let Some(housing) = &m.housing_mesh {
-                draw_mesh(housing);
+                draw_mesh_with_prev_model(housing, Mat4::IDENTITY, car_world_to_prev);
             }
-            draw_mesh(&m.glass_mesh);
+            draw_mesh_with_prev_model(&m.glass_mesh, Mat4::IDENTITY, car_world_to_prev);
         }
         gl_use_default_material();
     }

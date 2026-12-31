@@ -16,13 +16,13 @@ use super::pipelines::{Gpu2dPipelines, create_2d_pipelines, create_3d_pipelines}
 use super::profiler::GpuProfiler;
 use super::{
     Deferred3dGpu, DepthResolveUniforms, EyeAdaptUniforms, GpuState, GpuVertex, LensUniforms,
-    SHADOW_CASCADES, SHADOW_MAP_SIZE, ScenePostUniforms, TargetKind, TonemapUniforms,
+    SHADOW_CASCADES, SHADOW_MAP_SIZE, ScenePostUniforms, TaaUniforms, TargetKind, TonemapUniforms,
 };
 
 impl GpuState {
     pub fn new(
         window: Arc<Window>,
-        requested_samples: i32,
+        _requested_samples: i32,
         hdr_config: HdrConfig,
     ) -> crate::Result<Self> {
         let env_backend = std::env::var("CMR2_BACKEND")
@@ -35,6 +35,17 @@ impl GpuState {
                 "1" | "on" | "true" => Some(true),
                 _ => None,
             });
+        let env_taa_override = if cfg!(feature = "demo") {
+            None
+        } else {
+            std::env::var("CMR2_TAA")
+                .ok()
+                .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+                    "0" | "off" | "false" => Some(false),
+                    "1" | "on" | "true" => Some(true),
+                    _ => None,
+                })
+        };
         let env_lens_override = if cfg!(feature = "demo") {
             None
         } else {
@@ -280,25 +291,8 @@ impl GpuState {
             },
         );
 
-        let env_msaa = if cfg!(feature = "demo") {
-            None
-        } else {
-            std::env::var("CMR2_MSAA")
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .filter(|&n| matches!(n, 1 | 4))
-        };
-        let desired_samples = env_msaa.unwrap_or_else(|| if requested_samples >= 4 { 4 } else { 1 });
-        let hdr_msaa_samples = if desired_samples > 1 {
-            let features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
-            if features.flags.sample_count_supported(desired_samples) {
-                desired_samples
-            } else {
-                1
-            }
-        } else {
-            1
-        };
+        // Native 1x HDR scene rendering + MRT motion vectors + Temporal Anti-Aliasing (no MSAA).
+        let hdr_msaa_samples: u32 = 1;
 
         let uniform_stride = device
             .limits()
@@ -315,6 +309,7 @@ impl GpuState {
             shadow_pass_layout,
             ui_uniform_layout,
             depth_resolve_layout,
+            taa_layout,
             eye_adapt_layout,
             bloom_layout,
             lens_flare_layout,
@@ -762,6 +757,15 @@ impl GpuState {
                 contents: bytemuck::bytes_of(&depth_resolve_u),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+        let initial_taa_u = TaaUniforms {
+            params0: [1.0 / (width.max(1) as f32), 1.0 / (height.max(1) as f32), 1.0, 0.92],
+            params1: [0.0, 0.0, 1.0, 0.0],
+        };
+        let taa_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("taa-ub"),
+            contents: bytemuck::bytes_of(&initial_taa_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let initial_eye_adapt_u = EyeAdaptUniforms {
             params0: [1.0 / 60.0, 0.5, 0.45, 0.0],
             params1: [1.0, 0.24, 3.0, 1.1],
@@ -933,6 +937,7 @@ impl GpuState {
                 shadow_pass_layout,
                 ui_uniform_layout,
                 depth_resolve_layout,
+                taa_layout,
                 eye_adapt_layout,
                 bloom_layout,
                 lens_flare_layout,
@@ -982,10 +987,15 @@ impl GpuState {
             post: super::PostProcessResources {
                 tonemap_uniform_buf,
                 depth_resolve_uniform_buf,
+                taa_uniform_buf,
                 eye_adapt_uniform_buf,
                 lens_uniform_buf,
                 scene_post_uniform_buf,
                 targets_3d: None,
+                taa_enabled: true,
+                env_taa_override,
+                taa_history_valid: false,
+                taa_frame_index: 0,
                 lens_effects_enabled: true,
                 env_lens_override,
                 review_lens_override: None,
@@ -1028,10 +1038,14 @@ impl GpuState {
             active: super::ActivePassState {
                 active_target: TargetKind::Main,
                 active_camera_mvp: None,
+                active_camera_unjittered_mvp: None,
+                active_prev_camera_mvp: None,
                 active_camera_eye: Vec3::ZERO,
                 active_camera_fovy: 60.0_f32.to_radians(),
                 active_camera_z_near: 0.1,
                 active_camera_z_far: 1000.0,
+                active_taa_eligible: false,
+                active_jitter_uv: [0.0, 0.0],
                 active_viewport: None,
                 active_scissor: None,
                 ui_scissor_stack: Vec::new(),
@@ -1115,6 +1129,8 @@ impl GpuState {
                 &self.queue,
                 &self.layouts.depth_resolve_layout,
                 &self.post.depth_resolve_uniform_buf,
+                &self.layouts.taa_layout,
+                &self.post.taa_uniform_buf,
                 &self.layouts.eye_adapt_layout,
                 &self.post.eye_adapt_uniform_buf,
                 &self.layouts.bloom_layout,

@@ -51,6 +51,15 @@ pub(crate) use color::srgb_to_linear_f32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct TaaUniforms {
+    /// x = 1.0 / width, y = 1.0 / height, z = reset (1.0 = ignore history), w = max_feedback (0.92)
+    params0: [f32; 4],
+    /// x = jitter_uv.x, y = jitter_uv.y, z = vel_scale, w = frame_index
+    params1: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct TonemapUniforms {
     params: [f32; 4],
     post_params: [f32; 4],
@@ -157,6 +166,8 @@ pub(super) const ALPHA_FLAG_CUTOUT: u32 = super::material::AlphaMode::FLAG_CUTOU
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct PassUniforms {
     view_proj: [[f32; 4]; 4],
+    unjittered_view_proj: [[f32; 4]; 4],
+    prev_view_proj: [[f32; 4]; 4],
     light_vp_0: [[f32; 4]; 4],
     light_vp_1: [[f32; 4]; 4],
     camera_pos: [f32; 4],
@@ -198,6 +209,7 @@ pub(super) struct PassUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct DrawUniforms {
     model: [[f32; 4]; 4],
+    prev_model: [[f32; 4]; 4],
     normal_mat_0: [f32; 4],
     normal_mat_1: [f32; 4],
     normal_mat_2: [f32; 4],
@@ -325,6 +337,8 @@ pub(super) struct RecordedPass {
     camera_fovy: f32,
     camera_z_near: f32,
     camera_z_far: f32,
+    taa_eligible: bool,
+    jitter_uv: [f32; 2],
     lens_params: LensFrameParams,
     lighting: LightingParams,
     draws: Vec<DrawCmd>,
@@ -359,8 +373,13 @@ pub(super) struct OutputTarget {
 }
 
 pub(super) struct Offscreen3dTargets {
-    msaa_hdr_view: Option<wgpu::TextureView>,
-    #[allow(dead_code)]
+    _scene_hdr: wgpu::Texture,
+    scene_hdr_view: wgpu::TextureView,
+    _velocity_tex: wgpu::Texture,
+    velocity_view: wgpu::TextureView,
+    taa_history: wgpu::Texture,
+    _taa_history_view: wgpu::TextureView,
+    taa_bg: wgpu::BindGroup,
     resolved_hdr: wgpu::Texture,
     resolved_hdr_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
@@ -424,6 +443,7 @@ pub(super) struct BindGroupLayouts {
     pub(super) shadow_pass_layout: wgpu::BindGroupLayout,
     pub(super) ui_uniform_layout: wgpu::BindGroupLayout,
     pub(super) depth_resolve_layout: wgpu::BindGroupLayout,
+    pub(super) taa_layout: wgpu::BindGroupLayout,
     pub(super) eye_adapt_layout: wgpu::BindGroupLayout,
     pub(super) bloom_layout: wgpu::BindGroupLayout,
     pub(super) lens_flare_layout: wgpu::BindGroupLayout,
@@ -495,10 +515,15 @@ pub(super) struct UiResources {
 pub(super) struct PostProcessResources {
     pub(super) tonemap_uniform_buf: wgpu::Buffer,
     pub(super) depth_resolve_uniform_buf: wgpu::Buffer,
+    pub(super) taa_uniform_buf: wgpu::Buffer,
     pub(super) eye_adapt_uniform_buf: wgpu::Buffer,
     pub(super) lens_uniform_buf: wgpu::Buffer,
     pub(super) scene_post_uniform_buf: wgpu::Buffer,
     pub(super) targets_3d: Option<Offscreen3dTargets>,
+    pub(super) taa_enabled: bool,
+    pub(super) env_taa_override: Option<bool>,
+    pub(super) taa_history_valid: bool,
+    pub(super) taa_frame_index: u32,
     pub(super) lens_effects_enabled: bool,
     pub(super) env_lens_override: Option<bool>,
     pub(super) review_lens_override: Option<bool>,
@@ -539,10 +564,14 @@ pub(super) struct FrameStaging {
 pub(super) struct ActivePassState {
     pub(super) active_target: TargetKind,
     pub(super) active_camera_mvp: Option<glam::Mat4>,
+    pub(super) active_camera_unjittered_mvp: Option<glam::Mat4>,
+    pub(super) active_prev_camera_mvp: Option<glam::Mat4>,
     pub(super) active_camera_eye: Vec3,
     pub(super) active_camera_fovy: f32,
     pub(super) active_camera_z_near: f32,
     pub(super) active_camera_z_far: f32,
+    pub(super) active_taa_eligible: bool,
+    pub(super) active_jitter_uv: [f32; 2],
     pub(super) active_viewport: Option<[f32; 4]>,
     pub(super) active_scissor: Option<[u32; 4]>,
     pub(super) ui_scissor_stack: Vec<[u32; 4]>,
@@ -621,6 +650,21 @@ impl GpuState {
 
     pub fn rt_reflections_enabled(&self) -> bool {
         self.rt.env_rt_override.unwrap_or(self.rt.rt_reflections_enabled)
+    }
+
+    pub fn taa_active(&self) -> bool {
+        self.post.env_taa_override.unwrap_or(self.post.taa_enabled)
+    }
+
+    pub fn taa_enabled(&self) -> bool {
+        self.post.taa_enabled
+    }
+
+    pub fn set_taa_enabled(&mut self, enabled: bool) {
+        if enabled != self.post.taa_enabled {
+            self.post.taa_enabled = enabled;
+            self.post.taa_history_valid = false;
+        }
     }
 
     pub fn lens_effects_active(&self) -> bool {

@@ -89,8 +89,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn eval_skidmark_color(in: VertexOut) -> vec4<f32> {
     let base_alpha = in.tint.a;
     if (base_alpha <= 0.004) {
         discard;
@@ -258,4 +262,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         in.distance_to_camera,
     );
     return vec4<f32>(color * alpha, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return eval_skidmark_color(in);
+}
+
+@fragment
+fn fs_main_mrt(in: VertexOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_skidmark_color(in);
+    out.velocity = vec2<f32>(0.0);
+    return out;
 }

@@ -1,5 +1,7 @@
 struct PassUniforms {
     view_proj: mat4x4<f32>,
+    unjittered_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
     light_vp_0: mat4x4<f32>,
     light_vp_1: mat4x4<f32>,
     // xyz = eye, w = is_mirror (1.0 in RT, 0.0 in main)

@@ -92,8 +92,12 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+struct MrtOut {
+    @location(0) color: vec4<f32>,
+    @location(1) velocity: vec2<f32>,
+};
+
+fn eval_star_color(in: VertexOut) -> vec4<f32> {
     let r2 = dot(in.quad_uv, in.quad_uv);
     if (r2 > 1.0) {
         discard;
@@ -152,4 +156,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let psf = exp(-r2 * 4.2);
     let radiance = in.star_color * (flux * ext * tw * vis_scale * contrast * psf);
     return vec4<f32>(max(radiance, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return eval_star_color(in);
+}
+
+@fragment
+fn fs_main_mrt(in: VertexOut) -> MrtOut {
+    var out: MrtOut;
+    out.color = eval_star_color(in);
+    out.velocity = vec2<f32>(0.0);
+    return out;
 }

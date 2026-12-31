@@ -240,6 +240,10 @@ fn change(
             config.rt_reflections = !config.rt_reflections;
             set_rt_reflections_enabled(config.rt_reflections);
         }
+        Setting::Taa => {
+            config.taa = !config.taa;
+            crate::gfx::set_taa_enabled(config.taa);
+        }
         Setting::LensEffects => {
             config.lens_effects = !config.lens_effects;
             set_lens_effects_enabled(config.lens_effects);
@@ -553,6 +557,7 @@ pub(super) async fn frontend(
     launch: Launch,
 ) -> Result<()> {
     set_rt_reflections_enabled(config.rt_reflections);
+    crate::gfx::set_taa_enabled(config.taa);
     set_lens_effects_enabled(config.lens_effects);
     #[cfg(not(feature = "demo"))]
     let env_pq = crate::gfx::ParticleQuality::from_env();

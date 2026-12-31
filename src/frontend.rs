@@ -130,7 +130,7 @@ fn run_window(game: &Path, skip_intro: bool, launch: Launch) -> Result<()> {
         window_resizable: true,
         high_dpi: true,
         fullscreen: settings.fullscreen,
-        sample_count: 4,
+        sample_count: 1,
         hdr,
     };
     let exit_error = std::rc::Rc::new(std::cell::RefCell::new(None));

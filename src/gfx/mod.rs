@@ -354,8 +354,24 @@ pub fn draw_mesh_with_model(mesh: &Mesh, model: Mat4) {
     with_state_mut(|s| s.gpu.draw_mesh_with_model(mesh, model));
 }
 
+pub fn draw_mesh_with_prev_model(mesh: &Mesh, model: Mat4, prev_model: Mat4) {
+    with_state_mut(|s| s.gpu.draw_mesh_with_prev_model(mesh, model, prev_model));
+}
+
 pub fn draw_mesh_indexed_with_model(mesh: &Mesh, indices: &[u16], model: Mat4) {
     with_state_mut(|s| s.gpu.draw_mesh_indexed_with_model(mesh, indices, model));
+}
+
+pub fn draw_mesh_indexed_with_prev_model(
+    mesh: &Mesh,
+    indices: &[u16],
+    model: Mat4,
+    prev_model: Mat4,
+) {
+    with_state_mut(|s| {
+        s.gpu
+            .draw_mesh_indexed_with_prev_model(mesh, indices, model, prev_model)
+    });
 }
 
 pub fn draw_static_mesh(mesh: &StaticMesh) {
@@ -364,6 +380,10 @@ pub fn draw_static_mesh(mesh: &StaticMesh) {
 
 pub fn draw_static_mesh_with_model(mesh: &StaticMesh, model: Mat4) {
     with_state_mut(|s| s.gpu.draw_static_mesh_with_model(mesh, model));
+}
+
+pub fn draw_static_mesh_with_prev_model(mesh: &StaticMesh, model: Mat4, prev_model: Mat4) {
+    with_state_mut(|s| s.gpu.draw_static_mesh_with_prev_model(mesh, model, prev_model));
 }
 
 pub(crate) fn init_cloth_buffers(verts: &[GpuVertex], indices: &[u32]) {
@@ -651,6 +671,22 @@ pub fn set_lens_params(params: LensFrameParams) {
             s.gpu.set_lens_params(params);
         }
     });
+}
+
+pub fn set_taa_enabled(enabled: bool) {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.set_taa_enabled(enabled);
+        }
+    });
+}
+
+pub fn taa_enabled() -> bool {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|s| s.gpu.taa_enabled())
+    })
 }
 
 pub fn set_lens_effects_enabled(enabled: bool) {

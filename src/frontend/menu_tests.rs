@@ -867,6 +867,7 @@ use super::*;
         assert_eq!(legacy.hdr_paper_white, 0);
         assert_eq!(legacy.hdr_ui_nits, 0);
         assert!(legacy.rt_reflections);
+        assert!(legacy.taa);
         let cfg = legacy.hdr_config();
         assert_eq!(cfg.mode, crate::gfx::HdrMode::Auto);
         assert_eq!(cfg.peak_nits, None);
@@ -902,7 +903,7 @@ use super::*;
         };
         let rally = Selection::default();
         let adv = rows(Page::GraphicsAdvanced, &text, &legacy, &rally);
-        assert_eq!(adv.len(), 12);
+        assert_eq!(adv.len(), 13);
         assert!(matches!(adv[0].action, Some(Action::Change(Setting::AspectRatio, _))));
         assert!(matches!(adv[1].action, Some(Action::Change(Setting::Resolution, _))));
         assert!(matches!(adv[2].action, Some(Action::Change(Setting::View, _))));
@@ -915,22 +916,24 @@ use super::*;
         assert!(matches!(adv[4].action, Some(Action::Open(Page::Hdr))));
         assert_eq!(adv[5].label, "Reflets Ray Tracing");
         assert!(matches!(adv[5].action, Some(Action::Change(Setting::RtReflections, 2))));
-        assert_eq!(adv[6].label, "Effets de lentille");
-        assert!(matches!(adv[6].action, Some(Action::Change(Setting::LensEffects, 2))));
+        assert_eq!(adv[6].label, "Anti-aliasing (TAA)");
+        assert!(matches!(adv[6].action, Some(Action::Change(Setting::Taa, 2))));
+        assert_eq!(adv[7].label, "Effets de lentille");
+        assert!(matches!(adv[7].action, Some(Action::Change(Setting::LensEffects, 2))));
         assert!(legacy.lens_effects);
-        assert_eq!(adv[7].label, "FOV Cockpit");
-        assert!(matches!(
-            adv[7].action,
-            Some(Action::Change(Setting::CockpitFov, 7))
-        ));
-        assert_eq!(adv[8].label, "Mouvement tête");
+        assert_eq!(adv[8].label, "FOV Cockpit");
         assert!(matches!(
             adv[8].action,
-            Some(Action::Change(Setting::CockpitHeadMotion, 3))
+            Some(Action::Change(Setting::CockpitFov, 7))
         ));
-        assert_eq!(adv[9].label, "Particules");
+        assert_eq!(adv[9].label, "Mouvement tête");
         assert!(matches!(
             adv[9].action,
+            Some(Action::Change(Setting::CockpitHeadMotion, 3))
+        ));
+        assert_eq!(adv[10].label, "Particules");
+        assert!(matches!(
+            adv[10].action,
             Some(Action::Change(Setting::ParticleQuality, 3))
         ));
         assert_eq!(legacy.cockpit_fov_degrees(), 64);

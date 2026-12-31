@@ -11,6 +11,7 @@ use super::{
     profiler_mirrors_enabled, rt_reflections_enabled, rt_supported, screen_height, screen_width,
     set_default_camera, set_gpu_profile_consumer, set_lens_effects_enabled,
     set_particle_quality, set_profiler_mirrors_enabled, set_rt_reflections_enabled,
+    set_taa_enabled, taa_enabled,
 };
 
 const HISTORY_LEN: usize = 120;
@@ -381,6 +382,7 @@ fn blend_peak_metrics(dst: &mut FrameMetrics, src: &FrameMetrics, decay_alpha: f
     dg.phys_width = sg.phys_width;
     dg.phys_height = sg.phys_height;
     dg.msaa_samples = sg.msaa_samples;
+    dg.taa_active = sg.taa_active;
     dg.rt_active = sg.rt_active;
     dg.hdr_active = sg.hdr_active;
     dg.shadow_draws = sg.shadow_draws;
@@ -428,6 +430,7 @@ fn blend_peak_metrics(dst: &mut FrameMetrics, src: &FrameMetrics, decay_alpha: f
     peak_step_f64(&mut dg.main_particles_ms, sg.main_particles_ms, decay_alpha);
     peak_step_f64(&mut dg.main_other_ms, sg.main_other_ms, decay_alpha);
     peak_step_f64(&mut dg.post_process_ms, sg.post_process_ms, decay_alpha);
+    peak_step_f64(&mut dg.post_taa_ms, sg.post_taa_ms, decay_alpha);
     peak_step_f64(&mut dg.post_depth_ms, sg.post_depth_ms, decay_alpha);
     peak_step_f64(&mut dg.post_eye_adapt_ms, sg.post_eye_adapt_ms, decay_alpha);
     peak_step_f64(&mut dg.post_bloom_ms, sg.post_bloom_ms, decay_alpha);
@@ -550,6 +553,7 @@ fn blend_metrics(dst: &mut FrameMetrics, src: &FrameMetrics, a: f64) {
     dg.phys_width = sg.phys_width;
     dg.phys_height = sg.phys_height;
     dg.msaa_samples = sg.msaa_samples;
+    dg.taa_active = sg.taa_active;
     dg.rt_active = sg.rt_active;
     dg.hdr_active = sg.hdr_active;
     dg.shadow_draws = sg.shadow_draws;
@@ -593,6 +597,7 @@ fn blend_metrics(dst: &mut FrameMetrics, src: &FrameMetrics, a: f64) {
     lerp_f64(&mut dg.main_particles_ms, sg.main_particles_ms, a);
     lerp_f64(&mut dg.main_other_ms, sg.main_other_ms, a);
     lerp_f64(&mut dg.post_process_ms, sg.post_process_ms, a);
+    lerp_f64(&mut dg.post_taa_ms, sg.post_taa_ms, a);
     lerp_f64(&mut dg.post_depth_ms, sg.post_depth_ms, a);
     lerp_f64(&mut dg.post_eye_adapt_ms, sg.post_eye_adapt_ms, a);
     lerp_f64(&mut dg.post_bloom_ms, sg.post_bloom_ms, a);
@@ -643,6 +648,7 @@ fn peak_metrics(history: &VecDeque<FrameMetrics>, fallback: &FrameMetrics) -> Fr
         og.main_particles_ms = og.main_particles_ms.max(sg.main_particles_ms);
         og.main_other_ms = og.main_other_ms.max(sg.main_other_ms);
         og.post_process_ms = og.post_process_ms.max(sg.post_process_ms);
+        og.post_taa_ms = og.post_taa_ms.max(sg.post_taa_ms);
         og.post_depth_ms = og.post_depth_ms.max(sg.post_depth_ms);
         og.post_eye_adapt_ms = og.post_eye_adapt_ms.max(sg.post_eye_adapt_ms);
         og.post_bloom_ms = og.post_bloom_ms.max(sg.post_bloom_ms);
@@ -1052,6 +1058,18 @@ fn build_slices(m: &FrameMetrics, tab: PerfTab, node: DrillNode, sort_desc: bool
             );
         }
         (PerfTab::Gpu, DrillNode::GpuPostFx) => {
+            push_nonzero(
+                &mut out,
+                PerfSlice {
+                    id: "taa",
+                    label: "TAA (Anti-aliasing)",
+                    ms: g.post_taa_ms,
+                    color: c_hex(14, 165, 233),
+                    draws: None,
+                    tris: None,
+                    drill: None,
+                },
+            );
             push_nonzero(
                 &mut out,
                 PerfSlice {
@@ -2028,7 +2046,7 @@ pub fn tick_and_draw() -> bool {
         // Live A/B Toggles bar
         let tb_y = py + 298.0;
         let tb_gap = 6.0;
-        let tb_w = (iw - tb_gap * 3.0) / 4.0;
+        let tb_w = (iw - tb_gap * 4.0) / 5.0;
 
         let rt_sup = rt_supported();
         let rt_on = rt_sup && rt_reflections_enabled();
@@ -2039,20 +2057,37 @@ pub fn tick_and_draw() -> bool {
         } else {
             "RT: OFF"
         };
-        if draw_btn(ix, tb_y, tb_w, 22.0, rt_lbl, rt_on, magenta, 10.5, mx, my, clicked) && rt_sup {
+        if draw_btn(ix, tb_y, tb_w, 22.0, rt_lbl, rt_on, magenta, 10.0, mx, my, clicked) && rt_sup {
             set_rt_reflections_enabled(!rt_on);
+        }
+
+        let taa_on = taa_enabled();
+        if draw_btn(
+            ix + (tb_w + tb_gap),
+            tb_y,
+            tb_w,
+            22.0,
+            if taa_on { "TAA: ON" } else { "TAA: OFF" },
+            taa_on,
+            cyan,
+            10.0,
+            mx,
+            my,
+            clicked,
+        ) {
+            set_taa_enabled(!taa_on);
         }
 
         let fx_on = lens_effects_enabled();
         if draw_btn(
-            ix + (tb_w + tb_gap),
+            ix + (tb_w + tb_gap) * 2.0,
             tb_y,
             tb_w,
             22.0,
             if fx_on { "PostFX: ON" } else { "PostFX: OFF" },
             fx_on,
             c_hex(52, 211, 153),
-            10.5,
+            10.0,
             mx,
             my,
             clicked,
@@ -2062,14 +2097,14 @@ pub fn tick_and_draw() -> bool {
 
         let mir_on = profiler_mirrors_enabled();
         if draw_btn(
-            ix + (tb_w + tb_gap) * 2.0,
+            ix + (tb_w + tb_gap) * 3.0,
             tb_y,
             tb_w,
             22.0,
             if mir_on { "Rétros: ON" } else { "Rétros: OFF" },
             mir_on,
             c_hex(44, 224, 208),
-            10.5,
+            10.0,
             mx,
             my,
             clicked,
@@ -2084,14 +2119,14 @@ pub fn tick_and_draw() -> bool {
             ParticleQuality::Ultra => "Part: Ultra",
         };
         if draw_btn(
-            ix + (tb_w + tb_gap) * 3.0,
+            ix + (tb_w + tb_gap) * 4.0,
             tb_y,
             tb_w,
             22.0,
             pq_lbl,
             true,
             orange,
-            10.5,
+            10.0,
             mx,
             my,
             clicked,
@@ -2194,14 +2229,21 @@ pub fn tick_and_draw() -> bool {
         // Hardware Footer
         let g = &metrics.gpu;
         let short_gpu = clamp_label(&adapter_info.1, 28);
+        let aa_tag = if g.taa_active {
+            "TAA".to_owned()
+        } else if g.msaa_samples > 1 {
+            format!("MSAA {}×", g.msaa_samples)
+        } else {
+            "AA: OFF".to_owned()
+        };
         let hdr_tag = if g.hdr_active { "HDR" } else { "SDR" };
         let footer = format!(
-            "{} · {} · {}×{} · MSAA {}× · {} · {}d {} tris (RT {}d)",
+            "{} · {} · {}×{} · {} · {} · {}d {} tris (RT {}d)",
             adapter_info.0,
             short_gpu,
             g.phys_width,
             g.phys_height,
-            g.msaa_samples.max(1),
+            aa_tag,
             hdr_tag,
             g.main_draws + g.shadow_draws + g.mirror_draws,
             format_tris(g.main_tris + g.shadow_tris + g.mirror_tris),
@@ -2447,7 +2489,8 @@ mod tests {
                 main_effects_ms: 0.1,
                 main_particles_ms: 0.1,
                 main_other_ms: 0.0,
-                post_process_ms: 0.8,
+                post_process_ms: 0.95,
+                post_taa_ms: 0.15,
                 post_depth_ms: 0.1,
                 post_eye_adapt_ms: 0.1,
                 post_bloom_ms: 0.2,

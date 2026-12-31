@@ -3,7 +3,7 @@ use super::super::types::Vec3;
 use super::profiler::{GpuProfiler, ProfileSpanKind};
 use super::{
     BloomUniforms, EyeAdaptUniforms, GpuState, LensUniforms, RecordedPass, ScenePostUniforms,
-    TonemapUniforms,
+    TaaUniforms, TonemapUniforms,
 };
 
 impl GpuState {
@@ -44,6 +44,85 @@ impl GpuState {
         let out_h = self.surface.output_target.height;
         let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
         let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
+
+        // 0. Temporal Anti-Aliasing resolve (scene_hdr + taa_history + velocity + depth -> resolved_hdr)
+        let mut rcas_strength = 0.0_f32;
+        if pass.taa_eligible {
+            let cut_taa = pass.lens_params.camera_cut
+                || self.post.prev_camera_profile != Some(pass.lens_params.profile);
+            let taa_reset = !self.post.taa_history_valid
+                || cut_taa
+                || self.post.prev_camera_vp.is_none();
+            let taa_u = TaaUniforms {
+                params0: [
+                    1.0 / (out_w.max(1) as f32),
+                    1.0 / (out_h.max(1) as f32),
+                    if taa_reset { 1.0 } else { 0.0 },
+                    0.92,
+                ],
+                params1: [
+                    pass.jitter_uv[0],
+                    pass.jitter_uv[1],
+                    1.0,
+                    self.post.taa_frame_index as f32,
+                ],
+            };
+            super::stage_write_buffer(
+                &mut self.staging.belt,
+                encoder,
+                &self.post.taa_uniform_buf,
+                0,
+                bytemuck::bytes_of(&taa_u),
+            );
+            let ts_writes = profiler
+                .as_mut()
+                .and_then(|p| p.alloc_span(ProfileSpanKind::PostTaa));
+            let mut taapass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa-resolve-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets_3d.resolved_hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: ts_writes,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            taapass.set_pipeline(&gpu_3d.pipelines.pipeline_taa);
+            taapass.set_bind_group(0, &targets_3d.taa_bg, &[]);
+            taapass.draw(0..3, 0..1);
+            drop(taapass);
+
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &targets_3d.resolved_hdr,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &targets_3d.taa_history,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: out_w,
+                    height: out_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.post.taa_history_valid = true;
+            self.post.taa_frame_index = self.post.taa_frame_index.wrapping_add(1);
+            rcas_strength = 0.30;
+        } else if is_fullscreen_scene {
+            self.post.taa_history_valid = false;
+        }
 
         if run_post {
             let lp = pass.lens_params;
@@ -583,6 +662,11 @@ impl GpuState {
                 tonemap_use_post_hdr = true;
             }
 
+            let tm_rcas = if pass.taa_eligible {
+                if run_dof { 0.10 } else { rcas_strength }
+            } else {
+                0.0
+            };
             let tm_u = TonemapUniforms {
                 params: [
                     self.hdr.scene_paper_white_scale,
@@ -602,7 +686,7 @@ impl GpuState {
                     } else {
                         0.0
                     },
-                    0.0,
+                    tm_rcas,
                     0.0,
                     0.0,
                 ],
@@ -625,7 +709,8 @@ impl GpuState {
             };
         } else if !overlay {
             // Non-post-processed scene pass (lens effects disabled or reduced viewport):
-            // reset tonemap post_params so previous fullscreen settings cannot leak.
+            // reset tonemap post_params so previous fullscreen settings cannot leak,
+            // while preserving RCAS & prev_camera_vp for TAA.
             let tm_u = TonemapUniforms {
                 params: [
                     self.hdr.scene_paper_white_scale,
@@ -634,7 +719,7 @@ impl GpuState {
                     0.0,
                 ],
                 post_params: [0.0; 4],
-                post_params2: [0.0; 4],
+                post_params2: [0.0, rcas_strength, 0.0, 0.0],
             };
             super::stage_write_buffer(
                 &mut self.staging.belt,
@@ -644,7 +729,8 @@ impl GpuState {
                 bytemuck::bytes_of(&tm_u),
             );
             if is_fullscreen_scene {
-                self.post.prev_camera_vp = None;
+                self.post.prev_camera_vp = Some(pass.camera_vp);
+                self.post.prev_camera_profile = Some(pass.lens_params.profile);
             }
         }
 

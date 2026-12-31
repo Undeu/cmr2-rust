@@ -533,10 +533,22 @@ impl GpuParticleSystem {
         let make_rp = |label: &str,
                        vs_entry: &str,
                        fs_entry: &str,
-                       sample_count: u32,
+                       with_velocity_mrt: bool,
                        blend: Option<wgpu::BlendState>,
                        depth_write: bool,
                        cull_mode: Option<wgpu::Face>| {
+            let color_target = Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba16Float,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            });
+            let vel_target = Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rg16Float,
+                blend: None,
+                write_mask: wgpu::ColorWrites::empty(),
+            });
+            let mrt_targets = [color_target.clone(), vel_target];
+            let single_targets = [color_target];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&rp_layout),
@@ -549,11 +561,11 @@ impl GpuParticleSystem {
                 fragment: Some(wgpu::FragmentState {
                     module: &render_shader,
                     entry_point: Some(fs_entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: if with_velocity_mrt {
+                        &mrt_targets
+                    } else {
+                        &single_targets
+                    },
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -570,7 +582,7 @@ impl GpuParticleSystem {
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: sample_count,
+                    count: 1,
                     mask: !0,
                     alpha_to_coverage_enabled: false,
                 },
@@ -579,11 +591,12 @@ impl GpuParticleSystem {
             })
         };
 
+        let _ = hdr_msaa_samples;
         let rp_opaque_main = make_rp(
             "particles-opaque-main",
             "vs_opaque",
-            "fs_opaque",
-            hdr_msaa_samples,
+            "fs_opaque_mrt",
+            true,
             None,
             true,
             Some(wgpu::Face::Back),
@@ -591,8 +604,8 @@ impl GpuParticleSystem {
         let rp_translucent_main = make_rp(
             "particles-translucent-main",
             "vs_translucent",
-            "fs_translucent",
-            hdr_msaa_samples,
+            "fs_translucent_mrt",
+            true,
             Some(premul_blend),
             false,
             None,
@@ -601,7 +614,7 @@ impl GpuParticleSystem {
             "particles-opaque-mirror",
             "vs_opaque",
             "fs_opaque",
-            1,
+            false,
             None,
             true,
             Some(wgpu::Face::Back),
@@ -610,7 +623,7 @@ impl GpuParticleSystem {
             "particles-translucent-mirror",
             "vs_translucent",
             "fs_translucent",
-            1,
+            false,
             Some(premul_blend),
             false,
             None,
