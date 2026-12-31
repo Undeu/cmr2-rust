@@ -257,6 +257,67 @@ pub(super) struct GpuParticleSystem {
     pending_frame: Option<GpuParticleFrame>,
     needs_initial_reset: bool,
     last_render_ub_params: Option<(u32, u32, u32)>,
+    activity: ParticleActivityTracker,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ParticleActivityTracker {
+    active_particles_ttl: f32,
+    splash_particles_ttl: f32,
+    lens_splash_ttl: f32,
+    idle_cleared: bool,
+}
+
+impl ParticleActivityTracker {
+    fn reset(&mut self, idle_cleared: bool) {
+        self.active_particles_ttl = 0.0;
+        self.splash_particles_ttl = 0.0;
+        self.lens_splash_ttl = 0.0;
+        self.idle_cleared = idle_cleared;
+    }
+
+    fn has_active_lens_splashes(&self) -> bool {
+        self.lens_splash_ttl > 0.0
+    }
+
+    /// Updates TTLs for the current frame before deciding whether to run compute.
+    /// Returns `true` if `cs_sim` must run this frame.
+    fn begin_step(
+        &mut self,
+        emitters: &[GpuSpawnEmitter],
+        allow_splash: bool,
+        is_cockpit: bool,
+    ) -> bool {
+        for em in emitters {
+            let life_max = em.params_a[3].max(0.1);
+            self.active_particles_ttl = self.active_particles_ttl.max(life_max + 0.15);
+            let kind = em.params_b[1].to_bits() & 0xF;
+            if matches!(
+                kind,
+                PARTICLE_KIND_WATER_DROP | PARTICLE_KIND_MUD_WATER_DROP | PARTICLE_KIND_MUD_CLUMP
+            ) {
+                self.splash_particles_ttl = self.splash_particles_ttl.max(life_max + 0.15);
+            }
+        }
+        if !emitters.is_empty() {
+            self.idle_cleared = false;
+        }
+        if is_cockpit {
+            self.lens_splash_ttl = 0.0;
+        } else if allow_splash && self.splash_particles_ttl > 0.0 {
+            // Max lens splash lifetime in particles_sim.wgsl is 3.2s (mud) + safety margin.
+            self.lens_splash_ttl = self.lens_splash_ttl.max(3.35);
+        }
+        !emitters.is_empty() || self.active_particles_ttl > 0.0 || self.lens_splash_ttl > 0.0
+    }
+
+    fn finish_step(&mut self, dt: f32, allow_splash: bool, is_cockpit: bool) {
+        self.active_particles_ttl = (self.active_particles_ttl - dt).max(0.0);
+        self.splash_particles_ttl = (self.splash_particles_ttl - dt).max(0.0);
+        if !is_cockpit && !(allow_splash && self.splash_particles_ttl > 0.0) {
+            self.lens_splash_ttl = (self.lens_splash_ttl - dt).max(0.0);
+        }
+    }
 }
 
 impl GpuParticleSystem {
@@ -761,6 +822,7 @@ impl GpuParticleSystem {
             pending_frame: None,
             needs_initial_reset: true,
             last_render_ub_params: None,
+            activity: ParticleActivityTracker::default(),
         }
     }
 
@@ -943,11 +1005,17 @@ impl GpuParticleSystem {
         self.render_bg_mirror = rbm;
         self.needs_initial_reset = true;
         self.last_render_ub_params = None;
+        self.activity.reset(false);
+    }
+
+    pub(super) fn has_active_lens_splashes(&self) -> bool {
+        self.activity.has_active_lens_splashes()
     }
 
     pub(super) fn queue_reset(&mut self) {
         self.needs_initial_reset = true;
         self.pending_frame = None;
+        self.activity.reset(false);
     }
 
     pub(super) fn queue_frame(&mut self, frame: GpuParticleFrame) {
@@ -1021,6 +1089,7 @@ impl GpuParticleSystem {
                 cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
                 cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
                 self.needs_initial_reset = false;
+                self.activity.reset(true);
             }
             return;
         };
@@ -1074,6 +1143,59 @@ impl GpuParticleSystem {
         frame.uniforms.counts[2] = frame.uniforms.counts[2].min(MAX_GPU_WAKE_NODES as u32);
         frame.uniforms.counts[3] = frame.uniforms.counts[3].min(MAX_GPU_OBSTACLES as u32);
 
+        let flags = frame.uniforms.dt_time_flags[3].to_bits();
+        let allow_splash = (flags & PARTICLE_SIM_FLAG_ALLOW_LENS_SPLASH) != 0;
+        let is_cockpit = frame.uniforms.camera_fwd[3] > 0.5;
+        if do_reset {
+            self.activity.reset(false);
+        }
+        let sim_needed = !is_paused
+            && self
+                .activity
+                .begin_step(&frame.emitters[..emitter_count], allow_splash, is_cockpit);
+
+        if !is_paused && !sim_needed {
+            if do_reset {
+                super::stage_write_buffer(
+                    belt,
+                    encoder,
+                    &self.sim_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&frame.uniforms),
+                );
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("particles-reset-only"),
+                    timestamp_writes: ts_writes,
+                });
+                cpass.set_pipeline(&self.cs_reset);
+                cpass.set_bind_group(0, &self.sim_uniform_bg, &[]);
+                cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
+                cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
+                self.needs_initial_reset = false;
+                self.activity.reset(true);
+                return;
+            }
+            if !self.activity.idle_cleared {
+                super::stage_write_buffer(
+                    belt,
+                    encoder,
+                    &self.sim_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&frame.uniforms),
+                );
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("particles-idle-clear-args"),
+                    timestamp_writes: ts_writes,
+                });
+                cpass.set_pipeline(&self.cs_clear_args);
+                cpass.set_bind_group(0, &self.sim_uniform_bg, &[]);
+                cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
+                cpass.dispatch_workgroups(1, 1, 1);
+                self.activity.idle_cleared = true;
+            }
+            return;
+        }
+
         super::stage_write_buffer(
             belt,
             encoder,
@@ -1102,6 +1224,9 @@ impl GpuParticleSystem {
                 cpass.set_bind_group(2, &self.sim_rw_bg, &[]);
                 cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
                 self.needs_initial_reset = false;
+                if is_paused {
+                    self.activity.reset(true);
+                }
             }
             if !is_paused && emitter_count > 0 {
                 cpass.set_pipeline(&self.cs_spawn);
@@ -1121,6 +1246,7 @@ impl GpuParticleSystem {
             cpass.dispatch_workgroups(1, 1, 1);
             cpass.set_pipeline(&self.cs_sim);
             cpass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
+            self.activity.finish_step(dt, allow_splash, is_cockpit);
         }
     }
 
@@ -1164,5 +1290,71 @@ impl GpuParticleSystem {
     #[allow(dead_code)]
     pub(super) fn layouts(&self) -> (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout) {
         (&self.sim_uniform_layout, &self.render_layout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_emitter(kind: u32, life_max: f32) -> GpuSpawnEmitter {
+        let mut em = GpuSpawnEmitter::default();
+        em.params_a[3] = life_max;
+        em.params_b[1] = f32::from_bits(pack_particle_meta(kind, 0.2, 0.5, 1));
+        em
+    }
+
+    #[test]
+    fn dry_gravel_never_triggers_lens_splashes_and_goes_idle() {
+        let mut tr = ParticleActivityTracker::default();
+        let gravel = [make_emitter(PARTICLE_KIND_GRAVEL, 0.4)];
+        assert!(tr.begin_step(&gravel, true, false));
+        assert!(!tr.has_active_lens_splashes());
+        tr.finish_step(0.1, true, false);
+        assert!(!tr.has_active_lens_splashes());
+
+        // Step past life_max + 0.15s margin
+        for _ in 0..6 {
+            assert!(tr.begin_step(&[], true, false));
+            tr.finish_step(0.1, true, false);
+        }
+        assert!(!tr.begin_step(&[], true, false));
+        assert!(!tr.has_active_lens_splashes());
+    }
+
+    #[test]
+    fn water_and_mud_keep_lens_splashes_alive_until_ttl_expires_or_cockpit() {
+        let mut tr = ParticleActivityTracker::default();
+        let mud = [make_emitter(PARTICLE_KIND_MUD_CLUMP, 0.5)];
+        assert!(tr.begin_step(&mud, true, false));
+        assert!(tr.has_active_lens_splashes());
+        tr.finish_step(0.1, true, false);
+        assert!(tr.has_active_lens_splashes());
+
+        // Cockpit clears active lens splashes immediately.
+        tr.begin_step(&[], false, true);
+        assert!(!tr.has_active_lens_splashes());
+
+        // Exterior water emission keeps lens splashes alive for at least 3.35s after splash particles end.
+        let mut tr2 = ParticleActivityTracker::default();
+        let water = [make_emitter(PARTICLE_KIND_WATER_DROP, 0.2)];
+        assert!(tr2.begin_step(&water, true, false));
+        tr2.finish_step(0.1, true, false);
+        // Drain splash_particles_ttl (0.35s total) while lens_splash_ttl refreshes to 3.35s.
+        for _ in 0..3 {
+            assert!(tr2.begin_step(&[], true, false));
+            tr2.finish_step(0.1, true, false);
+        }
+        assert!(tr2.splash_particles_ttl <= 0.001);
+        assert!(tr2.has_active_lens_splashes());
+        // Advance 3.2s: still alive.
+        assert!(tr2.begin_step(&[], true, false));
+        tr2.finish_step(3.2, true, false);
+        assert!(tr2.has_active_lens_splashes());
+        // Advance another 0.2s: expired and idle.
+        assert!(tr2.begin_step(&[], true, false));
+        tr2.finish_step(0.2, true, false);
+        assert!(!tr2.has_active_lens_splashes());
+        assert!(!tr2.begin_step(&[], true, false));
     }
 }

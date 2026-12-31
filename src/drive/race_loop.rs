@@ -939,6 +939,16 @@ pub(super) fn render_race_frame(
         &session.audio_fx.particles,
     );
     let render_shadows_ms = t_shadows_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+    let camera = Camera3D {
+        position: camera_eye,
+        target,
+        up,
+        fovy,
+        z_near,
+        z_far: view_distance.camera_z_far(),
+        ..Default::default()
+    };
+    let camera_vp = camera.matrix();
     let t_mirrors_start = perf_open.then(Instant::now);
     if mirrors_enabled {
         if !paused {
@@ -954,21 +964,13 @@ pub(super) fn render_race_frame(
             &session.audio_fx.particles,
             view_distance,
             cockpit_view,
+            camera_vp,
+            (phys_w, phys_h),
         );
     }
     let render_mirrors_ms = t_mirrors_start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     session.camera.billboard = billboard_basis(target, camera_eye);
     clear_background(session.scene.horizon_clear_color(&session.audio_fx.particles));
-    let camera = Camera3D {
-        position: camera_eye,
-        target,
-        up,
-        fovy,
-        z_near,
-        z_far: view_distance.camera_z_far(),
-        ..Default::default()
-    };
-    let camera_vp = camera.matrix();
     let mut lens_profile = if trackside_active {
         LensCameraProfile::ReplayTv
     } else if cockpit_view {

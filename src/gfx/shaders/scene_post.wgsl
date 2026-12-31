@@ -156,8 +156,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let ex_depth = u.exhaust_params.z;
     let heat_haze = u.exhaust_params.w;
 
-    let center_d = load_depth(uv, dims);
-    let center_z = linear_depth(center_d, z_near, z_far);
+    let need_full_depth = dof_strength > 0.001 || (motion_blur > 0.001 && has_prev_vp > 0.5);
+    var center_d = 1.0;
+    var center_z = z_far;
+    if (need_full_depth) {
+        center_d = load_depth(uv, dims);
+        center_z = linear_depth(center_d, z_near, z_far);
+    }
 
     var sample_uv = uv;
     var drop_spec = 0.0;
@@ -170,12 +175,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let plume_center = ex_uv + vec2<f32>(0.0, -0.042 * scale);
         let rel = (uv - plume_center) * vec2<f32>(aspect, 1.0) / (vec2<f32>(0.055, 0.085) * scale);
         let r2 = dot(rel, rel);
-        if (r2 < 1.0 && center_d >= ex_depth - 0.015) {
-            let env = pow(1.0 - r2, 1.7);
-            let w1 = sin(uv.y * 140.0 + time * 19.0 + uv.x * 45.0);
-            let w2 = cos(uv.x * 185.0 - time * 15.0 + uv.y * 70.0);
-            let warp = vec2<f32>(w1 * 0.7 + w2 * 0.3, w2 * 0.6 - w1 * 0.4) * (0.0028 * env * heat_haze * min(scale, 1.35));
-            sample_uv = clamp(sample_uv + warp, vec2<f32>(0.001), vec2<f32>(0.999));
+        if (r2 < 1.0) {
+            let ex_center_d = select(load_depth(uv, dims), center_d, need_full_depth);
+            if (ex_center_d >= ex_depth - 0.015) {
+                let env = pow(1.0 - r2, 1.7);
+                let w1 = sin(uv.y * 140.0 + time * 19.0 + uv.x * 45.0);
+                let w2 = cos(uv.x * 185.0 - time * 15.0 + uv.y * 70.0);
+                let warp = vec2<f32>(w1 * 0.7 + w2 * 0.3, w2 * 0.6 - w1 * 0.4) * (0.0028 * env * heat_haze * min(scale, 1.35));
+                sample_uv = clamp(sample_uv + warp, vec2<f32>(0.001), vec2<f32>(0.999));
+            }
         }
     }
 

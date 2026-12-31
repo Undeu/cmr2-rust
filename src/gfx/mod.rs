@@ -669,6 +669,22 @@ pub fn lens_effects_enabled() -> bool {
     })
 }
 
+pub fn lens_effects_active() -> bool {
+    GFX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|s| s.gpu.lens_effects_active())
+    })
+}
+
+pub fn set_rt_headlights_allowed(allowed: bool) {
+    GFX.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.gpu.set_rt_headlights_allowed(allowed);
+        }
+    });
+}
+
 pub fn profiler_mirrors_enabled() -> bool {
     GFX.with(|cell| {
         cell.borrow()

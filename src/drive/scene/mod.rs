@@ -121,8 +121,8 @@ pub(in crate::drive) struct Scene {
     pub rain_surfaces: Vec<Vec3>,
     pub exhaust_position: Option<Vec3>,
     pub exhaust_direction: Vec3,
-    terrain: Vec<StaticMesh>,
-    terrain_cutout: Vec<StaticMesh>,
+    terrain: Vec<TerrainChunk>,
+    terrain_cutout: Vec<TerrainChunk>,
     sky: SkyRender,
     stage: Option<Stage>,
     backdrop_center: Vec3,
@@ -905,14 +905,18 @@ impl Scene {
                 gl_use_material(&self.solid);
                 self.solid
                     .set_alpha_mode(Alpha::Opaque);
-                for mesh in &self.terrain {
-                    draw_static_mesh(mesh);
+                for chunk in &self.terrain {
+                    if aabb_casts_into_cascade(chunk.min, chunk.max, c_center, half_extent, sun) {
+                        draw_static_mesh(&chunk.mesh);
+                    }
                 }
 
                 self.solid
                     .set_alpha_mode(Alpha::Mask);
-                for mesh in &self.terrain_cutout {
-                    draw_static_mesh(mesh);
+                for chunk in &self.terrain_cutout {
+                    if aabb_casts_into_cascade(chunk.min, chunk.max, c_center, half_extent, sun) {
+                        draw_static_mesh(&chunk.mesh);
+                    }
                 }
                 for batch in self.scenery_front.iter().chain(&self.scenery_double) {
                     let moved = batch.has_moved_prop(&self.prop_transforms);
@@ -975,7 +979,10 @@ impl Scene {
 
         // Layer 2: projective headlight shadow map used by volumetric beams (both RT and non-RT)
         // and by surface shadows when RT ray queries are inactive.
-        if lights_on {
+        let need_headlight_shadow_map = lights_on
+            && (!crate::gfx::rt_active()
+                || (crate::gfx::lens_effects_active() && self.frame_lighting.car_light_aux > 0.003));
+        if need_headlight_shadow_map {
             let left_pos = pose.position + pose.rotation * self.vehicle_lights.rig.left_beam_pos;
             let right_pos = pose.position + pose.rotation * self.vehicle_lights.rig.right_beam_pos;
             let head_dir = (pose.rotation * vec3(0.0, -0.055, 1.0)).normalize_or_zero();
@@ -985,6 +992,7 @@ impl Scene {
             self.headlight_shadow_vp = hl_vp;
             self.headlight_shadow_active = true;
 
+            let hl_frustum = Frustum::from_view_proj(hl_vp);
             let hl_billboard = BillboardBasis::new(head_dir);
             begin_shadow_pass(
                 2,
@@ -994,14 +1002,17 @@ impl Scene {
             );
             gl_use_material(&self.solid);
             self.solid.set_alpha_mode(Alpha::Opaque);
-            for mesh in &self.terrain {
-                draw_static_mesh(mesh);
+            for chunk in &self.terrain {
+                if hl_frustum.intersects_aabb(chunk.min, chunk.max) {
+                    draw_static_mesh(&chunk.mesh);
+                }
             }
             self.solid.set_alpha_mode(Alpha::Mask);
-            for mesh in &self.terrain_cutout {
-                draw_static_mesh(mesh);
+            for chunk in &self.terrain_cutout {
+                if hl_frustum.intersects_aabb(chunk.min, chunk.max) {
+                    draw_static_mesh(&chunk.mesh);
+                }
             }
-            let hl_frustum = Frustum::from_view_proj(hl_vp);
             for batch in self.scenery_front.iter().chain(&self.scenery_double) {
                 let moved = batch.has_moved_prop(&self.prop_transforms);
                 let (bmin, bmax) = if moved {
@@ -1201,6 +1212,7 @@ impl Scene {
         lighting
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_mirrors(
         &mut self,
         car: &Car,
@@ -1210,6 +1222,8 @@ impl Scene {
         effects: &Effects,
         view_distance: ViewDistance,
         include_center: bool,
+        main_vp: Mat4,
+        phys_size: (f32, f32),
     ) {
         set_lighting(self.frame_lighting);
         let plans = self.mirrors.prepare_plans(
@@ -1218,10 +1232,12 @@ impl Scene {
             &self.panels,
             view_distance,
             include_center,
+            main_vp,
+            phys_size,
         );
         let mirror_fog = view_distance.mirror_fog_range();
         let marks_distance = view_distance.marks_distance();
-        if !plans.is_empty() {
+        if plans.iter().any(|(_, p)| p.viewport_w >= 96) {
             let rear_dir = -(car.pose().rotation * Vec3::Z);
             self.effects.prepare_mirror_smoke(
                 effects,
@@ -1232,7 +1248,9 @@ impl Scene {
             );
         }
         for (idx, plan) in plans {
-            let rt = self.mirrors.mirrors[idx].render_target.clone();
+            let mirror = &self.mirrors.mirrors[idx];
+            let rt = mirror.render_target.clone();
+            let sub_vp = plan.viewport_w < mirror.rt_width || plan.viewport_h < mirror.rt_height;
             let mirror_cam = Camera3D {
                 position: plan.eye,
                 target: plan.target,
@@ -1242,12 +1260,14 @@ impl Scene {
                 z_near: plan.z_near,
                 z_far: plan.z_far,
                 render_target: Some(rt),
+                viewport: sub_vp.then_some((0, 0, plan.viewport_w as i32, plan.viewport_h as i32)),
                 ..Default::default()
             };
             let mirror_billboard = crate::drive::billboard_basis(plan.target, plan.eye);
             let mirror_frustum = Frustum::from_view_proj(mirror_cam.matrix());
             set_camera(&mirror_cam);
             clear_background(self.horizon_clear_color(effects));
+            let scenery_dist = plan.z_far.min(180.0 * plan.res_scale.clamp(0.45, 1.0));
             self.draw_world_pass(
                 plan.eye,
                 &mirror_frustum,
@@ -1256,14 +1276,16 @@ impl Scene {
                 fraction,
                 effects,
                 mirror_fog,
-                Some(plan.z_far.min(180.0)),
+                Some(scenery_dist),
                 marks_distance,
-                true,
+                Some(plan.res_scale),
             );
-            let mirror_forward = (plan.target - plan.eye).normalize_or_zero();
-            crate::gfx::draw_gpu_particles_mirror();
-            self.effects
-                .draw_mirror_prepared(effects, plan.eye, mirror_forward, fraction);
+            if plan.viewport_w >= 96 {
+                let mirror_forward = (plan.target - plan.eye).normalize_or_zero();
+                crate::gfx::draw_gpu_particles_mirror();
+                self.effects
+                    .draw_mirror_prepared(effects, plan.eye, mirror_forward, fraction);
+            }
         }
         set_default_camera();
     }
@@ -1371,8 +1393,23 @@ impl Scene {
         fog_range: [f32; 2],
         scenery_distance: Option<f32>,
         marks_distance: f32,
-        mirror_lod: bool,
+        mirror_lod_scale: Option<f32>,
     ) {
+        let is_mirror = mirror_lod_scale.is_some();
+        let headlights = (!is_mirror
+            && self.frame_lighting.car_headlight_l_intensity
+                + self.frame_lighting.car_headlight_r_intensity
+                > 0.001)
+            .then(|| {
+                let origin = (self.frame_lighting.car_headlight_l_pos
+                    + self.frame_lighting.car_headlight_r_pos)
+                    * 0.5;
+                let dir = (self.frame_lighting.car_headlight_l_dir
+                    + self.frame_lighting.car_headlight_r_dir)
+                    .normalize_or_zero();
+                let base_range = self.frame_lighting.car_headlight_range.max(1.0);
+                (origin, dir, base_range, base_range * 2.4)
+            });
         let sun_elev = self
             .atmosphere_cache
             .as_ref()
@@ -1392,6 +1429,7 @@ impl Scene {
         gl_use_material(&self.solid);
         let horizon_active = !self.sky.horizon_meshes.is_empty();
         if !horizon_active {
+            crate::gfx::set_rt_headlights_allowed(true);
             draw_plane(
                 self.backdrop_center,
                 self.backdrop_size,
@@ -1399,20 +1437,37 @@ impl Scene {
                 self.backdrop_color,
             );
         }
-        for mesh in &self.terrain {
-            draw_static_mesh(mesh);
+        for chunk in &self.terrain {
+            if !frustum.intersects_aabb(chunk.min, chunk.max) {
+                continue;
+            }
+            if let Some((hl_origin, hl_dir, base_range, _)) = headlights {
+                crate::gfx::set_rt_headlights_allowed(aabb_in_headlight_reach(
+                    chunk.min, chunk.max, hl_origin, hl_dir, base_range,
+                ));
+            }
+            draw_static_mesh(&chunk.mesh);
         }
         self.solid.set_terrain_wetness(0.0_f32);
         if !self.terrain_cutout.is_empty() {
             self.solid
                 .set_alpha_mode(Alpha::Mask);
-            for mesh in &self.terrain_cutout {
-                draw_static_mesh(mesh);
+            for chunk in &self.terrain_cutout {
+                if !frustum.intersects_aabb(chunk.min, chunk.max) {
+                    continue;
+                }
+                if let Some((hl_origin, hl_dir, base_range, _)) = headlights {
+                    crate::gfx::set_rt_headlights_allowed(aabb_in_headlight_reach(
+                        chunk.min, chunk.max, hl_origin, hl_dir, base_range,
+                    ));
+                }
+                draw_static_mesh(&chunk.mesh);
             }
             self.solid
                 .set_alpha_mode(Alpha::Opaque);
         }
-        if !mirror_lod {
+        if !is_mirror {
+            crate::gfx::set_rt_headlights_allowed(true);
             self.effects.draw_marks(effects, eye, marks_distance);
         }
 
@@ -1434,7 +1489,8 @@ impl Scene {
                 eye.xz(),
                 scenery_distance,
                 frustum,
-                mirror_lod,
+                mirror_lod_scale,
+                headlights,
             );
         }
 
@@ -1450,9 +1506,11 @@ impl Scene {
                 eye.xz(),
                 scenery_distance,
                 frustum,
-                mirror_lod,
+                mirror_lod_scale,
+                headlights,
             );
         }
+        crate::gfx::set_rt_headlights_allowed(true);
         if !self.cloth_banners.is_empty()
             && let Some(sim) = &self.banner_sim
         {
@@ -1524,7 +1582,7 @@ impl Scene {
             view_distance.fog_range(),
             view_distance.scenery_distance(),
             view_distance.marks_distance(),
-            false,
+            None,
         );
 
         crate::gfx::set_gpu_profile_scope(crate::gfx::SceneGpuScope::Vehicle);

@@ -11,6 +11,58 @@ use glam::Vec3Swizzles;
 use super::car_mesh::car_image;
 
 pub(super) const DYNAMIC_SCENERY_BATCH: usize = 3_000;
+pub(super) const TERRAIN_CHUNK_SIZE: f32 = 96.0;
+
+pub(super) struct TerrainChunk {
+    pub(super) mesh: StaticMesh,
+    pub(super) min: Vec3,
+    pub(super) max: Vec3,
+}
+
+#[inline]
+pub(super) fn aabb_in_headlight_reach(
+    min: Vec3,
+    max: Vec3,
+    origin: Vec3,
+    dir: Vec3,
+    range: f32,
+) -> bool {
+    let closest = origin.clamp(min, max);
+    let r = range + 4.0;
+    if closest.distance_squared(origin) > r * r {
+        return false;
+    }
+    let fx = if dir.x >= 0.0 { max.x } else { min.x };
+    let fy = if dir.y >= 0.0 { max.y } else { min.y };
+    let fz = if dir.z >= 0.0 { max.z } else { min.z };
+    (vec3(fx, fy, fz) - origin).dot(dir) > 0.0
+}
+
+fn bin_terrain_triangles(
+    vertices: &[Vertex],
+) -> std::collections::BTreeMap<(i32, i32), (Vec<Vertex>, Vec3, Vec3)> {
+    let mut cells: std::collections::BTreeMap<(i32, i32), (Vec<Vertex>, Vec3, Vec3)> =
+        std::collections::BTreeMap::new();
+    let inv_size = 1.0 / TERRAIN_CHUNK_SIZE;
+    for tri in vertices.chunks_exact(3) {
+        let avg_x = (tri[0].position.x + tri[1].position.x + tri[2].position.x) * (1.0 / 3.0);
+        let avg_z = (tri[0].position.z + tri[1].position.z + tri[2].position.z) * (1.0 / 3.0);
+        let key = ((avg_x * inv_size).floor() as i32, (avg_z * inv_size).floor() as i32);
+        let entry = cells.entry(key).or_insert_with(|| {
+            (
+                Vec::new(),
+                Vec3::splat(f32::INFINITY),
+                Vec3::splat(f32::NEG_INFINITY),
+            )
+        });
+        for &v in tri {
+            entry.1 = entry.1.min(v.position);
+            entry.2 = entry.2.max(v.position);
+            entry.0.push(v);
+        }
+    }
+    cells
+}
 
 pub(super) struct Frustum {
     pub(super) planes: [Vec4; 6],
@@ -65,6 +117,7 @@ pub(super) struct SceneryBatch {
     pub(super) dynamic_min: Vec3,
     pub(super) dynamic_max: Vec3,
     pub(super) double_sided: bool,
+    pub(super) has_retro: bool,
 }
 
 pub(super) struct PropVertex {
@@ -74,11 +127,12 @@ pub(super) struct PropVertex {
     pub(super) pole_stump: bool,
 }
 
-pub(super) fn mirror_lod_culled(min: Vec3, max: Vec3, eye: Vec2) -> bool {
+pub(super) fn mirror_lod_culled(min: Vec3, max: Vec3, eye: Vec2, res_scale: f32) -> bool {
     let center = ((min + max) * 0.5).xz();
     let dist = eye.distance(center);
     let radius = (max - min).length() * 0.5;
-    dist > 25.0 && radius / dist < 0.015
+    let s = res_scale.clamp(0.20, 1.0);
+    dist > 25.0 * s.max(0.35) && radius / dist < 0.015 / s
 }
 
 #[inline]
@@ -88,14 +142,16 @@ fn aabb_is_visible(
     eye: Vec2,
     max_distance: Option<f32>,
     frustum: &Frustum,
-    mirror_lod: bool,
+    mirror_lod_scale: Option<f32>,
 ) -> bool {
     if let Some(limit) = max_distance
         && eye.distance_squared(eye.clamp(min.xz(), max.xz())) >= limit * limit
     {
         return false;
     }
-    if mirror_lod && mirror_lod_culled(min, max, eye) {
+    if let Some(res_scale) = mirror_lod_scale
+        && mirror_lod_culled(min, max, eye, res_scale)
+    {
         return false;
     }
     frustum.intersects_aabb(min, max)
@@ -160,27 +216,34 @@ impl SceneryBatch {
         eye: Vec2,
         max_distance: Option<f32>,
         frustum: &Frustum,
-        mirror_lod: bool,
+        mirror_lod_scale: Option<f32>,
+        headlights: Option<(Vec3, Vec3, f32, f32)>,
     ) {
-        if !self.update_prop_vertices(props) {
-            if !aabb_is_visible(self.min, self.max, eye, max_distance, frustum, mirror_lod) {
-                return;
-            }
+        let moved = self.update_prop_vertices(props);
+        let (bmin, bmax) = if moved {
+            (self.dynamic_min, self.dynamic_max)
+        } else {
+            (self.min, self.max)
+        };
+        if !aabb_is_visible(bmin, bmax, eye, max_distance, frustum, mirror_lod_scale) {
+            return;
+        }
+        if let Some((hl_origin, hl_dir, base_range, retro_range)) = headlights {
+            let eff_range = if self.has_retro {
+                retro_range
+            } else {
+                base_range
+            };
+            crate::gfx::set_rt_headlights_allowed(aabb_in_headlight_reach(
+                bmin, bmax, hl_origin, hl_dir, eff_range,
+            ));
+        }
+        if !moved {
             match &self.mesh {
                 SceneryMesh::Static(mesh) | SceneryMesh::Dynamic { rest: mesh, .. } => {
                     draw_static_mesh(mesh);
                 }
             }
-            return;
-        }
-        if !aabb_is_visible(
-            self.dynamic_min,
-            self.dynamic_max,
-            eye,
-            max_distance,
-            frustum,
-            mirror_lod,
-        ) {
             return;
         }
         if let SceneryMesh::Dynamic { mesh, .. } = &self.mesh {
@@ -200,19 +263,85 @@ mod mirror_lod_tests {
         assert!(mirror_lod_culled(
             vec3(-0.5, 0.0, 99.5),
             vec3(0.5, 1.0, 100.5),
-            eye
+            eye,
+            1.0
         ));
-        // Same small prop at 15m -> within 25m -> kept
+        // Same small prop at 15m -> within 25m -> kept at full scale
         assert!(!mirror_lod_culled(
             vec3(-0.5, 0.0, 14.5),
             vec3(0.5, 1.0, 15.5),
-            eye
+            eye,
+            1.0
+        ));
+        // At chase scale (0.25), small prop at 15m is culled aggressively
+        assert!(mirror_lod_culled(
+            vec3(-0.5, 0.0, 14.5),
+            vec3(0.5, 1.0, 15.5),
+            eye,
+            0.25
         ));
         // Large forest/building batch (radius ~12m) at 100m -> ratio 0.12 -> kept
         assert!(!mirror_lod_culled(
             vec3(-10.0, 0.0, 90.0),
             vec3(10.0, 10.0, 110.0),
-            eye
+            eye,
+            1.0
+        ));
+    }
+
+    #[test]
+    fn terrain_binning_preserves_all_triangles_and_exact_aabbs() {
+        let make_tri = |x: f32, z: f32| {
+            [
+                Vertex::lit(vec3(x, 1.0, z), Vec2::ZERO, WHITE, Vec3::Y),
+                Vertex::lit(vec3(x + 2.0, 2.0, z), Vec2::ZERO, WHITE, Vec3::Y),
+                Vertex::lit(vec3(x, 1.5, z + 3.0), Vec2::ZERO, WHITE, Vec3::Y),
+            ]
+        };
+        let mut verts = Vec::new();
+        verts.extend(make_tri(10.0, 10.0));
+        verts.extend(make_tri(120.0, 10.0));
+        verts.extend(make_tri(-50.0, 210.0));
+        let cells = bin_terrain_triangles(&verts);
+        assert_eq!(cells.len(), 3);
+        let total: usize = cells.values().map(|(v, _, _)| v.len()).sum();
+        assert_eq!(total, verts.len());
+        for (cv, mn, mx) in cells.values() {
+            for v in cv {
+                assert!(v.position.x >= mn.x && v.position.x <= mx.x);
+                assert!(v.position.y >= mn.y && v.position.y <= mx.y);
+                assert!(v.position.z >= mn.z && v.position.z <= mx.z);
+            }
+        }
+    }
+
+    #[test]
+    fn headlight_reach_culls_far_and_rear_aabbs() {
+        let origin = Vec3::ZERO;
+        let dir = Vec3::Z;
+        // Ahead within range -> true
+        assert!(aabb_in_headlight_reach(
+            vec3(-5.0, -1.0, 20.0),
+            vec3(5.0, 3.0, 40.0),
+            origin,
+            dir,
+            70.0
+        ));
+        // Behind camera/headlights -> false
+        assert!(!aabb_in_headlight_reach(
+            vec3(-5.0, -1.0, -30.0),
+            vec3(5.0, 3.0, -5.0),
+            origin,
+            dir,
+            70.0
+        ));
+        // Far ahead beyond range -> false
+        assert!(!aabb_in_headlight_reach(
+            vec3(-5.0, -1.0, 150.0),
+            vec3(5.0, 3.0, 220.0),
+            origin,
+            dir,
+            70.0
         ));
     }
 }
@@ -249,7 +378,7 @@ pub(super) fn backdrop_plane(ground: &[GroundMaterial]) -> (Vec3, Vec2) {
 pub(super) fn stage_meshes(
     ground: Vec<GroundMaterial>,
     mut rt: Option<&mut RtSceneBuilder>,
-) -> Result<(Vec<StaticMesh>, Vec<StaticMesh>)> {
+) -> Result<(Vec<TerrainChunk>, Vec<TerrainChunk>)> {
     let mut opaque = Vec::new();
     let mut cutout = Vec::new();
     for material in ground
@@ -272,6 +401,7 @@ pub(super) fn stage_meshes(
             })
             .collect();
         let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+        // Push once per GroundMaterial before spatial chunking to preserve RT TLAS geometry count.
         if let Some(rt) = rt.as_deref_mut() {
             rt.push_mesh(
                 &vertices,
@@ -283,11 +413,18 @@ pub(super) fn stage_meshes(
                 false,
             );
         }
-        let mesh = StaticMesh::new(&vertices, &indices, Some(texture));
-        if alpha_cutout {
-            cutout.push(mesh);
+        let target = if alpha_cutout {
+            &mut cutout
         } else {
-            opaque.push(mesh);
+            &mut opaque
+        };
+        for (cell_verts, min, max) in bin_terrain_triangles(&vertices).into_values() {
+            if cell_verts.is_empty() {
+                continue;
+            }
+            let cell_indices: Vec<u32> = (0..cell_verts.len() as u32).collect();
+            let mesh = StaticMesh::new(&cell_verts, &cell_indices, Some(texture.clone()));
+            target.push(TerrainChunk { mesh, min, max });
         }
     }
     Ok((opaque, cutout))
@@ -348,6 +485,7 @@ pub(super) fn scenery_meshes(
         let img = car_image(&material.texture)?;
         let texture = Texture2D::from_image_3d(&img, false);
         let retro = material.retroreflectivity;
+        let has_retro = retro > 0.001;
         for ((_, _, double_sided), cell) in material.cells {
             let has_props = cell.iter().any(|s| s.prop.is_some());
             if !has_props {
@@ -376,6 +514,7 @@ pub(super) fn scenery_meshes(
                     dynamic_min: min,
                     dynamic_max: max,
                     double_sided,
+                    has_retro,
                 });
                 continue;
             }
@@ -426,6 +565,7 @@ pub(super) fn scenery_meshes(
                     dynamic_min: min,
                     dynamic_max: max,
                     double_sided,
+                    has_retro,
                 });
             }
         }

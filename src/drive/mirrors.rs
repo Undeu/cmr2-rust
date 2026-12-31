@@ -245,6 +245,66 @@ pub(super) struct MirrorRenderPlan {
     pub aspect: f32,
     pub z_near: f32,
     pub z_far: f32,
+    pub viewport_w: u32,
+    pub viewport_h: u32,
+    pub res_scale: f32,
+}
+
+/// Computes the adaptive render-target viewport dimensions for a mirror based on its projected
+/// pixel footprint on the main camera screen (keeping a 1.25× supersampling margin so texel
+/// density stays crisp at every camera distance).
+pub(super) fn compute_mirror_viewport_size(
+    vertices_world: &[Vec3],
+    main_vp: Mat4,
+    phys_w: f32,
+    phys_h: f32,
+    rt_w: u32,
+    rt_h: u32,
+) -> Option<(u32, u32, f32)> {
+    if vertices_world.is_empty() || rt_w == 0 || rt_h == 0 {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut any_in_front = false;
+    let mut any_behind = false;
+    for &p in vertices_world {
+        let clip = main_vp * p.extend(1.0);
+        if clip.w <= 0.01 {
+            any_behind = true;
+            continue;
+        }
+        any_in_front = true;
+        let ndc_x = clip.x / clip.w;
+        let ndc_y = clip.y / clip.w;
+        min_x = min_x.min(ndc_x);
+        max_x = max_x.max(ndc_x);
+        min_y = min_y.min(ndc_y);
+        max_y = max_y.max(ndc_y);
+    }
+    if !any_in_front {
+        return None;
+    }
+    if any_behind {
+        // Straddles the near plane (very close cockpit mirror): render at full native resolution.
+        return Some((rt_w, rt_h, 1.0));
+    }
+    if max_x < -1.02 || min_x > 1.02 || max_y < -1.02 || min_y > 1.02 {
+        return None;
+    }
+    let proj_w_px = ((max_x - min_x) * 0.5 * phys_w).max(0.0);
+    let proj_h_px = ((max_y - min_y) * 0.5 * phys_h).max(0.0);
+    if proj_w_px < 4.0 && proj_h_px < 4.0 {
+        return None;
+    }
+    let needed_scale = (proj_w_px * 1.25 / rt_w as f32).max(proj_h_px * 1.25 / rt_h as f32);
+    let scale = needed_scale.clamp(0.15, 1.0);
+    let active_w = (((rt_w as f32 * scale) / 8.0).ceil() as u32 * 8).clamp(32, rt_w);
+    let eff_scale = active_w as f32 / rt_w as f32;
+    let active_h = ((rt_h as f32 * eff_scale).round() as u32).clamp(20, rt_h);
+    Some((active_w, active_h, eff_scale))
 }
 
 /// Computes the reflected virtual camera and exact projective UVs for an arbitrary planar mirror mesh,
@@ -315,6 +375,9 @@ pub(super) fn mirror_camera_and_uvs(
         aspect,
         z_near,
         z_far,
+        viewport_w: 0,
+        viewport_h: 0,
+        res_scale: 1.0,
     })
 }
 
@@ -330,7 +393,8 @@ pub(super) struct MirrorSurface {
     uv_scratch: Vec<Vec2>,
     oscillator: MirrorOscillator,
     pub(super) render_target: RenderTarget,
-    aspect: f32,
+    pub(super) rt_width: u32,
+    pub(super) rt_height: u32,
     glass_mesh: Mesh,
     housing_mesh: Option<Mesh>,
     housing_local: Vec<Vec3>,
@@ -439,7 +503,8 @@ impl MirrorRig {
             uv_scratch: Vec::with_capacity(vcount),
             oscillator: MirrorOscillator::new(freq_hz, 0.14, phase),
             render_target: rt,
-            aspect: 256.0 / 160.0,
+            rt_width: 256,
+            rt_height: 160,
             glass_mesh,
             housing_mesh: None,
             housing_local: Vec::new(),
@@ -498,7 +563,8 @@ impl MirrorRig {
             uv_scratch: Vec::with_capacity(4),
             oscillator: MirrorOscillator::new(26.0, 0.16, 3.1),
             render_target: rt,
-            aspect: 320.0 / 112.0,
+            rt_width: 320,
+            rt_height: 112,
             glass_mesh,
             housing_mesh: Some(housing_mesh),
             housing_local,
@@ -546,6 +612,8 @@ impl MirrorRig {
         panels: &PanelSystem,
         view_distance: ViewDistance,
         include_center: bool,
+        main_vp: Mat4,
+        phys_size: (f32, f32),
     ) -> Vec<(usize, MirrorRenderPlan)> {
         let mut plans = Vec::with_capacity(self.mirrors.len());
         let tint = Color::new(0.90, 0.94, 0.96, 1.0);
@@ -587,22 +655,39 @@ impl MirrorRig {
                 *dst = pose.position + pose.rotation * p;
             }
 
+            let Some((active_w, active_h, res_scale)) = compute_mirror_viewport_size(
+                &m.world_scratch,
+                main_vp,
+                phys_size.0,
+                phys_size.1,
+                m.rt_width,
+                m.rt_height,
+            ) else {
+                continue;
+            };
+            let active_aspect = (active_w as f32) / (active_h.max(1) as f32);
+
             let (vib_pitch, vib_yaw) = m.oscillator.angles();
             let vib_rot = Quat::from_rotation_y(vib_yaw) * Quat::from_rotation_x(vib_pitch);
             let up_w = (world_rot * m.up_local).normalize();
             let normal_w = (world_rot * (vib_rot * m.normal_local)).normalize();
 
-            if let Some(plan) = mirror_camera_and_uvs(
+            if let Some(mut plan) = mirror_camera_and_uvs(
                 viewer_eye,
                 world_center,
                 up_w,
                 normal_w,
                 &m.world_scratch,
-                m.aspect,
+                active_aspect,
                 view_distance,
                 &mut m.uv_scratch,
             ) {
-                for (i, ((v, &pos), &uv)) in m
+                let sub_vp = active_w < m.rt_width || active_h < m.rt_height;
+                let u_min = 0.5 / (m.rt_width as f32);
+                let u_max = (active_w as f32 - 0.5) / (m.rt_width as f32);
+                let v_min = 0.5 / (m.rt_height as f32);
+                let v_max = (active_h as f32 - 0.5) / (m.rt_height as f32);
+                for (i, ((v, &pos), &uv_raw)) in m
                     .glass_mesh
                     .vertices
                     .iter_mut()
@@ -610,6 +695,14 @@ impl MirrorRig {
                     .zip(&m.uv_scratch)
                     .enumerate()
                 {
+                    let uv = if sub_vp {
+                        vec2(
+                            u_min + uv_raw.x.clamp(0.0, 1.0) * (u_max - u_min),
+                            v_min + uv_raw.y.clamp(0.0, 1.0) * (v_max - v_min),
+                        )
+                    } else {
+                        uv_raw
+                    };
                     let mut vert = Vertex::new2(pos, uv, tint);
                     if let Some(&muv) = m.mask_uvs.get(i) {
                         vert.aux = vec4(muv.x, muv.y, 0.0, 0.0);
@@ -621,6 +714,9 @@ impl MirrorRig {
                         v.position = pose.position + pose.rotation * local;
                     }
                 }
+                plan.viewport_w = active_w;
+                plan.viewport_h = active_h;
+                plan.res_scale = res_scale;
                 m.active = true;
                 plans.push((idx, plan));
             }
@@ -821,5 +917,42 @@ mod tests {
             .expect("should isolate mirror without leaking into white body paint border");
         assert!(mask_b.get_pixel(0, 0).a < 0.05);
         assert!(mask_b.get_pixel(mask_b.width as u32 / 2, mask_b.height as u32 / 2).a > 0.95);
+    }
+
+    #[test]
+    fn adaptive_mirror_viewport_scales_with_projected_footprint() {
+        let vp = Mat4::perspective_rh(60.0_f32.to_radians(), 3440.0 / 1440.0, 0.1, 500.0)
+            * Mat4::look_at_rh(Vec3::ZERO, vec3(0.0, 0.0, 1.0), Vec3::Y);
+        // Very close mirror (~0.6m away, 0.16m wide): full native resolution.
+        let near_quad = [
+            vec3(-0.08, -0.05, 0.6),
+            vec3(0.08, -0.05, 0.6),
+            vec3(0.08, 0.05, 0.6),
+            vec3(-0.08, 0.05, 0.6),
+        ];
+        let (nw, nh, ns) =
+            compute_mirror_viewport_size(&near_quad, vp, 3440.0, 1440.0, 256, 160).unwrap();
+        assert_eq!((nw, nh), (256, 160));
+        assert!((ns - 1.0).abs() < 1e-4);
+
+        // Far chase mirror (~5.5m away, 0.16m wide): scaled down substantially.
+        let far_quad = [
+            vec3(-0.08, -0.05, 5.5),
+            vec3(0.08, -0.05, 5.5),
+            vec3(0.08, 0.05, 5.5),
+            vec3(-0.08, 0.05, 5.5),
+        ];
+        let (fw, fh, fs) =
+            compute_mirror_viewport_size(&far_quad, vp, 3440.0, 1440.0, 256, 160).unwrap();
+        assert!(fw <= 64 && fh <= 48, "expected downscaled chase mirror, got {fw}x{fh}");
+        assert!(fs < 0.30);
+
+        // Behind camera -> culled.
+        let behind = [
+            vec3(-0.08, -0.05, -2.0),
+            vec3(0.08, -0.05, -2.0),
+            vec3(0.08, 0.05, -2.0),
+        ];
+        assert!(compute_mirror_viewport_size(&behind, vp, 3440.0, 1440.0, 256, 160).is_none());
     }
 }

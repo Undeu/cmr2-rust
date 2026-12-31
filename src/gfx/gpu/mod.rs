@@ -551,6 +551,7 @@ pub(super) struct ActivePassState {
     pub(super) active_lens_params: LensFrameParams,
     pub(super) active_shadow_pass: Option<(usize, u32)>,
     pub(super) active_profile_scope: SceneGpuScope,
+    pub(super) active_rt_headlights_allowed: bool,
 }
 
 pub(super) struct RtResources {

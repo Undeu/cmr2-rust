@@ -1040,6 +1040,7 @@ impl GpuState {
                 active_lens_params: LensFrameParams::default(),
                 active_shadow_pass: None,
                 active_profile_scope: super::SceneGpuScope::Other,
+                active_rt_headlights_allowed: true,
             },
             rt: super::RtResources {
                 rt_supported,

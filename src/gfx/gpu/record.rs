@@ -154,6 +154,7 @@ impl GpuState {
         self.active.active_camera_fovy = cam.fovy;
         self.active.active_camera_z_near = cam.z_near.max(0.01);
         self.active.active_camera_z_far = cam.z_far.max(cam.z_near + 1.0);
+        self.active.active_rt_headlights_allowed = true;
         if let Some((vx, vy, vw, vh)) = cam.viewport {
             let (tw, th) = self.target_dimensions(target);
             let x0 = vx.clamp(0, tw.saturating_sub(1) as i32) as u32;
@@ -217,6 +218,11 @@ impl GpuState {
         self.active.active_scissor = None;
         self.active.active_lens_params = LensFrameParams::default();
         self.active.active_profile_scope = super::SceneGpuScope::Other;
+        self.active.active_rt_headlights_allowed = true;
+    }
+
+    pub fn set_rt_headlights_allowed(&mut self, allowed: bool) {
+        self.active.active_rt_headlights_allowed = allowed;
     }
 
     pub fn set_lighting(&mut self, params: LightingParams) {
@@ -634,9 +640,10 @@ impl GpuState {
             .unwrap_or_else(|| self.ui.white_texture.clone());
         let has_headlights =
             self.active.active_lighting.car_headlight_l_intensity + self.active.active_lighting.car_headlight_r_intensity > 0.001;
+        let rt_headlights = has_headlights && self.active.active_rt_headlights_allowed;
         let use_rt = matches!(self.active.active_target, TargetKind::Main)
             && draw_u.params[3] <= 0.5
-            && (draw_u.params[2] >= 0.15 || has_headlights)
+            && (draw_u.params[2] >= 0.15 || rt_headlights)
             && matches!(
                 pipeline,
                 PipelineKind::SceneSolid
@@ -699,9 +706,10 @@ impl GpuState {
         let (pipeline, pass_u, draw_u, mask_tex) = self.current_scene_uniforms(model);
         let has_headlights =
             self.active.active_lighting.car_headlight_l_intensity + self.active.active_lighting.car_headlight_r_intensity > 0.001;
+        let rt_headlights = has_headlights && self.active.active_rt_headlights_allowed;
         let use_rt = matches!(self.active.active_target, TargetKind::Main)
             && draw_u.params[3] <= 0.5
-            && (draw_u.params[2] >= 0.15 || has_headlights)
+            && (draw_u.params[2] >= 0.15 || rt_headlights)
             && matches!(
                 pipeline,
                 PipelineKind::SceneSolid

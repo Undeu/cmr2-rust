@@ -57,24 +57,6 @@ impl GpuState {
                 t.lens_dirt * (0.7 + 0.5 * lp.dirt_intensity.clamp(0.0, 1.0));
             let aspect = (out_w.max(1) as f32) / (out_h.max(1) as f32);
 
-            // Update live bloom threshold & knee on mip 0
-            let mip0_u = BloomUniforms {
-                texel_and_thresh: [
-                    1.0 / (out_w.max(1) as f32),
-                    1.0 / (out_h.max(1) as f32),
-                    t.bloom_threshold.clamp(0.0, 10.0),
-                    t.bloom_knee.clamp(0.0, 5.0),
-                ],
-                filter_params: [0.0; 4],
-            };
-            super::stage_write_buffer(
-                &mut self.staging.belt,
-                encoder,
-                &targets_3d.bloom_mips[0].down_ub,
-                0,
-                bytemuck::bytes_of(&mip0_u),
-            );
-
             // Project infinite sun direction into screen UV
             let sun_d = lp.sun_dir.normalize_or_zero();
             let clip =
@@ -113,12 +95,6 @@ impl GpuState {
             let dt = lp.dt_sec.clamp(0.001, 0.1);
             self.post.post_time_sec = (self.post.post_time_sec + dt) % 3600.0;
 
-            let det = pass.camera_vp.determinant();
-            let inv_vp = if det.is_finite() && det.abs() > 1e-8 {
-                pass.camera_vp.inverse()
-            } else {
-                glam::Mat4::IDENTITY
-            };
             let l = &pass.lighting;
             let vol_strength = match lp.profile {
                 LensCameraProfile::Exterior | LensCameraProfile::ReplayTv => 1.0_f32,
@@ -159,109 +135,72 @@ impl GpuState {
                 l.car_headlight_r_intensity,
             );
 
-            let lens_u = LensUniforms {
-                sun_screen: [
-                    sun_u,
-                    sun_v,
-                    if sun_in_front { 1.0 } else { 0.0 },
-                    sun_radius_uv,
-                ],
-                sun_color_vis: [
-                    sun_tint.x,
-                    sun_tint.y,
-                    sun_tint.z,
-                    lp.sun_visibility.clamp(0.0, 1.0),
-                ],
-                params0: [aspect, t.veiling_glare, t.starburst, t.ghosts],
-                params1: [dirt_s, is_cockpit, expected_sun_luma, cloud_atten],
-                params2: [
-                    out_w as f32,
-                    out_h as f32,
-                    self.post.post_time_sec,
-                    god_rays_eff,
-                ],
-                inv_vp: inv_vp.to_cols_array_2d(),
-                headlight_shadow_vp: l.headlight_shadow_vp.to_cols_array_2d(),
-                cam_pos_scatter: [
-                    pass.camera_pos.x,
-                    pass.camera_pos.y,
-                    pass.camera_pos.z,
-                    l.car_light_aux,
-                ],
-                head_l_pos: [
-                    l.car_headlight_l_pos.x,
-                    l.car_headlight_l_pos.y,
-                    l.car_headlight_l_pos.z,
-                    l.car_headlight_l_intensity,
-                ],
-                head_l_dir: [
-                    l.car_headlight_l_dir.x,
-                    l.car_headlight_l_dir.y,
-                    l.car_headlight_l_dir.z,
-                    l.car_headlight_range,
-                ],
-                head_r_pos: [
-                    l.car_headlight_r_pos.x,
-                    l.car_headlight_r_pos.y,
-                    l.car_headlight_r_pos.z,
-                    l.car_headlight_r_intensity,
-                ],
-                head_r_dir: [
-                    l.car_headlight_r_dir.x,
-                    l.car_headlight_r_dir.y,
-                    l.car_headlight_r_dir.z,
-                    l.car_high_beam,
-                ],
-                light_right: [
-                    l.car_light_right.x,
-                    l.car_light_right.y,
-                    l.car_light_right.z,
-                    if l.headlight_shadow_active { 1.0 } else { 0.0 },
-                ],
-                light_up: [
-                    l.car_light_up.x,
-                    l.car_light_up.y,
-                    l.car_light_up.z,
-                    vol_strength,
-                ],
-                head_l_screen,
-                head_r_screen,
-            };
-            super::stage_write_buffer(
-                &mut self.staging.belt,
-                encoder,
-                &self.post.lens_uniform_buf,
-                0,
-                bytemuck::bytes_of(&lens_u),
-            );
-
             let profile_changed = self.post.prev_camera_profile != Some(lp.profile);
             let cut = lp.camera_cut || profile_changed;
-            let dst_ping = 1 - self.post.exposure_ping;
-            let reset_exp = self.post.exposure_needs_reset || cut;
-            let sky_luma = l.sky_ambient.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-            let night_t = ((sky_luma + l.sun_intensity * 0.5 - 0.06) / (0.28 - 0.06)).clamp(0.0, 1.0);
-            let night_factor = 1.0 - night_t * night_t * (3.0 - 2.0 * night_t);
-            let eye_u = EyeAdaptUniforms {
-                params0: [
-                    dt,
-                    t.auto_exposure.clamp(0.0, 4.0),
-                    t.auto_exposure_ev_range.clamp(0.0, 4.0),
-                    is_cockpit,
-                ],
-                params1: [if reset_exp { 1.0 } else { 0.0 }, 0.24, 3.0, 1.1],
-                params2: [night_factor, 0.0, 0.0, 0.0],
+            let has_prev_vp = !cut && self.post.prev_camera_vp.is_some();
+            let rain_eff = lp.rain_intensity.clamp(0.0, 1.0);
+            let heat_eff = (t.heat_haze * lp.exhaust_heat.clamp(0.0, 1.0))
+                * if lp.exhaust_world_pos.is_some() { 1.0 } else { 0.0 };
+            let (ex_u, ex_v, ex_d) = if heat_eff > 0.001
+                && let Some(ex_w) = lp.exhaust_world_pos
+            {
+                let c = pass.camera_vp * ex_w.extend(1.0);
+                if c.w > 0.05 {
+                    let ndc = c.truncate() / c.w;
+                    (ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z)
+                } else {
+                    (-10.0, -10.0, 0.0)
+                }
+            } else {
+                (-10.0, -10.0, 0.0)
             };
-            super::stage_write_buffer(
-                &mut self.staging.belt,
-                encoder,
-                &self.post.eye_adapt_uniform_buf,
-                0,
-                bytemuck::bytes_of(&eye_u),
-            );
+            let heat_visible = heat_eff > 0.001
+                && ex_d > 0.0
+                && ex_d < 0.999
+                && ex_u > -0.20
+                && ex_u < 1.20
+                && ex_v > -0.25
+                && ex_v < 1.25;
+            let allow_lens_splashes = !matches!(
+                lp.profile,
+                LensCameraProfile::Cockpit | LensCameraProfile::Studio
+            ) && self
+                .particles
+                .as_ref()
+                .is_some_and(|p| p.has_active_lens_splashes());
+
+            // Exact per-pass activation gates so disabled or invisible effects skip GPU work cleanly.
+            let run_eye_adapt = t.auto_exposure > 0.001;
+            let sun_off_edge = (-sun_u).max(sun_u - 1.0).max((-sun_v).max(sun_v - 1.0));
+            let sun_flare_needed = sun_in_front
+                && sun_off_edge < 0.42
+                && (t.veiling_glare > 0.001
+                    || t.starburst > 0.001
+                    || t.ghosts > 0.001
+                    || god_rays_eff > 0.001);
+            let head_sum = l.car_headlight_l_intensity + l.car_headlight_r_intensity;
+            let vol_headlights_needed =
+                head_sum > 0.01 && l.car_light_aux > 0.003 && vol_strength > 0.01;
+            let hl_flare_needed = (head_l_screen[2] > 0.005 || head_r_screen[2] > 0.005)
+                && (t.veiling_glare > 0.001 || t.starburst > 0.001);
+            let run_bloom = t.bloom > 0.001 || dirt_s > 0.001;
+            let run_lens_flare =
+                sun_flare_needed || vol_headlights_needed || hl_flare_needed || dirt_s > 0.001;
+            let run_dof = t.dof_strength > 0.001;
+            let run_motion = t.motion_blur > 0.001 && has_prev_vp;
+            let run_droplets = t.droplets > 0.001 && rain_eff > 0.01;
+            let run_spatial =
+                run_dof || run_motion || run_droplets || heat_visible || allow_lens_splashes;
+            let flare_needs_depth = run_lens_flare
+                && ((sun_in_front && sun_off_edge < 0.42)
+                    || vol_headlights_needed
+                    || head_l_screen[2] > 0.005
+                    || head_r_screen[2] > 0.005);
+            let spatial_needs_depth = run_dof || run_motion || heat_visible;
+            let run_depth_resolve = flare_needs_depth || spatial_needs_depth;
 
             // 1. Depth Resolve (MSAA/1x Depth32Float -> R32Float)
-            {
+            if run_depth_resolve {
                 let ts_writes = profiler
                     .as_mut()
                     .and_then(|p| p.alloc_span(ProfileSpanKind::PostDepthResolve));
@@ -289,37 +228,59 @@ impl GpuState {
                 dpass.draw(0..3, 0..1);
             }
 
-            // 2a. Unthresholded HDR Downsample Pyramid (5 levels -> 1/32) for anti-aliased eye adaptation
-            for mip in &targets_3d.adapt_mips {
-                let ts_writes = profiler
-                    .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostEyeAdapt));
-                let mut apass =
-                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("adapt-downsample-pass"),
-                        color_attachments: &[Some(
-                            wgpu::RenderPassColorAttachment {
-                                view: &mip.view,
-                                depth_slice: None,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            },
-                        )],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: ts_writes,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                apass.set_pipeline(&gpu_3d.pipelines.pipeline_bloom_down);
-                apass.set_bind_group(0, &mip.down_bg, &[]);
-                apass.draw(0..3, 0..1);
-            }
+            // 2. Unthresholded HDR Downsample Pyramid + Temporal Eye Adaptation
+            if run_eye_adapt {
+                let dst_ping = 1 - self.post.exposure_ping;
+                let reset_exp = self.post.exposure_needs_reset || cut;
+                let sky_luma = l.sky_ambient.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                let night_t = ((sky_luma + l.sun_intensity * 0.5 - 0.06) / (0.28 - 0.06)).clamp(0.0, 1.0);
+                let night_factor = 1.0 - night_t * night_t * (3.0 - 2.0 * night_t);
+                let eye_u = EyeAdaptUniforms {
+                    params0: [
+                        dt,
+                        t.auto_exposure.clamp(0.0, 4.0),
+                        t.auto_exposure_ev_range.clamp(0.0, 4.0),
+                        is_cockpit,
+                    ],
+                    params1: [if reset_exp { 1.0 } else { 0.0 }, 0.24, 3.0, 1.1],
+                    params2: [night_factor, 0.0, 0.0, 0.0],
+                };
+                super::stage_write_buffer(
+                    &mut self.staging.belt,
+                    encoder,
+                    &self.post.eye_adapt_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&eye_u),
+                );
 
-            // 2. Temporal Eye Adaptation (1x1 R32Float ping-pong)
-            {
+                for mip in &targets_3d.adapt_mips {
+                    let ts_writes = profiler
+                        .as_mut()
+                        .and_then(|p| p.alloc_span(ProfileSpanKind::PostEyeAdapt));
+                    let mut apass =
+                        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("adapt-downsample-pass"),
+                            color_attachments: &[Some(
+                                wgpu::RenderPassColorAttachment {
+                                    view: &mip.view,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                },
+                            )],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: ts_writes,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                    apass.set_pipeline(&gpu_3d.pipelines.pipeline_bloom_down);
+                    apass.set_bind_group(0, &mip.down_bg, &[]);
+                    apass.draw(0..3, 0..1);
+                }
+
                 let ts_writes = profiler
                     .as_mut()
                     .and_then(|p| p.alloc_span(ProfileSpanKind::PostEyeAdapt));
@@ -345,61 +306,46 @@ impl GpuState {
                 epass.set_pipeline(&gpu_3d.pipelines.pipeline_eye_adapt);
                 epass.set_bind_group(0, &targets_3d.eye_adapt_bgs[dst_ping], &[]);
                 epass.draw(0..3, 0..1);
-            }
-            self.post.exposure_ping = dst_ping;
-            self.post.exposure_needs_reset = false;
-            tonemap_exp_idx = dst_ping;
-
-            // 3. Bloom Downsample Pyramid (6 levels)
-            for (level, mip) in targets_3d.bloom_mips.iter().enumerate() {
-                let ts_writes = profiler
-                    .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostBloom));
-                let mut bpass =
-                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("bloom-downsample-pass"),
-                        color_attachments: &[Some(
-                            wgpu::RenderPassColorAttachment {
-                                view: &mip.view,
-                                depth_slice: None,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            },
-                        )],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: ts_writes,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                bpass.set_pipeline(if level == 0 {
-                    &gpu_3d.pipelines.pipeline_bloom_down_first
-                } else {
-                    &gpu_3d.pipelines.pipeline_bloom_down
-                });
-                bpass.set_bind_group(0, &mip.down_bg, &[]);
-                bpass.draw(0..3, 0..1);
+                self.post.exposure_ping = dst_ping;
+                self.post.exposure_needs_reset = false;
+                tonemap_exp_idx = dst_ping;
+            } else {
+                self.post.exposure_needs_reset = true;
             }
 
-            // 4. Bloom Upsample Pyramid (additive tent filter, mip[5] -> mip[0])
-            for level in (1..targets_3d.bloom_mips.len()).rev() {
-                if let Some(up_bg) = &targets_3d.bloom_mips[level].up_bg {
-                    let dst_view = &targets_3d.bloom_mips[level - 1].view;
+            // 3 & 4. Bloom Downsample + Upsample Pyramid (6 levels)
+            if run_bloom {
+                let mip0_u = BloomUniforms {
+                    texel_and_thresh: [
+                        1.0 / (out_w.max(1) as f32),
+                        1.0 / (out_h.max(1) as f32),
+                        t.bloom_threshold.clamp(0.0, 10.0),
+                        t.bloom_knee.clamp(0.0, 5.0),
+                    ],
+                    filter_params: [0.0; 4],
+                };
+                super::stage_write_buffer(
+                    &mut self.staging.belt,
+                    encoder,
+                    &targets_3d.bloom_mips[0].down_ub,
+                    0,
+                    bytemuck::bytes_of(&mip0_u),
+                );
+
+                for (level, mip) in targets_3d.bloom_mips.iter().enumerate() {
                     let ts_writes = profiler
                         .as_mut()
                         .and_then(|p| p.alloc_span(ProfileSpanKind::PostBloom));
                     let mut bpass =
                         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("bloom-upsample-pass"),
+                            label: Some("bloom-downsample-pass"),
                             color_attachments: &[Some(
                                 wgpu::RenderPassColorAttachment {
-                                    view: dst_view,
+                                    view: &mip.view,
                                     depth_slice: None,
                                     resolve_target: None,
                                     ops: wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                                         store: wgpu::StoreOp::Store,
                                     },
                                 },
@@ -409,14 +355,131 @@ impl GpuState {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                    bpass.set_pipeline(&gpu_3d.pipelines.pipeline_bloom_up);
-                    bpass.set_bind_group(0, up_bg, &[]);
+                    bpass.set_pipeline(if level == 0 {
+                        &gpu_3d.pipelines.pipeline_bloom_down_first
+                    } else {
+                        &gpu_3d.pipelines.pipeline_bloom_down
+                    });
+                    bpass.set_bind_group(0, &mip.down_bg, &[]);
                     bpass.draw(0..3, 0..1);
+                }
+
+                for level in (1..targets_3d.bloom_mips.len()).rev() {
+                    if let Some(up_bg) = &targets_3d.bloom_mips[level].up_bg {
+                        let dst_view = &targets_3d.bloom_mips[level - 1].view;
+                        let ts_writes = profiler
+                            .as_mut()
+                            .and_then(|p| p.alloc_span(ProfileSpanKind::PostBloom));
+                        let mut bpass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("bloom-upsample-pass"),
+                                color_attachments: &[Some(
+                                    wgpu::RenderPassColorAttachment {
+                                        view: dst_view,
+                                        depth_slice: None,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: wgpu::LoadOp::Load,
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                    },
+                                )],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: ts_writes,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                        bpass.set_pipeline(&gpu_3d.pipelines.pipeline_bloom_up);
+                        bpass.set_bind_group(0, up_bg, &[]);
+                        bpass.draw(0..3, 0..1);
+                    }
                 }
             }
 
             // 5. Half-res Lens Flare + God Rays + Veiling Glare + Starburst + Dirt
-            {
+            if run_lens_flare {
+                let det = pass.camera_vp.determinant();
+                let inv_vp = if det.is_finite() && det.abs() > 1e-8 {
+                    pass.camera_vp.inverse()
+                } else {
+                    glam::Mat4::IDENTITY
+                };
+                let lens_u = LensUniforms {
+                    sun_screen: [
+                        sun_u,
+                        sun_v,
+                        if sun_in_front { 1.0 } else { 0.0 },
+                        sun_radius_uv,
+                    ],
+                    sun_color_vis: [
+                        sun_tint.x,
+                        sun_tint.y,
+                        sun_tint.z,
+                        lp.sun_visibility.clamp(0.0, 1.0),
+                    ],
+                    params0: [aspect, t.veiling_glare, t.starburst, t.ghosts],
+                    params1: [dirt_s, is_cockpit, expected_sun_luma, cloud_atten],
+                    params2: [
+                        out_w as f32,
+                        out_h as f32,
+                        self.post.post_time_sec,
+                        god_rays_eff,
+                    ],
+                    inv_vp: inv_vp.to_cols_array_2d(),
+                    headlight_shadow_vp: l.headlight_shadow_vp.to_cols_array_2d(),
+                    cam_pos_scatter: [
+                        pass.camera_pos.x,
+                        pass.camera_pos.y,
+                        pass.camera_pos.z,
+                        l.car_light_aux,
+                    ],
+                    head_l_pos: [
+                        l.car_headlight_l_pos.x,
+                        l.car_headlight_l_pos.y,
+                        l.car_headlight_l_pos.z,
+                        l.car_headlight_l_intensity,
+                    ],
+                    head_l_dir: [
+                        l.car_headlight_l_dir.x,
+                        l.car_headlight_l_dir.y,
+                        l.car_headlight_l_dir.z,
+                        l.car_headlight_range,
+                    ],
+                    head_r_pos: [
+                        l.car_headlight_r_pos.x,
+                        l.car_headlight_r_pos.y,
+                        l.car_headlight_r_pos.z,
+                        l.car_headlight_r_intensity,
+                    ],
+                    head_r_dir: [
+                        l.car_headlight_r_dir.x,
+                        l.car_headlight_r_dir.y,
+                        l.car_headlight_r_dir.z,
+                        l.car_high_beam,
+                    ],
+                    light_right: [
+                        l.car_light_right.x,
+                        l.car_light_right.y,
+                        l.car_light_right.z,
+                        if l.headlight_shadow_active { 1.0 } else { 0.0 },
+                    ],
+                    light_up: [
+                        l.car_light_up.x,
+                        l.car_light_up.y,
+                        l.car_light_up.z,
+                        vol_strength,
+                    ],
+                    head_l_screen,
+                    head_r_screen,
+                };
+                super::stage_write_buffer(
+                    &mut self.staging.belt,
+                    encoder,
+                    &self.post.lens_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&lens_u),
+                );
+
                 let ts_writes = profiler
                     .as_mut()
                     .and_then(|p| p.alloc_span(ProfileSpanKind::PostLensFlare));
@@ -444,42 +507,19 @@ impl GpuState {
                 fpass.draw(0..3, 0..1);
             }
 
-            // 6. Optional Full-Res Spatial Cinema & Weather Pass (DoF, Motion Blur, Droplets, Heat Haze)
-            let has_prev_vp = !cut && self.post.prev_camera_vp.is_some();
-            let rain_eff = lp.rain_intensity.clamp(0.0, 1.0);
-            let heat_eff = (t.heat_haze * lp.exhaust_heat.clamp(0.0, 1.0))
-                * if lp.exhaust_world_pos.is_some() { 1.0 } else { 0.0 };
-            let allow_lens_splashes =
-                !matches!(lp.profile, LensCameraProfile::Cockpit | LensCameraProfile::Studio);
-            let run_spatial = t.dof_strength > 0.001
-                || (t.motion_blur > 0.001 && has_prev_vp)
-                || (t.droplets > 0.001 && rain_eff > 0.01)
-                || heat_eff > 0.001
-                || allow_lens_splashes;
-
+            // 6. Optional Full-Res Spatial Cinema & Weather Pass (DoF, Motion Blur, Droplets, Heat Haze, Splashes)
             if run_spatial {
                 let curr_to_prev = if has_prev_vp {
                     let det = pass.camera_vp.determinant();
                     if det.is_finite() && det.abs() > 1e-8 {
                         self.post.prev_camera_vp
-                .expect("prev_camera_vp checked via is_some")
-                * pass.camera_vp.inverse()
+                            .expect("prev_camera_vp checked via is_some")
+                            * pass.camera_vp.inverse()
                     } else {
                         glam::Mat4::IDENTITY
                     }
                 } else {
                     glam::Mat4::IDENTITY
-                };
-                let (ex_u, ex_v, ex_d) = if let Some(ex_w) = lp.exhaust_world_pos {
-                    let c = pass.camera_vp * ex_w.extend(1.0);
-                    if c.w > 0.05 {
-                        let ndc = c.truncate() / c.w;
-                        (ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z)
-                    } else {
-                        (-10.0, -10.0, 0.0)
-                    }
-                } else {
-                    (-10.0, -10.0, 0.0)
                 };
                 let car_mask_near = match lp.profile {
                     LensCameraProfile::Exterior | LensCameraProfile::Cockpit => 5.5,
@@ -506,7 +546,7 @@ impl GpuState {
                         t.droplets,
                         rain_eff,
                     ],
-                    exhaust_params: [ex_u, ex_v, ex_d, heat_eff],
+                    exhaust_params: [ex_u, ex_v, ex_d, if heat_visible { heat_eff } else { 0.0 }],
                 };
                 super::stage_write_buffer(
                     &mut self.staging.belt,
@@ -551,12 +591,21 @@ impl GpuState {
                     0.0,
                 ],
                 post_params: [
-                    t.bloom,
-                    1.0,
+                    if run_bloom { t.bloom } else { 0.0 },
+                    if run_lens_flare { 1.0 } else { 0.0 },
                     t.vignette,
                     if t.dithering { 1.0 } else { 0.0 },
                 ],
-                post_params2: [t.auto_exposure.clamp(0.0, 4.0), 0.0, 0.0, 0.0],
+                post_params2: [
+                    if run_eye_adapt {
+                        t.auto_exposure.clamp(0.0, 4.0)
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
             };
             super::stage_write_buffer(
                 &mut self.staging.belt,
