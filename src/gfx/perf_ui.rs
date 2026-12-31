@@ -85,6 +85,7 @@ impl DrillNode {
 
 #[derive(Clone, Copy, Debug)]
 struct PerfSlice {
+    #[cfg_attr(not(test), allow(dead_code))]
     id: &'static str,
     label: &'static str,
     ms: f64,
@@ -118,6 +119,8 @@ struct PerfUiState {
     cached_adapter: Option<(&'static str, String)>,
     #[cfg(not(feature = "demo"))]
     review: Option<ReviewHook>,
+    #[cfg(not(feature = "demo"))]
+    skip_next_frame_sample: bool,
 }
 
 #[cfg(not(feature = "demo"))]
@@ -159,6 +162,8 @@ impl Default for PerfUiState {
                     frame: 0,
                     captured: 0,
                 }),
+            #[cfg(not(feature = "demo"))]
+            skip_next_frame_sample: false,
         }
     }
 }
@@ -228,6 +233,16 @@ pub fn finish_frame(
     PERF_UI.with(|s| {
         let mut st = s.borrow_mut();
         if st.frozen {
+            return;
+        }
+        #[cfg(not(feature = "demo"))]
+        if st.skip_next_frame_sample {
+            st.skip_next_frame_sample = false;
+            return;
+        }
+        // Ignore initial loading spikes (e.g. stage load / first shader warm) so EMA
+        // and sparkline reflect steady-state frame times instead of decaying for seconds.
+        if !st.ema_initialized && frame_total_ms > 120.0 {
             return;
         }
         let drive = st.pending_drive.take().unwrap_or_default();
@@ -1892,7 +1907,7 @@ pub fn tick_and_draw() -> bool {
 
         // Hardware Footer
         let g = &metrics.gpu;
-        let short_gpu = clamp_label(&adapter_info.1, 20);
+        let short_gpu = clamp_label(&adapter_info.1, 28);
         let hdr_tag = if g.hdr_active { "HDR" } else { "SDR" };
         let footer = format!(
             "{} · {} · {}×{} · MSAA {}× · {} · {}d {} tris (RT {}d)",
@@ -2048,19 +2063,20 @@ pub(crate) fn maybe_capture_review(readback: impl FnOnce() -> super::Image) -> b
             return None;
         };
         let (target_frame, filename, next_action) = match rev.captured {
-            0 => (24, "01_gpu_root.png", Some(1)),
-            1 => (30, "02_gpu_drilldown.png", Some(2)),
-            2 => (36, "03_cpu_root.png", Some(3)),
-            3 => (42, "04_global.png", Some(4)),
+            0 => (30, "01_gpu_root.png", Some(1)),
+            1 => (36, "02_gpu_drilldown_rt.png", Some(2)),
+            2 => (42, "03_gpu_drilldown_postfx.png", Some(3)),
+            3 => (48, "04_cpu_root.png", Some(4)),
+            4 => (54, "05_global.png", Some(5)),
             _ => return Some((None, true)),
         };
         if rev.frame >= target_frame {
             let path = rev.dir.join(filename);
             let _ = std::fs::create_dir_all(&rev.dir);
             let frame_num = rev.frame;
-            let captured_next = next_action.unwrap_or(4);
+            let captured_next = next_action.unwrap_or(5);
             rev.captured = captured_next;
-            let done = captured_next >= 4;
+            let done = captured_next >= 5;
             let gpu_rt = st.ema.gpu.rt_total_ms();
             let gpu_tot = st.ema.gpu.total_gpu_ms();
             let has_ts = st.ema.gpu.has_gpu_timestamps;
@@ -2072,23 +2088,23 @@ pub(crate) fn maybe_capture_review(readback: impl FnOnce() -> super::Image) -> b
             match captured_next {
                 1 => {
                     st.tab = PerfTab::Gpu;
-                    let drill = if gpu_rt > 0.005 {
-                        DrillNode::GpuRayTracing
-                    } else {
-                        DrillNode::GpuPostFx
-                    };
-                    st.drill_stack = vec![drill];
+                    st.drill_stack = vec![DrillNode::GpuRayTracing];
                 }
                 2 => {
+                    st.tab = PerfTab::Gpu;
+                    st.drill_stack = vec![DrillNode::GpuPostFx];
+                }
+                3 => {
                     st.tab = PerfTab::Cpu;
                     st.drill_stack.clear();
                 }
-                3 => {
+                4 => {
                     st.tab = PerfTab::Global;
                     st.drill_stack.clear();
                 }
                 _ => {}
             }
+            st.skip_next_frame_sample = true;
             return Some((Some(path), done));
         }
         None
