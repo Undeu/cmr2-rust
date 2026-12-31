@@ -26,7 +26,7 @@ struct LensSplashBuffer {
 @group(0) @binding(0)
 var t_hdr: texture_2d<f32>;
 @group(0) @binding(1)
-var t_depth: texture_2d<f32>;
+var t_depth: texture_depth_2d;
 @group(0) @binding(2)
 var s_lin: sampler;
 @group(0) @binding(3)
@@ -67,7 +67,7 @@ fn load_depth(uv: vec2<f32>, dims: vec2<i32>) -> f32 {
         vec2<i32>(0, 0),
         dims - vec2<i32>(1, 1),
     );
-    return textureLoad(t_depth, px, 0).r;
+    return textureLoad(t_depth, px, 0);
 }
 
 fn hash21(p_in: vec2<f32>) -> f32 {

@@ -16,13 +16,14 @@ pub(super) struct Gpu2dPipelines {
 
 pub(super) struct Gpu3dPipelines {
     pub(super) pipelines_main: HashMap<PipelineKind, wgpu::RenderPipeline>,
+    pub(super) pipelines_main_nomrt: HashMap<PipelineKind, wgpu::RenderPipeline>,
     pub(super) pipelines_rt: HashMap<PipelineKind, wgpu::RenderPipeline>,
     pub(super) rt_layout: Option<wgpu::BindGroupLayout>,
     pub(super) pipelines_main_rt: Option<HashMap<PipelineKind, wgpu::RenderPipeline>>,
+    pub(super) pipelines_main_rt_nomrt: Option<HashMap<PipelineKind, wgpu::RenderPipeline>>,
     pub(super) pipeline_shadow_opaque: wgpu::RenderPipeline,
     pub(super) pipeline_shadow_alpha: wgpu::RenderPipeline,
-    pub(super) pipeline_depth_resolve: wgpu::RenderPipeline,
-    pub(super) pipeline_taa: wgpu::ComputePipeline,
+    pub(super) pipeline_taa: wgpu::RenderPipeline,
     pub(super) pipeline_eye_adapt: wgpu::RenderPipeline,
     pub(super) pipeline_bloom_down_first: wgpu::RenderPipeline,
     pub(super) pipeline_bloom_down: wgpu::RenderPipeline,
@@ -138,7 +139,7 @@ pub(super) fn create_2d_pipelines(
 pub(super) fn create_3d_pipelines(
     device: &wgpu::Device,
     layouts: &GpuLayouts,
-    hdr_msaa_samples: u32,
+    hdr_scene_format: wgpu::TextureFormat,
     rt_supported: bool,
 ) -> Gpu3dPipelines {
     let shader_scene3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -169,21 +170,6 @@ pub(super) fn create_3d_pipelines(
         label: Some("mirror_mask.wgsl"),
         source: wgpu::ShaderSource::Wgsl(preprocess_wgsl(include_str!("../shaders/mirror_mask.wgsl")).into()),
     });
-    let shader_depth_resolve = if hdr_msaa_samples > 1 {
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("depth_resolve_msaa.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../shaders/depth_resolve_msaa.wgsl").into(),
-            ),
-        })
-    } else {
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("depth_resolve_1x.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../shaders/depth_resolve_1x.wgsl").into(),
-            ),
-        })
-    };
     let shader_taa = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("taa.wgsl"),
         source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/taa.wgsl").into()),
@@ -255,11 +241,6 @@ pub(super) fn create_3d_pipelines(
         bind_group_layouts: &[Some(&layouts.taa_layout)],
         immediate_size: 0,
     });
-    let layout_depth_resolve = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("depth-resolve-layout"),
-        bind_group_layouts: &[Some(&layouts.depth_resolve_layout)],
-        immediate_size: 0,
-    });
     let layout_eye_adapt = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("eye-adapt-layout"),
         bind_group_layouts: &[Some(&layouts.eye_adapt_layout)],
@@ -302,7 +283,7 @@ pub(super) fn create_3d_pipelines(
             immediate_size: 0,
         });
 
-    let build_3d_pipelines = |with_velocity_mrt: bool| -> HashMap<PipelineKind, wgpu::RenderPipeline> {
+    let build_3d_pipelines = |color_format: wgpu::TextureFormat, with_velocity_mrt: bool| -> HashMap<PipelineKind, wgpu::RenderPipeline> {
         let mut map = HashMap::new();
         let alpha_blend = wgpu::BlendState::ALPHA_BLENDING;
         let additive_blend = wgpu::BlendState {
@@ -339,7 +320,7 @@ pub(super) fn create_3d_pipelines(
                            bias: wgpu::DepthBiasState,
                            write_velocity: bool| {
             let color_target = Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: color_format,
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             });
@@ -558,10 +539,11 @@ pub(super) fn create_3d_pipelines(
         map
     };
 
-    let pipelines_main = build_3d_pipelines(true);
-    let pipelines_rt = build_3d_pipelines(false);
+    let pipelines_main = build_3d_pipelines(hdr_scene_format, true);
+    let pipelines_main_nomrt = build_3d_pipelines(hdr_scene_format, false);
+    let pipelines_rt = build_3d_pipelines(wgpu::TextureFormat::Rgba16Float, false);
 
-    let (rt_layout, pipelines_main_rt) = if rt_supported {
+    let (rt_layout, pipelines_main_rt, pipelines_main_rt_nomrt) = if rt_supported {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-scene-layout"),
             entries: &[
@@ -662,7 +644,20 @@ pub(super) fn create_3d_pipelines(
         let alpha_blend = wgpu::BlendState::ALPHA_BLENDING;
         let make_rt = |label: &str,
                        cull_mode: Option<wgpu::Face>,
-                       blend: Option<wgpu::BlendState>| {
+                       blend: Option<wgpu::BlendState>,
+                       with_velocity_mrt: bool| {
+            let color_target = Some(wgpu::ColorTargetState {
+                format: hdr_scene_format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            });
+            let vel_target = Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rg16Float,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            });
+            let mrt_targets = [color_target.clone(), vel_target];
+            let single_targets = [color_target];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout_scene_rt),
@@ -674,19 +669,16 @@ pub(super) fn create_3d_pipelines(
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader_scene3d_rt,
-                    entry_point: Some("fs_main_mrt"),
-                    targets: &[
-                        Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rgba16Float,
-                            blend,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                        Some(wgpu::ColorTargetState {
-                            format: wgpu::TextureFormat::Rg16Float,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    entry_point: Some(if with_velocity_mrt {
+                        "fs_main_mrt"
+                    } else {
+                        "fs_main"
+                    }),
+                    targets: if with_velocity_mrt {
+                        &mrt_targets
+                    } else {
+                        &single_targets
+                    },
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -714,22 +706,35 @@ pub(super) fn create_3d_pipelines(
                 cache: None,
             })
         };
-        let mut map = HashMap::new();
-        map.insert(
+        let mut map_mrt = HashMap::new();
+        map_mrt.insert(
             PipelineKind::SceneSolid,
-            make_rt("scene-solid-rt", None, None),
+            make_rt("scene-solid-rt", None, None, true),
         );
-        map.insert(
+        map_mrt.insert(
             PipelineKind::SceneFrontFaces,
-            make_rt("scene-front-rt", Some(wgpu::Face::Back), None),
+            make_rt("scene-front-rt", Some(wgpu::Face::Back), None, true),
         );
-        map.insert(
+        map_mrt.insert(
             PipelineKind::SceneTransparent,
-            make_rt("scene-transparent-rt", None, Some(alpha_blend)),
+            make_rt("scene-transparent-rt", None, Some(alpha_blend), true),
         );
-        (Some(layout), Some(map))
+        let mut map_nomrt = HashMap::new();
+        map_nomrt.insert(
+            PipelineKind::SceneSolid,
+            make_rt("scene-solid-rt-nomrt", None, None, false),
+        );
+        map_nomrt.insert(
+            PipelineKind::SceneFrontFaces,
+            make_rt("scene-front-rt-nomrt", Some(wgpu::Face::Back), None, false),
+        );
+        map_nomrt.insert(
+            PipelineKind::SceneTransparent,
+            make_rt("scene-transparent-rt-nomrt", None, Some(alpha_blend), false),
+        );
+        (Some(layout), Some(map_mrt), Some(map_nomrt))
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     let shadow_depth = Some(wgpu::DepthStencilState {
@@ -828,22 +833,14 @@ pub(super) fn create_3d_pipelines(
             cache: None,
         })
     };
-    let pipeline_depth_resolve = make_fullscreen_post(
-        "depth-resolve",
-        &layout_depth_resolve,
-        &shader_depth_resolve,
+    let pipeline_taa = make_fullscreen_post(
+        "taa-resolve",
+        &layout_taa,
+        &shader_taa,
         "fs_main",
-        wgpu::TextureFormat::R32Float,
+        hdr_scene_format,
         None,
     );
-    let pipeline_taa = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("taa-resolve"),
-        layout: Some(&layout_taa),
-        module: &shader_taa,
-        entry_point: Some("cs_main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
     let pipeline_eye_adapt = make_fullscreen_post(
         "eye-adapt",
         &layout_eye_adapt,
@@ -869,7 +866,7 @@ pub(super) fn create_3d_pipelines(
         &layout_bloom,
         &shader_bloom,
         "fs_downsample_first",
-        wgpu::TextureFormat::Rgba16Float,
+        hdr_scene_format,
         None,
     );
     let pipeline_bloom_down = make_fullscreen_post(
@@ -877,7 +874,7 @@ pub(super) fn create_3d_pipelines(
         &layout_bloom,
         &shader_bloom,
         "fs_downsample",
-        wgpu::TextureFormat::Rgba16Float,
+        hdr_scene_format,
         None,
     );
     let pipeline_bloom_up = make_fullscreen_post(
@@ -885,7 +882,7 @@ pub(super) fn create_3d_pipelines(
         &layout_bloom,
         &shader_bloom,
         "fs_upsample",
-        wgpu::TextureFormat::Rgba16Float,
+        hdr_scene_format,
         Some(bloom_additive),
     );
     let pipeline_lens_flare = make_fullscreen_post(
@@ -893,7 +890,7 @@ pub(super) fn create_3d_pipelines(
         &layout_lens_flare,
         &shader_lens_flare,
         "fs_main",
-        wgpu::TextureFormat::Rgba16Float,
+        hdr_scene_format,
         None,
     );
     let pipeline_scene_post = make_fullscreen_post(
@@ -901,7 +898,7 @@ pub(super) fn create_3d_pipelines(
         &layout_scene_post,
         &shader_scene_post,
         "fs_main",
-        wgpu::TextureFormat::Rgba16Float,
+        hdr_scene_format,
         None,
     );
 
@@ -969,12 +966,13 @@ pub(super) fn create_3d_pipelines(
 
     Gpu3dPipelines {
         pipelines_main,
+        pipelines_main_nomrt,
         pipelines_rt,
         rt_layout,
         pipelines_main_rt,
+        pipelines_main_rt_nomrt,
         pipeline_shadow_opaque,
         pipeline_shadow_alpha,
-        pipeline_depth_resolve,
         pipeline_taa,
         pipeline_eye_adapt,
         pipeline_bloom_down_first,

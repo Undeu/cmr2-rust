@@ -1612,15 +1612,22 @@ impl ReviewHarnesses {
                 let mir = sum(|s| s.mirrors_ms);
                 let main = sum(|s| s.main_3d_ms);
                 let pcomp = sum(|s| s.particles_compute_ms);
+                let post = sum(|s| s.post_process_ms);
+                let p_taa = sum(|s| s.post_taa_ms);
+                let p_ea = sum(|s| s.post_eye_adapt_ms);
+                let p_bl = sum(|s| s.post_bloom_ms);
+                let p_lf = sum(|s| s.post_lens_flare_ms);
+                let p_sp = sum(|s| s.post_scene_spatial_ms);
                 let tm = sum(|s| s.tonemap_ms);
                 let ui = sum(|s| s.ui2d_ms);
                 let bl = sum(|s| s.blit_ms);
-                let gpu_tot = sh0 + sh1 + mir + main + pcomp + tm + ui + bl;
+                let gpu_tot = sh0 + sh1 + mir + main + pcomp + post + tm + ui + bl;
                 eprintln!(
-                    "[PERF_GPU] {}x{} msaa={}x rt={} hdr={} ts={} | draws: shadow={} ({} tris) mirror={} ({} tris) main={} ({} tris) ui={} dyn_verts={}",
+                    "[PERF_GPU] {}x{} msaa={}x taa={} rt={} hdr={} ts={} | draws: shadow={} ({} tris) mirror={} ({} tris) main={} ({} tris) ui={} dyn_verts={}",
                     s0.phys_width,
                     s0.phys_height,
                     s0.msaa_samples,
+                    s0.taa_active,
                     s0.rt_active,
                     s0.hdr_active,
                     s0.has_gpu_timestamps,
@@ -1635,7 +1642,7 @@ impl ReviewHarnesses {
                 );
                 if s0.has_gpu_timestamps {
                     eprintln!(
-                        "[PERF_TS] gpu_total={gpu_tot:.3}ms | shadow_c0={sh0:.3}ms shadow_c1={sh1:.3}ms mirrors={mir:.3}ms main_3d={main:.3}ms particles_compute={pcomp:.3}ms tonemap={tm:.3}ms ui2d={ui:.3}ms blit={bl:.3}ms"
+                        "[PERF_TS] gpu_total={gpu_tot:.3}ms | shadow_c0={sh0:.3}ms shadow_c1={sh1:.3}ms mirrors={mir:.3}ms main_3d={main:.3}ms particles_compute={pcomp:.3}ms post={post:.3}ms (taa={p_taa:.3} ea={p_ea:.3} bloom={p_bl:.3} flare={p_lf:.3} spatial={p_sp:.3}) tonemap={tm:.3}ms ui2d={ui:.3}ms blit={bl:.3}ms"
                     );
                 }
             }

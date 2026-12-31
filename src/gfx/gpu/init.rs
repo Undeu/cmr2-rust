@@ -149,6 +149,14 @@ impl GpuState {
             }
         };
 
+        let rg11b10_renderable = adapter
+            .features()
+            .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
+        let hdr_scene_format = if rg11b10_renderable {
+            wgpu::TextureFormat::Rg11b10Ufloat
+        } else {
+            wgpu::TextureFormat::Rgba16Float
+        };
         let rt_supported = adapter_supports_rt(&adapter);
         let profile_enabled = !cfg!(feature = "demo");
         let ts_supported = profile_enabled
@@ -198,6 +206,9 @@ impl GpuState {
                 wgpu::ExperimentalFeatures::disabled(),
             )
         };
+        if rg11b10_renderable {
+            required_features |= wgpu::Features::RG11B10UFLOAT_RENDERABLE;
+        }
         if ts_supported {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
             if ts_inside_passes {
@@ -275,10 +286,11 @@ impl GpuState {
         surface.configure(&device, &surface_config);
         let adapter_info = adapter.get_info();
         eprintln!(
-            "GPU wgpu : {} ({:?}) | RT Ray Queries : {} | {}",
+            "GPU wgpu : {} ({:?}) | RT Ray Queries : {} | HDR3D : {:?} | {}",
             adapter_info.name,
             adapter_info.backend,
             if rt_supported { "actifs" } else { "indisponibles" },
+            hdr_scene_format,
             if output_hdr_active {
                 format!(
                     "HDR scRGB actif (pic {:.0} nits, blancs {:.0} nits, UI {:.0} nits)",
@@ -299,7 +311,7 @@ impl GpuState {
             .min_uniform_buffer_offset_alignment
             .max(256);
 
-        let layouts = create_bind_group_layouts(&device, hdr_msaa_samples);
+        let layouts = create_bind_group_layouts(&device);
         let bg_layouts = layouts.clone();
         let super::layouts::GpuLayouts {
             texture_layout,
@@ -308,7 +320,6 @@ impl GpuState {
             draw_uniform_layout,
             shadow_pass_layout,
             ui_uniform_layout,
-            depth_resolve_layout,
             taa_layout,
             eye_adapt_layout,
             bloom_layout,
@@ -601,7 +612,7 @@ impl GpuState {
                     let pipelines = create_3d_pipelines(
                         &bg_device,
                         &bg_layouts,
-                        hdr_msaa_samples,
+                        hdr_scene_format,
                         rt_supported,
                     );
                     let upload_embedded_srgb_tex = |label: &str, bytes: &[u8]| -> (wgpu::Texture, wgpu::TextureView) {
@@ -748,18 +759,18 @@ impl GpuState {
             contents: bytemuck::bytes_of(&initial_tonemap_u),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let depth_resolve_u = DepthResolveUniforms {
-            params: [hdr_msaa_samples, 0, 0, 0],
-        };
-        let depth_resolve_uniform_buf =
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("depth-resolve-ub"),
-                contents: bytemuck::bytes_of(&depth_resolve_u),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
         let initial_taa_u = TaaUniforms {
             params0: [1.0 / (width.max(1) as f32), 1.0 / (height.max(1) as f32), 1.0, 0.92],
-            params1: [0.0, 0.0, 1.0, 0.0],
+            params1: [
+                0.0,
+                0.0,
+                if hdr_scene_format == wgpu::TextureFormat::Rg11b10Ufloat {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
         };
         let taa_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("taa-ub"),
@@ -910,6 +921,7 @@ impl GpuState {
                 surface,
                 surface_config,
                 sdr_swapchain_format,
+                hdr_scene_format,
                 hdr_msaa_samples,
                 uniform_stride,
                 output_target,
@@ -936,7 +948,6 @@ impl GpuState {
                 draw_uniform_layout,
                 shadow_pass_layout,
                 ui_uniform_layout,
-                depth_resolve_layout,
                 taa_layout,
                 eye_adapt_layout,
                 bloom_layout,
@@ -986,12 +997,12 @@ impl GpuState {
             },
             post: super::PostProcessResources {
                 tonemap_uniform_buf,
-                depth_resolve_uniform_buf,
                 taa_uniform_buf,
                 eye_adapt_uniform_buf,
                 lens_uniform_buf,
                 scene_post_uniform_buf,
                 targets_3d: None,
+                overlay_hdr: None,
                 taa_enabled: true,
                 env_taa_override,
                 taa_history_valid: false,
@@ -1109,6 +1120,7 @@ impl GpuState {
                 &self.device,
                 &self.queue,
                 &self.layouts.scene_pass_layout,
+                self.surface.hdr_scene_format,
                 self.surface.hdr_msaa_samples,
                 self.particle_quality,
             ));
@@ -1128,8 +1140,6 @@ impl GpuState {
             self.post.targets_3d = Some(Self::create_3d_targets(
                 &self.device,
                 &self.queue,
-                &self.layouts.depth_resolve_layout,
-                &self.post.depth_resolve_uniform_buf,
                 &self.layouts.taa_layout,
                 &self.post.taa_uniform_buf,
                 &self.layouts.eye_adapt_layout,
@@ -1148,7 +1158,7 @@ impl GpuState {
                 &self.samplers.sampler_linear_clamp,
                 self.surface.output_target.width,
                 self.surface.output_target.height,
-                self.surface.hdr_msaa_samples,
+                self.surface.hdr_scene_format,
             ));
         }
     }

@@ -114,12 +114,12 @@ fn luma_rgb(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-fn karis_luma(c: vec3<f32>) -> f32 {
-    let l = max(luma_rgb(sanitize_hdr(c)), 0.0);
+fn fast_karis_luma(c: vec3<f32>) -> f32 {
+    let l = clamp(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1000.0);
     return l / (1.0 + l);
 }
 
-// Lean luma-only Karis RCAS: preserves exact HDR hue with far less ALU than full-RGB filtering.
+// Lean luma-only Karis RCAS: preserves exact HDR hue with minimal ALU.
 fn apply_rcas(coord: vec2<i32>, dims: vec2<i32>, center_hdr: vec3<f32>, strength: f32) -> vec3<f32> {
     let lin_c = max(luma_rgb(center_hdr), 0.0);
     if (lin_c <= 1e-4) {
@@ -127,15 +127,15 @@ fn apply_rcas(coord: vec2<i32>, dims: vec2<i32>, center_hdr: vec3<f32>, strength
     }
     let max_coord = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
     let l_c = lin_c / (1.0 + lin_c);
-    let l_n = karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(0, -1), vec2<i32>(0, 0), max_coord), 0).rgb);
-    let l_s = karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord), 0).rgb);
-    let l_w = karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(-1, 0), vec2<i32>(0, 0), max_coord), 0).rgb);
-    let l_e = karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let l_n = fast_karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(0, -1), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let l_s = fast_karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let l_w = fast_karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(-1, 0), vec2<i32>(0, 0), max_coord), 0).rgb);
+    let l_e = fast_karis_luma(textureLoad(t_hdr, clamp(coord + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord), 0).rgb);
 
     let min_l = min(l_c, min(min(l_n, l_s), min(l_w, l_e)));
     let max_l = max(l_c, max(max(l_n, l_s), max(l_w, l_e)));
     let hit_min = min_l / max(4.0 * max_l, 1e-4);
-    let hit_max = (1.0 - max_l) / max(4.0 * min_l - 4.0, -1e-4);
+    let hit_max = (1.0 - max_l) / min(4.0 * min_l - 4.0, -1e-4);
     let lobe = clamp(max(-hit_min, hit_max) * clamp(strength, 0.0, 1.0), -0.18, 0.0);
 
     let sharp_l = max((l_c + lobe * (l_n + l_s + l_w + l_e)) / max(1.0 + 4.0 * lobe, 1e-4), 0.0);

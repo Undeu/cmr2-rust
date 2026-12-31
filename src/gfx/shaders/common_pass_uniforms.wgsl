@@ -1,6 +1,5 @@
 struct PassUniforms {
     view_proj: mat4x4<f32>,
-    unjittered_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
     light_vp_0: mat4x4<f32>,
     light_vp_1: mat4x4<f32>,
@@ -18,7 +17,9 @@ struct PassUniforms {
     fog_color: vec4<f32>,
     // x = fog_start, y = fog_end, z = csm_texel_0, w = csm_texel_1
     fog_params: vec4<f32>,
+    // xyz = camera-facing billboard right, w = jitter_uv.x
     billboard_right: vec4<f32>,
+    // xyz = camera-facing billboard forward, w = jitter_uv.y
     billboard_forward: vec4<f32>,
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,

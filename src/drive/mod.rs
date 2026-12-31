@@ -387,7 +387,9 @@ async fn drive(
             frame_log,
             suspension_log,
             f9_snaps,
-            development_mode: false,
+            development_mode: !cfg!(feature = "demo")
+                && crate::storage::is_automated_review_env()
+                && std::env::var_os("CMR2_DEV_GEOMETRY").is_some(),
             frametime_history: development::FrametimeHistory::default(),
             damage_overlay: true,
             harnesses,

@@ -42,8 +42,7 @@ struct VertexOut {
     @location(4) distance_to_camera: f32,
     @location(5) is_billboard: f32,
     @location(6) retroreflectivity: f32,
-    @location(7) curr_clip: vec4<f32>,
-    @location(8) prev_clip: vec4<f32>,
+    @location(7) prev_clip: vec4<f32>,
 };
 
 struct MrtOut {
@@ -51,13 +50,13 @@ struct MrtOut {
     @location(1) velocity: vec2<f32>,
 };
 
-fn compute_velocity(curr_clip: vec4<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
-    if (curr_clip.w <= 1e-4 || prev_clip.w <= 1e-4) {
+fn compute_velocity(clip_xy: vec2<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
+    if (prev_clip.w <= 1e-4) {
         return vec2<f32>(0.0);
     }
-    let curr_ndc = curr_clip.xy / curr_clip.w;
+    let curr_uv = clip_xy / max(u_pass.shadow_params.zw, vec2<f32>(1.0))
+        - vec2<f32>(u_pass.billboard_right.w, u_pass.billboard_forward.w);
     let prev_ndc = prev_clip.xy / prev_clip.w;
-    let curr_uv = vec2<f32>(curr_ndc.x * 0.5 + 0.5, 0.5 - curr_ndc.y * 0.5);
     let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
     return curr_uv - prev_uv;
 }
@@ -89,7 +88,6 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.distance_to_camera = clip.w;
     out.is_billboard = select(0.0, 1.0, dot(in.aux.xyz, in.aux.xyz) > 1e-6);
     out.retroreflectivity = in.aux.w;
-    out.curr_clip = u_pass.unjittered_view_proj * vec4<f32>(world_pos, 1.0);
     out.prev_clip = u_pass.prev_view_proj * vec4<f32>(prev_world_pos, 1.0);
     return out;
 }
@@ -264,6 +262,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
 fn fs_main_mrt(in: VertexOut, @builtin(front_facing) is_front: bool) -> MrtOut {
     var out: MrtOut;
     out.color = eval_scene_color(in, is_front);
-    out.velocity = compute_velocity(in.curr_clip, in.prev_clip);
+    out.velocity = compute_velocity(in.clip_position.xy, in.prev_clip);
     return out;
 }

@@ -30,7 +30,8 @@ pub(super) fn draw_geometry(camera: &Camera3D, car: &Car, axles: Axles) {
             (1.0 - clip.y / clip.w) * screen_height() * 0.5,
         )
     };
-    let bar = |start, end, color| {
+    let mut bars: Vec<(Vec2, Vec2, Color)> = Vec::with_capacity(48);
+    let mut bar = |start, end, color| {
         let mut a = clip_space(start);
         let mut b = clip_space(end);
         // Clip against the near plane before dividing by w (WGPU Z in [0, w]).
@@ -44,9 +45,7 @@ pub(super) fn draw_geometry(camera: &Camera3D, car: &Car, axles: Axles) {
         } else if db < 0.0 {
             b = a.lerp(b, da / (da - db));
         }
-        let (a, b) = (project(a), project(b));
-        draw_line(a.x, a.y, b.x, b.y, 6.0, BLACK);
-        draw_line(a.x, a.y, b.x, b.y, 3.0, color);
+        bars.push((project(a), project(b), color));
     };
     let joints: [_; 4] =
         std::array::from_fn(|i| axles.wheels[i].linkage(car.wheels[i].travel, car.steering));
@@ -98,6 +97,14 @@ pub(super) fn draw_geometry(camera: &Camera3D, car: &Car, axles: Axles) {
         if let Some([chassis, attachment]) = joint.cone_ends {
             bar(chassis, attachment, CONE);
         }
+    }
+
+    // Two-pass capsule draw so black outlines merge cleanly at every joint.
+    for &(a, b, _) in &bars {
+        draw_line(a.x, a.y, b.x, b.y, 6.0, BLACK);
+    }
+    for &(a, b, color) in &bars {
+        draw_line(a.x, a.y, b.x, b.y, 3.0, color);
     }
 
     for (center, color) in [

@@ -229,6 +229,8 @@ pub(super) struct GpuParticleSystem {
     // Render pipelines (main MSAA & mirror 1x)
     rp_opaque_main: wgpu::RenderPipeline,
     rp_translucent_main: wgpu::RenderPipeline,
+    rp_opaque_main_nomrt: wgpu::RenderPipeline,
+    rp_translucent_main_nomrt: wgpu::RenderPipeline,
     rp_opaque_mirror: wgpu::RenderPipeline,
     rp_translucent_mirror: wgpu::RenderPipeline,
     // Static buffers & textures
@@ -325,6 +327,7 @@ impl GpuParticleSystem {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene_pass_layout: &wgpu::BindGroupLayout,
+        hdr_scene_format: wgpu::TextureFormat,
         hdr_msaa_samples: u32,
         quality: ParticleQuality,
     ) -> Self {
@@ -533,12 +536,13 @@ impl GpuParticleSystem {
         let make_rp = |label: &str,
                        vs_entry: &str,
                        fs_entry: &str,
+                       color_format: wgpu::TextureFormat,
                        with_velocity_mrt: bool,
                        blend: Option<wgpu::BlendState>,
                        depth_write: bool,
                        cull_mode: Option<wgpu::Face>| {
             let color_target = Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: color_format,
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             });
@@ -596,6 +600,7 @@ impl GpuParticleSystem {
             "particles-opaque-main",
             "vs_opaque",
             "fs_opaque_mrt",
+            hdr_scene_format,
             true,
             None,
             true,
@@ -605,7 +610,28 @@ impl GpuParticleSystem {
             "particles-translucent-main",
             "vs_translucent",
             "fs_translucent_mrt",
+            hdr_scene_format,
             true,
+            Some(premul_blend),
+            false,
+            None,
+        );
+        let rp_opaque_main_nomrt = make_rp(
+            "particles-opaque-main-nomrt",
+            "vs_opaque",
+            "fs_opaque",
+            hdr_scene_format,
+            false,
+            None,
+            true,
+            Some(wgpu::Face::Back),
+        );
+        let rp_translucent_main_nomrt = make_rp(
+            "particles-translucent-main-nomrt",
+            "vs_translucent",
+            "fs_translucent",
+            hdr_scene_format,
+            false,
             Some(premul_blend),
             false,
             None,
@@ -614,6 +640,7 @@ impl GpuParticleSystem {
             "particles-opaque-mirror",
             "vs_opaque",
             "fs_opaque",
+            wgpu::TextureFormat::Rgba16Float,
             false,
             None,
             true,
@@ -623,6 +650,7 @@ impl GpuParticleSystem {
             "particles-translucent-mirror",
             "vs_translucent",
             "fs_translucent",
+            wgpu::TextureFormat::Rgba16Float,
             false,
             Some(premul_blend),
             false,
@@ -811,6 +839,8 @@ impl GpuParticleSystem {
             cs_sim,
             rp_opaque_main,
             rp_translucent_main,
+            rp_opaque_main_nomrt,
+            rp_translucent_main_nomrt,
             rp_opaque_mirror,
             rp_translucent_mirror,
             index_buf,
@@ -1269,13 +1299,24 @@ impl GpuParticleSystem {
         scene_pass_bg: &'a wgpu::BindGroup,
         pass_offset: u32,
         mode: GpuParticleDrawMode,
+        with_velocity_mrt: bool,
     ) {
-        let (pipe, rbg, indirect_offset) = match mode {
-            GpuParticleDrawMode::Opaque => (&self.rp_opaque_main, &self.render_bg_opaque, 0_u64),
-            GpuParticleDrawMode::Translucent => {
+        let (pipe, rbg, indirect_offset) = match (mode, with_velocity_mrt) {
+            (GpuParticleDrawMode::Opaque, true) => {
+                (&self.rp_opaque_main, &self.render_bg_opaque, 0_u64)
+            }
+            (GpuParticleDrawMode::Opaque, false) => {
+                (&self.rp_opaque_main_nomrt, &self.render_bg_opaque, 0_u64)
+            }
+            (GpuParticleDrawMode::Translucent, true) => {
                 (&self.rp_translucent_main, &self.render_bg_translucent, 32_u64)
             }
-            GpuParticleDrawMode::MirrorLod => {
+            (GpuParticleDrawMode::Translucent, false) => (
+                &self.rp_translucent_main_nomrt,
+                &self.render_bg_translucent,
+                32_u64,
+            ),
+            (GpuParticleDrawMode::MirrorLod, _) => {
                 (&self.rp_opaque_mirror, &self.render_bg_mirror, 64_u64)
             }
         };

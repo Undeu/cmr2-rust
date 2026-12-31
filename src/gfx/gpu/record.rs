@@ -405,6 +405,13 @@ impl GpuState {
             .active_camera_unjittered_mvp
             .unwrap_or(vp);
         let prev_vp = self.active.active_prev_camera_mvp.unwrap_or(unjit_vp);
+        let jitter_uv = if matches!(self.active.active_target, TargetKind::Main)
+            && self.active.active_taa_eligible
+        {
+            self.active.active_jitter_uv
+        } else {
+            [0.0, 0.0]
+        };
         let l = self.active.active_lighting;
         let is_mirror = if matches!(self.active.active_target, TargetKind::RenderTarget(_)) {
             1.0
@@ -466,7 +473,6 @@ impl GpuState {
         };
         let pass_u = PassUniforms {
             view_proj: vp.to_cols_array_2d(),
-            unjittered_view_proj: unjit_vp.to_cols_array_2d(),
             prev_view_proj: prev_vp.to_cols_array_2d(),
             light_vp_0: l.light_vp[0].to_cols_array_2d(),
             light_vp_1: l.light_vp[1].to_cols_array_2d(),
@@ -502,8 +508,8 @@ impl GpuState {
                 l.csm_texel_size[0],
                 l.csm_texel_size[1],
             ],
-            billboard_right: [bb_right.x, bb_right.y, bb_right.z, 0.0],
-            billboard_forward: [bb_fwd.x, bb_fwd.y, bb_fwd.z, 0.0],
+            billboard_right: [bb_right.x, bb_right.y, bb_right.z, jitter_uv[0]],
+            billboard_forward: [bb_fwd.x, bb_fwd.y, bb_fwd.z, jitter_uv[1]],
             sky_zenith: [l.sky_zenith.x, l.sky_zenith.y, l.sky_zenith.z, l.sun_disc_alpha],
             sky_horizon: [l.sky_horizon.x, l.sky_horizon.y, l.sky_horizon.z, l.overcast],
             atmo_rayleigh: [
@@ -1356,46 +1362,55 @@ impl GpuState {
         if len < 1e-4 {
             return;
         }
-        let half = thickness * 0.5;
-        let nx = -dy / len * half;
-        let ny = dx / len * half;
+        let dir_x = dx / len;
+        let dir_y = dy / len;
+        let norm_x = -dir_y;
+        let norm_y = dir_x;
+        let half_w = (thickness * 0.5).max(0.5);
+        let hw = len * 0.5 + half_w;
+        let hh = half_w;
+        let pad = 1.5_f32;
+        let ux = hw + pad;
+        let uy = hh + pad;
+        let cx = (x1 + x2) * 0.5;
+        let cy = (y1 + y2) * 0.5;
         let c = color.to_u8_array();
+        let aux = [hw, hh, half_w, 0.0];
+        let p = |u: f32, v: f32| -> [f32; 3] {
+            [
+                cx + dir_x * u + norm_x * v,
+                cy + dir_y * u + norm_y * v,
+                0.0,
+            ]
+        };
         let verts = [
-            GpuVertex { position: [x1 + nx, y1 + ny, 0.0], uv: [0.0, 0.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
-            GpuVertex { position: [x2 + nx, y2 + ny, 0.0], uv: [1.0, 0.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
-            GpuVertex { position: [x2 - nx, y2 - ny, 0.0], uv: [1.0, 1.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
-            GpuVertex { position: [x1 - nx, y1 - ny, 0.0], uv: [0.0, 1.0], color: c, aux: [0.0; 4], normal: [0.0; 3] },
+            GpuVertex { position: p(-ux, -uy), uv: [-ux, -uy], color: c, aux, normal: [0.0; 3] },
+            GpuVertex { position: p(ux, -uy), uv: [ux, -uy], color: c, aux, normal: [0.0; 3] },
+            GpuVertex { position: p(ux, uy), uv: [ux, uy], color: c, aux, normal: [0.0; 3] },
+            GpuVertex { position: p(-ux, uy), uv: [-ux, uy], color: c, aux, normal: [0.0; 3] },
         ];
         self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &[0, 1, 2, 0, 2, 3]);
     }
 
     pub fn draw_circle(&mut self, sw: f32, sh: f32, cx: f32, cy: f32, r: f32, color: Color) {
-        const SEGS: usize = 24;
-        let c = color.to_u8_array();
-        let mut verts = Vec::with_capacity(SEGS + 1);
-        verts.push(GpuVertex {
-            position: [cx, cy, 0.0],
-            uv: [0.5, 0.5],
-            color: c,
-            aux: [0.0; 4],
-            normal: [0.0; 3],
-        });
-        for i in 0..SEGS {
-            let a = (i as f32) * std::f32::consts::TAU / (SEGS as f32);
-            verts.push(GpuVertex {
-                position: [cx + a.cos() * r, cy + a.sin() * r, 0.0],
-                uv: [0.5, 0.5],
-                color: c,
-                aux: [0.0; 4],
-                normal: [0.0; 3],
-            });
+        if r <= 0.0 {
+            return;
         }
-        let mut indices = Vec::with_capacity(SEGS * 3);
-        for i in 0..SEGS {
-            let next = if i + 1 == SEGS { 1 } else { (i + 2) as u32 };
-            indices.extend_from_slice(&[0, (i + 1) as u32, next]);
-        }
-        self.push_2d_tris(sw, sh, self.ui.white_texture.clone(), &verts, &indices);
+        self.draw_sdf_rounded_quad(
+            sw,
+            sh,
+            cx - r,
+            cy - r,
+            2.0 * r,
+            2.0 * r,
+            1.5,
+            r,
+            0.0,
+            color,
+            color,
+            color,
+            color,
+        );
     }
 
     pub fn draw_texture_ex(

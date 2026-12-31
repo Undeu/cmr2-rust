@@ -32,7 +32,7 @@ struct LensUniforms {
 };
 
 @group(0) @binding(0)
-var t_depth: texture_2d<f32>;
+var t_depth: texture_depth_2d;
 @group(0) @binding(1)
 var t_hdr: texture_2d<f32>;
 @group(0) @binding(2)
@@ -81,7 +81,7 @@ fn compute_headlight_occlusion(head_screen: vec4<f32>, depth_dims: vec2<i32>) ->
     for (var i = 0; i < 5; i = i + 1) {
         let suv = clamp(h_uv + offs[i], vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
         let px = clamp(vec2<i32>(suv * vec2<f32>(depth_dims)), vec2<i32>(0, 0), depth_dims - vec2<i32>(1, 1));
-        let d_scene = textureLoad(t_depth, px, 0).r;
+        let d_scene = textureLoad(t_depth, px, 0);
         vis += select(0.0, 1.0, d_scene + 0.004 >= h_z);
     }
     return vis * 0.2;
@@ -159,7 +159,7 @@ fn sample_sun_occlusion_point(
         vec2<i32>(0, 0),
         depth_dims - vec2<i32>(1, 1),
     );
-    let d = textureLoad(t_depth, px, 0).r;
+    let d = textureLoad(t_depth, px, 0);
     let hdr_rgb = sanitize(textureSampleLevel(t_hdr, s_lin, uv, 0.0).rgb);
     let hdr_l = luma(hdr_rgb);
     let sky_clear = d >= 0.99985;
@@ -492,7 +492,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                     vec2<i32>(0, 0),
                     depth_dims - vec2<i32>(1, 1),
                 );
-                let d = textureLoad(t_depth, px, 0).r;
+                let d = textureLoad(t_depth, px, 0);
                 var open_sky = select(0.0, 1.0, d >= 0.99985);
                 if (is_cockpit >= 0.5 && open_sky < 0.5) {
                     let h = sanitize(textureSampleLevel(t_hdr, s_lin, suv, 0.0).rgb);
@@ -525,7 +525,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             vec2<i32>(0, 0),
             depth_dims - vec2<i32>(1, 1),
         );
-        let scene_depth = textureLoad(t_depth, depth_px, 0).r;
+        let scene_depth = textureLoad(t_depth, depth_px, 0);
         var t_scene = 45.0;
         if (scene_depth < 0.9999) {
             let p_h = u.inv_vp * vec4<f32>(ndc_xy, scene_depth, 1.0);

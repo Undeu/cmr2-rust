@@ -1,7 +1,7 @@
 struct TaaUniforms {
     // x = 1.0 / width, y = 1.0 / height, z = reset (1.0 = ignore history), w = max_feedback (0.92)
     params0: vec4<f32>,
-    // x = jitter_uv.x, y = jitter_uv.y, z = vel_scale, w = frame_index
+    // x = jitter_uv.x, y = jitter_uv.y, z = dither_rg11b10 (1.0 or 0.0), w = frame_index
     params1: vec4<f32>,
 };
 
@@ -17,13 +17,25 @@ var t_depth: texture_depth_2d;
 var s_lin: sampler;
 @group(0) @binding(5)
 var<uniform> u: TaaUniforms;
-@group(0) @binding(6)
-var t_out: texture_storage_2d<rgba16float, write>;
 
-// 10x10 shared tile covering 8x8 workgroup + 1-pixel border (1.6 KB total).
-// Cuts VRAM texture reads and Karis/YCoCg conversions by ~5.8x vs per-pixel 3x3 loads.
-var<workgroup> tile_ycocg: array<vec3<f32>, 100>;
-var<workgroup> tile_depth: array<f32, 100>;
+struct VertexOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let pos = positions[index];
+    var out: VertexOut;
+    out.clip_position = vec4<f32>(pos, 0.0, 1.0);
+    out.uv = vec2<f32>(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+    return out;
+}
 
 fn sanitize(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), min(c, vec3<f32>(1000.0)), c >= vec3<f32>(0.0));
@@ -108,145 +120,126 @@ fn sample_history_catmull_rom(uv: vec2<f32>, tex_size: vec2<f32>) -> vec3<f32> {
     let wr = w3.x * w12.y;
     let wb = w12.x * w3.y;
 
-    let c_t = sanitize(textureSampleLevel(t_history, s_lin, p_t, 0.0).rgb);
-    let c_l = sanitize(textureSampleLevel(t_history, s_lin, p_l, 0.0).rgb);
-    let c_c = sanitize(textureSampleLevel(t_history, s_lin, p_c, 0.0).rgb);
-    let c_r = sanitize(textureSampleLevel(t_history, s_lin, p_r, 0.0).rgb);
-    let c_b = sanitize(textureSampleLevel(t_history, s_lin, p_b, 0.0).rgb);
+    let c_t = textureSampleLevel(t_history, s_lin, p_t, 0.0).rgb;
+    let c_l = textureSampleLevel(t_history, s_lin, p_l, 0.0).rgb;
+    let c_c = textureSampleLevel(t_history, s_lin, p_c, 0.0).rgb;
+    let c_r = textureSampleLevel(t_history, s_lin, p_r, 0.0).rgb;
+    let c_b = textureSampleLevel(t_history, s_lin, p_b, 0.0).rgb;
 
     let w_sum = max(wt + wl + wc + wr + wb, 1e-4);
     return sanitize((c_t * wt + c_l * wl + c_c * wc + c_r * wr + c_b * wb) / w_sum);
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_main(
-    @builtin(workgroup_id) gid: vec3<u32>,
-    @builtin(local_invocation_id) lid: vec3<u32>,
-    @builtin(global_invocation_id) gtid: vec3<u32>,
-) {
+// Animated Interleaved Gradient Noise in [-0.5, 0.5] to prevent Rg11b10Ufloat temporal drift.
+fn ign_signed(p: vec2<f32>, frame_idx: f32) -> f32 {
+    let shift = p + vec2<f32>(frame_idx * 5.588238);
+    return fract(52.9829189 * fract(dot(shift, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(t_current));
     let max_coord = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
-    let group_origin = vec2<i32>(gid.xy) * 8 - vec2<i32>(1, 1);
-    let lid_flat = lid.y * 8u + lid.x;
-
-    // Cooperative 10x10 tile load (64 threads load 100 pixels -> at most 2 loads/thread).
-    let tx0 = i32(lid_flat % 10u);
-    let ty0 = i32(lid_flat / 10u);
-    let p0 = clamp(group_origin + vec2<i32>(tx0, ty0), vec2<i32>(0, 0), max_coord);
-    tile_ycocg[lid_flat] = rgb_to_ycocg(karis_fwd(textureLoad(t_current, p0, 0).rgb));
-    tile_depth[lid_flat] = textureLoad(t_depth, p0, 0);
-
-    if (lid_flat < 36u) {
-        let i1 = lid_flat + 64u;
-        let tx1 = i32(i1 % 10u);
-        let ty1 = i32(i1 / 10u);
-        let p1 = clamp(group_origin + vec2<i32>(tx1, ty1), vec2<i32>(0, 0), max_coord);
-        tile_ycocg[i1] = rgb_to_ycocg(karis_fwd(textureLoad(t_current, p1, 0).rgb));
-        tile_depth[i1] = textureLoad(t_depth, p1, 0);
-    }
-
-    workgroupBarrier();
-
-    let coord = vec2<i32>(gtid.xy);
-    if (coord.x >= dims.x || coord.y >= dims.y) {
-        return;
-    }
-
-    let lx = i32(lid.x) + 1;
-    let ly = i32(lid.y) + 1;
-    let c_idx = ly * 10 + lx;
+    let coord = clamp(vec2<i32>(in.clip_position.xy), vec2<i32>(0, 0), max_coord);
 
     if (u.params0.z > 0.5) {
         let raw_hdr = sanitize(textureLoad(t_current, coord, 0).rgb);
-        textureStore(t_out, coord, vec4<f32>(raw_hdr, 1.0));
-        return;
+        return vec4<f32>(raw_hdr, 1.0);
     }
 
-    // 1. 5-tap X-pattern closest-depth dilation strictly from shared memory (0 VRAM reads).
-    var best_depth = tile_depth[c_idx];
+    // 1. 5-tap X-pattern closest-depth dilation (4-byte Depth32Float, L1 cached).
+    var best_depth = textureLoad(t_depth, coord, 0);
     var best_offset = vec2<i32>(0, 0);
 
-    let d_tl = tile_depth[(ly - 1) * 10 + (lx - 1)];
+    let p_tl = clamp(coord + vec2<i32>(-1, -1), vec2<i32>(0, 0), max_coord);
+    let d_tl = textureLoad(t_depth, p_tl, 0);
     if (d_tl < best_depth) {
         best_depth = d_tl;
         best_offset = vec2<i32>(-1, -1);
     }
-    let d_tr = tile_depth[(ly - 1) * 10 + (lx + 1)];
+    let p_tr = clamp(coord + vec2<i32>(1, -1), vec2<i32>(0, 0), max_coord);
+    let d_tr = textureLoad(t_depth, p_tr, 0);
     if (d_tr < best_depth) {
         best_depth = d_tr;
         best_offset = vec2<i32>(1, -1);
     }
-    let d_bl = tile_depth[(ly + 1) * 10 + (lx - 1)];
+    let p_bl = clamp(coord + vec2<i32>(-1, 1), vec2<i32>(0, 0), max_coord);
+    let d_bl = textureLoad(t_depth, p_bl, 0);
     if (d_bl < best_depth) {
         best_depth = d_bl;
         best_offset = vec2<i32>(-1, 1);
     }
-    let d_br = tile_depth[(ly + 1) * 10 + (lx + 1)];
+    let p_br = clamp(coord + vec2<i32>(1, 1), vec2<i32>(0, 0), max_coord);
+    let d_br = textureLoad(t_depth, p_br, 0);
     if (d_br < best_depth) {
+        best_depth = d_br;
         best_offset = vec2<i32>(1, 1);
     }
 
     let vel_coord = clamp(coord + best_offset, vec2<i32>(0, 0), max_coord);
-    var vel = textureLoad(t_velocity, vel_coord, 0).rg * u.params1.z;
+    var vel = textureLoad(t_velocity, vel_coord, 0).rg;
     if (!(vel.x >= -2.0 && vel.x <= 2.0 && vel.y >= -2.0 && vel.y <= 2.0)) {
         vel = vec2<f32>(0.0);
     }
 
-    let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) * u.params0.xy;
-    let prev_uv = uv - vel;
+    let prev_uv = in.uv - vel;
     if (prev_uv.x < 0.0 || prev_uv.x > 1.0 || prev_uv.y < 0.0 || prev_uv.y > 1.0) {
         let raw_hdr = sanitize(textureLoad(t_current, coord, 0).rgb);
-        textureStore(t_out, coord, vec4<f32>(raw_hdr, 1.0));
-        return;
+        return vec4<f32>(raw_hdr, 1.0);
     }
 
+    // 2. Smart history fetch: coherent 1-tap bilinear on analytical sky, 5-tap Catmull-Rom elsewhere.
     let tex_size = vec2<f32>(dims);
-    let hist_hdr = sample_history_catmull_rom(prev_uv, tex_size);
+    let hist_hdr = select(
+        sample_history_catmull_rom(prev_uv, tex_size),
+        sanitize(textureSampleLevel(t_history, s_lin, prev_uv, 0.0).rgb),
+        best_depth >= 0.99999,
+    );
 
-    // 2. 3x3 neighborhood variance clipping strictly from shared memory (0 VRAM reads).
-    let curr_ycocg = tile_ycocg[c_idx];
-    let n_tl = tile_ycocg[(ly - 1) * 10 + (lx - 1)];
-    let n_tc = tile_ycocg[(ly - 1) * 10 + lx];
-    let n_tr = tile_ycocg[(ly - 1) * 10 + (lx + 1)];
-    let n_ml = tile_ycocg[ly * 10 + (lx - 1)];
-    let n_mr = tile_ycocg[ly * 10 + (lx + 1)];
-    let n_bl = tile_ycocg[(ly + 1) * 10 + (lx - 1)];
-    let n_bc = tile_ycocg[(ly + 1) * 10 + lx];
-    let n_br = tile_ycocg[(ly + 1) * 10 + (lx + 1)];
+    // 3. 5-tap Cross (+) Karis + YCoCg variance clipping (4-byte Rg11b10Ufloat, L1 cached).
+    let curr_ycocg = rgb_to_ycocg(karis_fwd(textureLoad(t_current, coord, 0).rgb));
+    let n_tc = rgb_to_ycocg(karis_fwd(textureLoad(t_current, clamp(coord + vec2<i32>(0, -1), vec2<i32>(0, 0), max_coord), 0).rgb));
+    let n_bc = rgb_to_ycocg(karis_fwd(textureLoad(t_current, clamp(coord + vec2<i32>(0, 1), vec2<i32>(0, 0), max_coord), 0).rgb));
+    let n_ml = rgb_to_ycocg(karis_fwd(textureLoad(t_current, clamp(coord + vec2<i32>(-1, 0), vec2<i32>(0, 0), max_coord), 0).rgb));
+    let n_mr = rgb_to_ycocg(karis_fwd(textureLoad(t_current, clamp(coord + vec2<i32>(1, 0), vec2<i32>(0, 0), max_coord), 0).rgb));
 
-    let m1 = curr_ycocg + n_tc + n_ml + n_mr + n_bc + n_tl + n_tr + n_bl + n_br;
+    let m1 = curr_ycocg + n_tc + n_bc + n_ml + n_mr;
     let m2 = curr_ycocg * curr_ycocg
-        + n_tc * n_tc + n_ml * n_ml + n_mr * n_mr + n_bc * n_bc
-        + n_tl * n_tl + n_tr * n_tr + n_bl * n_bl + n_br * n_br;
+        + n_tc * n_tc + n_bc * n_bc + n_ml * n_ml + n_mr * n_mr;
 
-    let min_cross = min(curr_ycocg, min(min(n_tc, n_bc), min(n_ml, n_mr)));
-    let max_cross = max(curr_ycocg, max(max(n_tc, n_bc), max(n_ml, n_mr)));
-    let min_box = min(min_cross, min(min(n_tl, n_tr), min(n_bl, n_br)));
-    let max_box = max(max_cross, max(max(n_tl, n_tr), max(n_bl, n_br)));
+    let min_c = min(curr_ycocg, min(min(n_tc, n_bc), min(n_ml, n_mr)));
+    let max_c = max(curr_ycocg, max(max(n_tc, n_bc), max(n_ml, n_mr)));
 
-    let inv9 = 1.0 / 9.0;
-    let mean = m1 * inv9;
-    let variance = max(m2 * inv9 - mean * mean, vec3<f32>(0.0));
+    let mean = m1 * 0.2;
+    let variance = max(m2 * 0.2 - mean * mean, vec3<f32>(0.0));
     let sigma = sqrt(variance);
 
     let vel_px = length(vel * tex_size);
-    let gamma = mix(1.25, 0.90, clamp(vel_px / 16.0, 0.0, 1.0));
-    let blend_min = 0.5 * (min_cross + min_box);
-    let blend_max = 0.5 * (max_cross + max_box);
-    let aabb_min = max(blend_min, mean - gamma * sigma);
-    let aabb_max = min(blend_max, mean + gamma * sigma);
+    let gamma = mix(1.35, 0.95, clamp(vel_px / 16.0, 0.0, 1.0));
+    let aabb_min = max(min_c, mean - gamma * sigma);
+    let aabb_max = min(max_c, mean + gamma * sigma);
 
     let hist_ycocg = rgb_to_ycocg(karis_fwd(hist_hdr));
     let hist_clipped = clip_aabb(aabb_min, aabb_max, hist_ycocg);
     let clip_dist = length(hist_ycocg - hist_clipped);
 
-    // 3. Adaptive temporal blend: calm when stationary, responsive on motion/disocclusion.
+    // 4. Adaptive temporal blend: calm when stationary, responsive on motion/disocclusion.
     let base_alpha = 1.0 - clamp(u.params0.w, 0.0, 0.97);
     let vel_boost = clamp(vel_px / 28.0, 0.0, 1.0) * 0.12;
     let reject_boost = clamp(clip_dist * 1.5, 0.0, 0.25);
     let alpha = clamp(base_alpha + vel_boost + reject_boost, 0.05, 0.50);
 
     let resolved_ycocg = mix(hist_clipped, curr_ycocg, alpha);
-    let resolved_hdr = karis_inv(ycocg_to_rgb(resolved_ycocg));
-    textureStore(t_out, coord, vec4<f32>(resolved_hdr, 1.0));
+    var resolved_hdr = karis_inv(ycocg_to_rgb(resolved_ycocg));
+
+    // Unbiased sub-ULP stochastic dither for Rg11b10Ufloat (6/6/5 mantissa bits).
+    if (u.params1.z > 0.5) {
+        let n = ign_signed(in.clip_position.xy, u.params1.w);
+        resolved_hdr = max(
+            resolved_hdr * (vec3<f32>(1.0) + vec3<f32>(1.0 / 64.0, 1.0 / 64.0, 1.0 / 32.0) * n),
+            vec3<f32>(0.0),
+        );
+    }
+
+    return vec4<f32>(resolved_hdr, 1.0);
 }

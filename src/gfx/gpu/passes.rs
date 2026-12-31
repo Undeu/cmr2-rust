@@ -446,23 +446,41 @@ impl GpuState {
                     }
                 }
                 PassKind::Scene3D { overlay } => {
-                    let (color_view, vel_view, depth_view, pipelines_3d) = {
+                    if pass.target == TargetKind::Main && overlay {
+                        self.ensure_overlay_hdr();
+                    }
+                    let (color_view, vel_view, depth_view, pipelines_3d, use_velocity_mrt) = {
                         let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
                         let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
                         match pass.target {
-                            TargetKind::Main => {
-                                let hdr_view = if pass.taa_eligible {
-                                    &targets_3d.scene_hdr_view
-                                } else {
-                                    &targets_3d.resolved_hdr_views[0]
-                                };
+                            TargetKind::Main if overlay => {
+                                let ov = self
+                                    .post
+                                    .overlay_hdr
+                                    .as_ref()
+                                    .expect("overlay hdr target created");
                                 (
-                                    hdr_view,
-                                    Some(&targets_3d.velocity_view),
+                                    &ov.view,
+                                    None,
                                     &targets_3d.depth_view,
-                                    &gpu_3d.pipelines.pipelines_main,
+                                    &gpu_3d.pipelines.pipelines_rt,
+                                    false,
                                 )
                             }
+                            TargetKind::Main if pass.taa_eligible => (
+                                &targets_3d.scene_hdr_view,
+                                Some(&targets_3d.velocity_view),
+                                &targets_3d.depth_view,
+                                &gpu_3d.pipelines.pipelines_main,
+                                true,
+                            ),
+                            TargetKind::Main => (
+                                &targets_3d.resolved_hdr_views[0],
+                                None,
+                                &targets_3d.depth_view,
+                                &gpu_3d.pipelines.pipelines_main_nomrt,
+                                false,
+                            ),
                             TargetKind::RenderTarget(id) => {
                                 let Some(rt) = self.render_targets.get(id).and_then(Option::as_ref)
                                 else {
@@ -473,6 +491,7 @@ impl GpuState {
                                     None,
                                     &rt.depth_view,
                                     &gpu_3d.pipelines.pipelines_rt,
+                                    false,
                                 )
                             }
                         }
@@ -557,10 +576,16 @@ impl GpuState {
                         }
 
                         let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
+                        let rt_pipes_opt = if use_velocity_mrt {
+                            gpu_3d.pipelines.pipelines_main_rt.as_ref()
+                        } else {
+                            gpu_3d.pipelines.pipelines_main_rt_nomrt.as_ref()
+                        };
                         let rt_active_for_pass = pass.target == TargetKind::Main
+                            && !overlay
                             && self.rt_reflections_active()
                             && self.rt.rt_scene.is_some()
-                            && gpu_3d.pipelines.pipelines_main_rt.is_some();
+                            && rt_pipes_opt.is_some();
 
                         let mut last_pipeline: Option<(PipelineKind, bool)> = None;
                         let mut last_layout: Option<LayoutGroup> = None;
@@ -669,6 +694,7 @@ impl GpuState {
                                             &self.staging.scene_pass_bg,
                                             *pass_offset,
                                             *mode,
+                                            use_velocity_mrt,
                                         );
                                         // Invalidate cached render state because particle pass binds its own pipeline/layout/IB.
                                         last_pipeline = None;
@@ -720,10 +746,7 @@ impl GpuState {
 
                             if last_pipeline != Some((pipeline, use_rt)) {
                                 if use_rt {
-                                    let rt_pipes = gpu_3d
-                                        .pipelines
-                                        .pipelines_main_rt
-                                        .as_ref()
+                                    let rt_pipes = rt_pipes_opt
                                         .expect("RT pipelines must exist when RT pass is active");
                                     rpass.set_pipeline(&rt_pipes[&pipeline]);
                                 } else {

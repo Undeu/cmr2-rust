@@ -170,8 +170,6 @@ impl GpuState {
     pub(super) fn create_3d_targets(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        depth_resolve_layout: &wgpu::BindGroupLayout,
-        depth_resolve_uniform_buf: &wgpu::Buffer,
         taa_layout: &wgpu::BindGroupLayout,
         taa_uniform_buf: &wgpu::Buffer,
         eye_adapt_layout: &wgpu::BindGroupLayout,
@@ -190,7 +188,7 @@ impl GpuState {
         linear_sampler: &wgpu::Sampler,
         width: u32,
         height: u32,
-        hdr_msaa_samples: u32,
+        hdr_scene_format: wgpu::TextureFormat,
     ) -> Offscreen3dTargets {
         let extent = wgpu::Extent3d {
             width,
@@ -204,7 +202,7 @@ impl GpuState {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::Rgba16Float,
+            format: hdr_scene_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -229,10 +227,9 @@ impl GpuState {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 texture_binding_view_dimension: None,
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: hdr_scene_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::STORAGE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
@@ -282,52 +279,10 @@ impl GpuState {
                         binding: 5,
                         resource: taa_uniform_buf.as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&resolved_hdr_views[dst]),
-                    },
                 ],
             })
         };
         let taa_bgs = [make_taa_bg(0, "taa-bg-0"), make_taa_bg(1, "taa-bg-1")];
-
-        let resolved_depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("resolved-depth"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::R32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let resolved_depth_view = resolved_depth.create_view(&Default::default());
-        let depth_resolve_bg = if hdr_msaa_samples > 1 {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("depth-resolve-msaa-bg"),
-                layout: depth_resolve_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&depth_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: depth_resolve_uniform_buf.as_entire_binding(),
-                    },
-                ],
-            })
-        } else {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("depth-resolve-1x-bg"),
-                layout: depth_resolve_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&depth_view),
-                }],
-            })
-        };
 
         // 6-level HDR bloom mip pyramid (half-res down to 1/64)
         let aspect = (width.max(1) as f32) / (height.max(1) as f32);
@@ -350,7 +305,7 @@ impl GpuState {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 texture_binding_view_dimension: None,
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: hdr_scene_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
@@ -482,7 +437,7 @@ impl GpuState {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::Rgba16Float,
+            format: hdr_scene_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -494,7 +449,7 @@ impl GpuState {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&resolved_depth_view),
+                        resource: wgpu::BindingResource::TextureView(&depth_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -595,7 +550,7 @@ impl GpuState {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 texture_binding_view_dimension: None,
-                format: wgpu::TextureFormat::Rgba16Float,
+                format: hdr_scene_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
@@ -707,7 +662,7 @@ impl GpuState {
             make_eye_bg(&exp_view0, "eye-adapt-bg-1"),
         ];
 
-        // Full-res Rgba16Float target for spatial cinema & weather pass (DoF, Motion Blur, Droplets, Heat Haze)
+        // Full-res HDR target for spatial cinema & weather pass (DoF, Motion Blur, Droplets, Heat Haze)
         let post_hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("post-hdr"),
             size: extent,
@@ -715,7 +670,7 @@ impl GpuState {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
-            format: wgpu::TextureFormat::Rgba16Float,
+            format: hdr_scene_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -731,7 +686,7 @@ impl GpuState {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&resolved_depth_view),
+                        resource: wgpu::BindingResource::TextureView(&depth_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -810,9 +765,6 @@ impl GpuState {
             resolved_hdr_views,
             taa_bgs,
             depth_view,
-            depth_resolve_bg,
-            _resolved_depth: resolved_depth,
-            resolved_depth_view,
             _exposure_tex: [exp_tex0, exp_tex1],
             exposure_views: [exp_view0, exp_view1],
             eye_adapt_bgs,
@@ -829,6 +781,73 @@ impl GpuState {
             hdr_tonemap_bgs,
             post_tonemap_bgs,
         }
+    }
+
+    pub(super) fn ensure_overlay_hdr(&mut self) {
+        let w = self.surface.output_target.width.max(1);
+        let h = self.surface.output_target.height.max(1);
+        if self
+            .post
+            .overlay_hdr
+            .as_ref()
+            .is_some_and(|o| o.width == w && o.height == h)
+        {
+            return;
+        }
+        let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("overlay-hdr"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let tonemap_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("overlay-tonemap-bg"),
+            layout: &self.layouts.tonemap_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.post.tonemap_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&targets_3d.bloom_mips[0].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&targets_3d.lens_flare_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers.sampler_linear_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&targets_3d.exposure_views[0]),
+                },
+            ],
+        });
+        self.post.overlay_hdr = Some(super::OverlayHdrTarget {
+            width: w,
+            height: h,
+            _tex: tex,
+            view,
+            tonemap_bg,
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -850,6 +869,7 @@ impl GpuState {
             height,
             self.hdr.output_format,
         );
+        self.post.overlay_hdr = None;
         if self.post.targets_3d.is_some()
             && let Some(gpu_3d) = &self.pipelines.gpu_3d
             && let Some(particles) = &self.particles
@@ -857,8 +877,6 @@ impl GpuState {
             self.post.targets_3d = Some(Self::create_3d_targets(
                 &self.device,
                 &self.queue,
-                &self.layouts.depth_resolve_layout,
-                &self.post.depth_resolve_uniform_buf,
                 &self.layouts.taa_layout,
                 &self.post.taa_uniform_buf,
                 &self.layouts.eye_adapt_layout,
@@ -877,7 +895,7 @@ impl GpuState {
                 &self.samplers.sampler_linear_clamp,
                 width,
                 height,
-                self.surface.hdr_msaa_samples,
+                self.surface.hdr_scene_format,
             ));
         }
         self.post.prev_camera_vp = None;

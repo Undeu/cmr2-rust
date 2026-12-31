@@ -56,6 +56,10 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(t_tex, s_tex, in.uv);
+    let px_scale = max(
+        length(vec2<f32>(dpdx(in.uv.x), dpdy(in.uv.x))),
+        length(vec2<f32>(dpdx(in.uv.y), dpdy(in.uv.y))),
+    );
     var rgba = texel * in.tint;
     if (in.aux.z > 0.0) {
         // SDF rounded-box mode: uv holds local logical pixel offset from box center.
@@ -69,7 +73,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let p = in.uv;
         let q = abs(p) - (half_size - vec2<f32>(radius, radius));
         let dist = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - radius;
-        let aa = 0.85;
+        let aa = clamp(px_scale * 0.65, 0.35, 1.15);
         var col = in.tint;
         if (in.aux.w < 0.0) {
             let blur = max(-in.aux.w, 1.0);

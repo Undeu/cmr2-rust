@@ -54,7 +54,7 @@ pub(crate) use color::srgb_to_linear_f32;
 struct TaaUniforms {
     /// x = 1.0 / width, y = 1.0 / height, z = reset (1.0 = ignore history), w = max_feedback (0.92)
     params0: [f32; 4],
-    /// x = jitter_uv.x, y = jitter_uv.y, z = vel_scale, w = frame_index
+    /// x = jitter_uv.x, y = jitter_uv.y, z = dither_rg11b10 (1.0 or 0.0), w = frame_index
     params1: [f32; 4],
 }
 
@@ -82,12 +82,6 @@ struct ScenePostUniforms {
     dof_params: [f32; 4],
     motion_drop: [f32; 4],
     exhaust_params: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct DepthResolveUniforms {
-    params: [u32; 4],
 }
 
 #[repr(C)]
@@ -166,7 +160,6 @@ pub(super) const ALPHA_FLAG_CUTOUT: u32 = super::material::AlphaMode::FLAG_CUTOU
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct PassUniforms {
     view_proj: [[f32; 4]; 4],
-    unjittered_view_proj: [[f32; 4]; 4],
     prev_view_proj: [[f32; 4]; 4],
     light_vp_0: [[f32; 4]; 4],
     light_vp_1: [[f32; 4]; 4],
@@ -372,6 +365,14 @@ pub(super) struct OutputTarget {
     output_blit_bg: wgpu::BindGroup,
 }
 
+pub(super) struct OverlayHdrTarget {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) _tex: wgpu::Texture,
+    pub(super) view: wgpu::TextureView,
+    pub(super) tonemap_bg: wgpu::BindGroup,
+}
+
 pub(super) struct Offscreen3dTargets {
     _scene_hdr: wgpu::Texture,
     scene_hdr_view: wgpu::TextureView,
@@ -381,9 +382,6 @@ pub(super) struct Offscreen3dTargets {
     resolved_hdr_views: [wgpu::TextureView; 2],
     taa_bgs: [wgpu::BindGroup; 2],
     depth_view: wgpu::TextureView,
-    depth_resolve_bg: wgpu::BindGroup,
-    _resolved_depth: wgpu::Texture,
-    resolved_depth_view: wgpu::TextureView,
     _exposure_tex: [wgpu::Texture; 2],
     exposure_views: [wgpu::TextureView; 2],
     eye_adapt_bgs: [wgpu::BindGroup; 2],
@@ -414,6 +412,7 @@ pub(super) struct SwapchainState {
     pub(super) surface: wgpu::Surface<'static>,
     pub(super) surface_config: wgpu::SurfaceConfiguration,
     pub(super) sdr_swapchain_format: wgpu::TextureFormat,
+    pub(super) hdr_scene_format: wgpu::TextureFormat,
     pub(super) hdr_msaa_samples: u32,
     pub(super) uniform_stride: u32,
     pub(super) output_target: OutputTarget,
@@ -442,7 +441,6 @@ pub(super) struct BindGroupLayouts {
     pub(super) draw_uniform_layout: wgpu::BindGroupLayout,
     pub(super) shadow_pass_layout: wgpu::BindGroupLayout,
     pub(super) ui_uniform_layout: wgpu::BindGroupLayout,
-    pub(super) depth_resolve_layout: wgpu::BindGroupLayout,
     pub(super) taa_layout: wgpu::BindGroupLayout,
     pub(super) eye_adapt_layout: wgpu::BindGroupLayout,
     pub(super) bloom_layout: wgpu::BindGroupLayout,
@@ -514,12 +512,12 @@ pub(super) struct UiResources {
 
 pub(super) struct PostProcessResources {
     pub(super) tonemap_uniform_buf: wgpu::Buffer,
-    pub(super) depth_resolve_uniform_buf: wgpu::Buffer,
     pub(super) taa_uniform_buf: wgpu::Buffer,
     pub(super) eye_adapt_uniform_buf: wgpu::Buffer,
     pub(super) lens_uniform_buf: wgpu::Buffer,
     pub(super) scene_post_uniform_buf: wgpu::Buffer,
     pub(super) targets_3d: Option<Offscreen3dTargets>,
+    pub(super) overlay_hdr: Option<OverlayHdrTarget>,
     pub(super) taa_enabled: bool,
     pub(super) env_taa_override: Option<bool>,
     pub(super) taa_history_valid: bool,

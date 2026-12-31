@@ -45,7 +45,7 @@ impl GpuState {
         let gpu_3d = self.pipelines.gpu_3d.as_ref().expect("3D GPU ready");
         let targets_3d = self.post.targets_3d.as_ref().expect("3D targets ready");
 
-        // 0. Compute TAA resolve with ping-pong output (zero copy_texture_to_texture!).
+        // 0. Fragment TAA resolve with ping-pong output (full DCC, zero copy).
         let mut rcas_strength = 0.0_f32;
         let hdr_idx = if pass.taa_eligible {
             let dst = 1 - self.post.taa_ping;
@@ -54,6 +54,11 @@ impl GpuState {
             let taa_reset = !self.post.taa_history_valid
                 || cut_taa
                 || self.post.prev_camera_vp.is_none();
+            let dither_rg11b10 = if self.surface.hdr_scene_format == wgpu::TextureFormat::Rg11b10Ufloat {
+                1.0
+            } else {
+                0.0
+            };
             let taa_u = TaaUniforms {
                 params0: [
                     1.0 / (out_w.max(1) as f32),
@@ -64,7 +69,7 @@ impl GpuState {
                 params1: [
                     pass.jitter_uv[0],
                     pass.jitter_uv[1],
-                    1.0,
+                    dither_rg11b10,
                     self.post.taa_frame_index as f32,
                 ],
             };
@@ -77,15 +82,27 @@ impl GpuState {
             );
             let ts_writes = profiler
                 .as_mut()
-                .and_then(|p| p.alloc_compute_span(ProfileSpanKind::PostTaa));
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                .and_then(|p| p.alloc_span(ProfileSpanKind::PostTaa));
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("taa-resolve-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets_3d.resolved_hdr_views[dst],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
                 timestamp_writes: ts_writes,
+                occlusion_query_set: None,
+                multiview_mask: None,
             });
-            cpass.set_pipeline(&gpu_3d.pipelines.pipeline_taa);
-            cpass.set_bind_group(0, &targets_3d.taa_bgs[dst], &[]);
-            cpass.dispatch_workgroups(out_w.div_ceil(8), out_h.div_ceil(8), 1);
-            drop(cpass);
+            rpass.set_pipeline(&gpu_3d.pipelines.pipeline_taa);
+            rpass.set_bind_group(0, &targets_3d.taa_bgs[dst], &[]);
+            rpass.draw(0..3, 0..1);
+            drop(rpass);
 
             self.post.taa_ping = dst;
             self.post.taa_history_valid = true;
@@ -245,44 +262,9 @@ impl GpuState {
             let run_droplets = t.droplets > 0.001 && rain_eff > 0.01;
             let run_spatial =
                 run_dof || run_motion || run_droplets || heat_visible || allow_lens_splashes;
-            let flare_needs_depth = run_lens_flare
-                && ((sun_in_front && sun_off_edge < 0.42)
-                    || vol_headlights_needed
-                    || head_l_screen[2] > 0.005
-                    || head_r_screen[2] > 0.005);
-            let spatial_needs_depth = run_dof || run_motion || heat_visible;
-            let run_depth_resolve = flare_needs_depth || spatial_needs_depth;
 
-            // 1. Depth Resolve (MSAA/1x Depth32Float -> R32Float)
-            if run_depth_resolve {
-                let ts_writes = profiler
-                    .as_mut()
-                    .and_then(|p| p.alloc_span(ProfileSpanKind::PostDepthResolve));
-                let mut dpass =
-                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("depth-resolve-pass"),
-                        color_attachments: &[Some(
-                            wgpu::RenderPassColorAttachment {
-                                view: &targets_3d.resolved_depth_view,
-                                depth_slice: None,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            },
-                        )],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: ts_writes,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                dpass.set_pipeline(&gpu_3d.pipelines.pipeline_depth_resolve);
-                dpass.set_bind_group(0, &targets_3d.depth_resolve_bg, &[]);
-                dpass.draw(0..3, 0..1);
-            }
-
-            // 2. Unthresholded HDR Downsample Pyramid + Temporal Eye Adaptation
+            // 1. Unthresholded HDR Downsample Pyramid + Temporal Eye Adaptation
+            //    (lens_flare & scene_post sample Depth32Float directly; no depth_resolve pass!)
             if run_eye_adapt {
                 let dst_ping = 1 - self.post.exposure_ping;
                 let reset_exp = self.post.exposure_needs_reset || cut;
@@ -759,7 +741,14 @@ impl GpuState {
             (true, false) => &gpu_3d.pipelines.pipeline_tonemap_hdr,
             (true, true) => &gpu_3d.pipelines.pipeline_tonemap_overlay_hdr,
         });
-        let tm_bg = if tonemap_use_post_hdr {
+        let tm_bg = if overlay {
+            &self
+                .post
+                .overlay_hdr
+                .as_ref()
+                .expect("overlay hdr target ready")
+                .tonemap_bg
+        } else if tonemap_use_post_hdr {
             &targets_3d.post_tonemap_bgs[tonemap_exp_idx]
         } else {
             &targets_3d.hdr_tonemap_bgs[hdr_idx][tonemap_exp_idx]
