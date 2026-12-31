@@ -17,7 +17,7 @@ use crate::drive::{
     suspension::GRAVITY,
     terrain::{
         ASPHALT, DEEP_WATER, GRAINY_SNOW, ICE, MUD, PACKED_SNOW, SHALLOW_WATER, SNOW_BANK,
-        SNOW_FIELD, SNOW_SCRUB, Terrain,
+        SNOW_FIELD, SNOW_SCRUB, SurfaceKind, Terrain,
     },
 };
 
