@@ -134,6 +134,7 @@ pub(super) enum ProfileSpanKind {
     MainParticles,
     MainOther,
     PostTaa,
+    #[allow(dead_code)]
     PostDepthResolve,
     PostEyeAdapt,
     PostBloom,
