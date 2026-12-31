@@ -1313,8 +1313,8 @@ mod tests {
         tr.finish_step(0.1, true, false);
         assert!(!tr.has_active_lens_splashes());
 
-        // Step past life_max + 0.15s margin
-        for _ in 0..6 {
+        // Step past life_max + 0.15s margin (0.55s total: 0.1s above + 5x0.1s here).
+        for _ in 0..5 {
             assert!(tr.begin_step(&[], true, false));
             tr.finish_step(0.1, true, false);
         }

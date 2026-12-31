@@ -4,7 +4,7 @@ use crate::color_u8;
 use crate::gfx::{
     AlphaMode as Alpha, BLACK, Camera3D, Color, LensCameraProfile, LensFrameParams,
     LightingParams, Mat4, Material, Mesh, Quat, RtSceneBuilder, RtSceneHandle, SHADOW_MAP_SIZE,
-    StaticMesh, Texture2D, Vec2, Vec3, Vertex, WHITE, begin_shadow_pass, clear_background,
+    Texture2D, Vec2, Vec3, Vertex, WHITE, begin_shadow_pass, clear_background,
     draw_mesh, draw_plane, draw_static_mesh, draw_static_mesh_with_model, end_shadow_pass,
     gl_use_default_material, gl_use_material, screen_phys_size, set_camera,
     set_celestial_uniforms, set_default_camera, set_lighting, update_sky_lut_gpu,
