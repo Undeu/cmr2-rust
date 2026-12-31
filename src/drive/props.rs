@@ -9,7 +9,7 @@ use super::{
     physics::{Car, STEP},
     poles::Pole,
     stage_model::{DynamicPropSpec, PropAnchorMode, PropMaterial},
-    suspension::{Axles, GRAVITY},
+    suspension::Axles,
     terrain::Terrain,
 };
 
