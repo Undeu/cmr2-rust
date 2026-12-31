@@ -642,6 +642,77 @@ fn extract_road_cables(
     }
 }
 
+fn cap_missing_bottom_faces<'a>(faces: &mut Vec<(&'a String, [StageVertex; 3])>) {
+    let mut has_bottom = false;
+    let mut has_top = false;
+    let mut min_y = f32::INFINITY;
+    let mut top_y_sum = 0.0_f32;
+    let mut top_v_count = 0usize;
+    let mut all_verts: Vec<StageVertex> = Vec::with_capacity(faces.len() * 3);
+
+    for (_, tri) in faces.iter() {
+        let fn_ = (tri[1].position - tri[0].position)
+            .cross(tri[2].position - tri[0].position)
+            .normalize_or_zero();
+        if fn_.y < -0.7 {
+            has_bottom = true;
+            break;
+        }
+        if fn_.y > 0.7 {
+            has_top = true;
+            for v in tri {
+                top_y_sum += v.position.y;
+                top_v_count += 1;
+            }
+        }
+        for v in tri {
+            min_y = min_y.min(v.position.y);
+            all_verts.push(*v);
+        }
+    }
+    if has_bottom || !has_top || top_v_count == 0 {
+        return;
+    }
+
+    let fallback_drop = ((top_y_sum / top_v_count as f32) - min_y).max(0.05);
+    let mut caps = Vec::new();
+    for &(mat_name, tri) in faces.iter() {
+        let fn_ = (tri[1].position - tri[0].position)
+            .cross(tri[2].position - tri[0].position)
+            .normalize_or_zero();
+        if fn_.y <= 0.7 {
+            continue;
+        }
+        let bot_normal = -fn_;
+        let map_bottom = |v: StageVertex| -> StageVertex {
+            let mut best_pos = v.position - Vec3::Y * fallback_drop;
+            let mut best_y = f32::INFINITY;
+            for cand in &all_verts {
+                let dx = cand.position.x - v.position.x;
+                let dz = cand.position.z - v.position.z;
+                if dx * dx + dz * dz < 0.08 * 0.08
+                    && cand.position.y < v.position.y - 0.05
+                    && cand.position.y < best_y
+                {
+                    best_y = cand.position.y;
+                    best_pos = cand.position;
+                }
+            }
+            StageVertex {
+                position: best_pos,
+                normal: bot_normal,
+                uv: v.uv,
+            }
+        };
+        let b0 = map_bottom(tri[0]);
+        let b1 = map_bottom(tri[1]);
+        let b2 = map_bottom(tri[2]);
+        // Flip winding so geometric normal points outward (-Y).
+        caps.push((mat_name, [b0, b2, b1]));
+    }
+    faces.extend(caps);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_objects(
     data: &[u8],
@@ -785,6 +856,7 @@ fn enrich_placed_objects(
             && billboard.is_none()
             && let Some(spec) = classify_placed_prop(&faces)
         {
+            cap_missing_bottom_faces(&mut faces);
             prop = Some(props.len());
             props.push(Prop::dynamic(spec));
         }
@@ -2216,5 +2288,37 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn cap_missing_bottom_faces_closes_open_bale_with_downward_uv_copy() {
+        let side = "hay_ba1c".to_owned();
+        let top = "hay_ba1a".to_owned();
+        let v = |x, y, z, u, vt| StageVertex {
+            position: vec3(x, y, z),
+            normal: Vec3::Y,
+            uv: vec2(u, vt),
+        };
+        let mut faces = vec![
+            // Top quad (normal +Y after CCW in right-handed space)
+            (&top, [v(-1.0, 0.7, -0.5, 0.0, 0.0), v(-1.0, 0.7, 0.5, 0.0, 0.5), v(1.0, 0.7, 0.5, 1.0, 0.5)]),
+            (&top, [v(-1.0, 0.7, -0.5, 0.0, 0.0), v(1.0, 0.7, 0.5, 1.0, 0.5), v(1.0, 0.7, -0.5, 1.0, 0.0)]),
+            // One side quad down to y = 0.0 so corner lookup snaps to exact authored base
+            (&side, [v(-1.0, 0.0, -0.5, 0.0, 1.0), v(1.0, 0.0, -0.5, 1.0, 1.0), v(1.0, 0.7, -0.5, 1.0, 0.5)]),
+        ];
+        cap_missing_bottom_faces(&mut faces);
+        assert_eq!(faces.len(), 5, "should synthesize 2 bottom tris");
+        let bot: Vec<_> = faces.iter().skip(3).collect();
+        for (mat, tri) in &bot {
+            assert_eq!(mat.as_str(), "hay_ba1a");
+            let n = (tri[1].position - tri[0].position)
+                .cross(tri[2].position - tri[0].position)
+                .normalize_or_zero();
+            assert!(n.y < -0.9, "bottom cap normal must point outward (-Y), got {n:?}");
+            assert!(tri.iter().all(|vv| vv.position.y.abs() < 1e-4));
+        }
+        // Calling a second time must be a no-op now that bottom faces exist.
+        cap_missing_bottom_faces(&mut faces);
+        assert_eq!(faces.len(), 5);
     }
 }

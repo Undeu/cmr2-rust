@@ -19,7 +19,6 @@ const OUT_OF_WORLD_DROP_M: f32 = 35.0;
 const MIN_HALF_EXTENT_INERTIA_M: f32 = 0.06;
 const TERRAIN_SLOP_M: f32 = 0.004;
 const PAIR_COMPLIANT_SLOP_M: f32 = 0.03;
-const PAIR_COMPLIANT_MAX_BIAS_V: f32 = 1.8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum BodyShape {
@@ -72,22 +71,25 @@ pub(super) struct CompliantSpec {
     pub max_compression_m: f32,
     pub stiffness_per_mass: f32,
     pub damping_ratio: f32,
+    pub car_friction: f32,
     pub squash_visual: f32,
 }
 
 impl CompliantSpec {
     pub const STRAW: Self = Self {
-        max_compression_m: 0.22,
-        stiffness_per_mass: 780.0,
-        damping_ratio: 0.85,
-        squash_visual: 0.14,
+        max_compression_m: 0.32,
+        stiffness_per_mass: 260.0,
+        damping_ratio: 0.95,
+        car_friction: 0.22,
+        squash_visual: 0.18,
     };
 
     pub const RUBBER: Self = Self {
-        max_compression_m: 0.13,
-        stiffness_per_mass: 1_400.0,
+        max_compression_m: 0.16,
+        stiffness_per_mass: 850.0,
         damping_ratio: 0.55,
-        squash_visual: 0.08,
+        car_friction: 0.42,
+        squash_visual: 0.09,
     };
 }
 
@@ -115,6 +117,7 @@ pub(super) struct DynamicBody {
     pub active_ever: bool,
     pub squash_dir: Vec3,
     pub squash_amount: f32,
+    pub previous_squash: f32,
     pub squash_permanent: f32,
     pub bounding_radius: f32,
 }
@@ -181,6 +184,7 @@ impl DynamicBody {
             active_ever: false,
             squash_dir: Vec3::Z,
             squash_amount: 0.0,
+            previous_squash: 0.0,
             squash_permanent: 0.0,
             bounding_radius: shape.bounding_radius(),
         }
@@ -205,12 +209,14 @@ impl DynamicBody {
         self.active_ever = false;
         self.squash_dir = Vec3::Z;
         self.squash_amount = 0.0;
+        self.previous_squash = 0.0;
         self.squash_permanent = 0.0;
     }
 
     pub fn sync_previous(&mut self) {
         self.previous_position = self.position;
         self.previous_rotation = self.rotation;
+        self.previous_squash = self.squash_amount;
     }
 
     pub fn interpolated_pose(&self, fraction: f32) -> (Vec3, Quat) {
@@ -227,12 +233,14 @@ impl DynamicBody {
         if !self.active_ever {
             return None;
         }
-        let (pos, rot) = self.interpolated_pose(fraction);
+        let f = fraction.clamp(0.0, 1.0);
+        let (pos, rot) = self.interpolated_pose(f);
         let delta_rot = (rot * self.rest_rotation.conjugate()).normalize();
         let mut axes = Mat3::from_quat(delta_rot);
-        if self.squash_amount > 1e-4 {
+        let s = (self.previous_squash + (self.squash_amount - self.previous_squash) * f)
+            .clamp(0.0, 0.25);
+        if s > 1e-4 {
             let d = self.squash_dir.try_normalize().unwrap_or(Vec3::Y);
-            let s = self.squash_amount.clamp(0.0, 0.25);
             let bulge = 1.0 + 0.35 * s;
             let comp = 1.0 - s;
             // Volume-preserving anisotropic squash in world space around the body origin:
@@ -293,7 +301,7 @@ impl DynamicBody {
 
     fn relax_squash(&mut self, dt: f32) {
         if self.squash_amount > self.squash_permanent + 1e-4 {
-            let decay = (-dt / 0.14).exp();
+            let decay = (-dt / 0.22).exp();
             self.squash_amount =
                 self.squash_permanent + (self.squash_amount - self.squash_permanent) * decay;
         } else {
@@ -362,7 +370,6 @@ pub(super) fn step_body(
     dt: f32,
 ) {
     body.hit_cooldown = (body.hit_cooldown - dt).max(0.0);
-    body.sync_previous();
     body.relax_squash(dt);
 
     if body.sleeping {
@@ -506,10 +513,11 @@ pub(super) fn step_body(
             let arm = p - body.position;
             let v_rel = body.velocity_at(p);
             let vn = v_rel.dot(n);
-            if vn < 0.0 {
+            let bias_v = ((depth - TERRAIN_SLOP_M).max(0.0) * 14.0).min(1.5);
+            if vn < bias_v {
                 let w_n = body.inv_mass_at(arm, n);
                 let rest = if vn < -1.1 { body.restitution } else { 0.0 };
-                let j_n = -(1.0 + rest) * vn / w_n.max(1e-6);
+                let j_n = (-(1.0 + rest) * vn.min(0.0) + bias_v) / w_n.max(1e-6);
                 body.apply_impulse_at(n * j_n, p);
 
                 let vt = v_rel - n * vn;
@@ -526,22 +534,22 @@ pub(super) fn step_body(
     }
     let _ = &sample_is_roll_ring;
 
-    if deepest > TERRAIN_SLOP_M {
-        let corr = ((deepest - TERRAIN_SLOP_M) * 0.72).min(0.18);
+    if deepest > 0.012 {
+        let corr = ((deepest - 0.012) * 0.30).min(0.025);
         body.position += deepest_normal * corr;
-        if supported {
-            // Rolling / resting damping when in contact with ground
-            if is_cylinder {
-                body.angular_velocity *= (1.0 - 0.35 * dt).clamp(0.0, 1.0);
-                body.velocity *= (1.0 - 0.25 * dt).clamp(0.0, 1.0);
-            } else {
-                body.angular_velocity *= (1.0 - 3.2 * dt).clamp(0.0, 1.0);
-                body.velocity *= (1.0 - 1.4 * dt).clamp(0.0, 1.0);
-            }
+    }
+    if supported {
+        // Rolling / resting damping when in contact with ground
+        if is_cylinder {
+            body.angular_velocity *= (1.0 - 0.35 * dt).clamp(0.0, 1.0);
+            body.velocity *= (1.0 - 0.25 * dt).clamp(0.0, 1.0);
+        } else if body.compliant.is_some() {
+            body.angular_velocity *= (1.0 - 5.5 * dt).clamp(0.0, 1.0);
+            body.velocity *= (1.0 - 1.6 * dt).clamp(0.0, 1.0);
+        } else {
+            body.angular_velocity *= (1.0 - 3.2 * dt).clamp(0.0, 1.0);
+            body.velocity *= (1.0 - 1.4 * dt).clamp(0.0, 1.0);
         }
-    } else if supported {
-        body.angular_velocity *= (1.0 - 2.2 * dt).clamp(0.0, 1.0);
-        body.velocity *= (1.0 - 0.8 * dt).clamp(0.0, 1.0);
     }
 
     // Sleep hysteresis
@@ -596,6 +604,7 @@ fn sat_obb_vs_aabb(
     body_half: Vec3,
     aabb_min: Vec3,
     aabb_max: Vec3,
+    horizontal_only: bool,
 ) -> Option<(f32, Vec3, Vec3)> {
     let aabb_center = (aabb_min + aabb_max) * 0.5;
     let aabb_half = (aabb_max - aabb_min) * 0.5;
@@ -633,20 +642,40 @@ fn sat_obb_vs_aabb(
         true
     };
 
-    for a in a_axes {
-        if !test_axis(a) {
+    if horizontal_only {
+        // First confirm real overlap on Y so non-overlapping bodies are rejected cleanly.
+        let ra_y = aabb_half.y;
+        let rb_y = body_half.x * b0.y.abs() + body_half.y * b1.y.abs() + body_half.z * b2.y.abs();
+        if ra_y + rb_y - d.y.abs() <= 0.0 {
             return None;
         }
-    }
-    for b in b_axes {
-        if !test_axis(b) {
-            return None;
-        }
-    }
-    for a in a_axes {
-        for b in b_axes {
-            if !test_axis(a.cross(b)) {
+        for a in [Vec3::X, Vec3::Z] {
+            if !test_axis(a) {
                 return None;
+            }
+        }
+        for b in b_axes {
+            let bh = b.with_y(0.0);
+            if bh.length_squared() > 0.04 && !test_axis(bh) {
+                return None;
+            }
+        }
+    } else {
+        for a in a_axes {
+            if !test_axis(a) {
+                return None;
+            }
+        }
+        for b in b_axes {
+            if !test_axis(b) {
+                return None;
+            }
+        }
+        for a in a_axes {
+            for b in b_axes {
+                if !test_axis(a.cross(b)) {
+                    return None;
+                }
             }
         }
     }
@@ -749,6 +778,13 @@ pub(super) fn collide_car_chassis(
     let body_rot_local = (inv_car_rot * body.rotation).normalize();
     let body_axes_local = Mat3::from_quat(body_rot_local);
 
+    let vert_ext_local = body.shape.vertical_extent(body_rot_local);
+    let body_top_local = body_center_local.y + vert_ext_local;
+    let body_bot_local = body_center_local.y - vert_ext_local;
+    let vertical_hull_overlap =
+        body_top_local > car_body_min.y + 0.08 && body_bot_local < car_body_max.y - 0.08;
+    let horizontal_sat = body.compliant.is_some() && vertical_hull_overlap;
+
     let (pen, mut local_normal, contact_local) = match body.shape {
         BodyShape::Box { half_extents } => sat_obb_vs_aabb(
             body_center_local,
@@ -756,18 +792,31 @@ pub(super) fn collide_car_chassis(
             half_extents,
             car_body_min,
             car_body_max,
+            horizontal_sat,
         )?,
         BodyShape::Cylinder {
             radius,
             half_height,
-        } => cylinder_vs_aabb_local(
-            body_center_local,
-            body_axes_local.y_axis,
-            radius,
-            half_height,
-            car_body_min,
-            car_body_max,
-        )?,
+        } => {
+            let (p, mut n, c) = cylinder_vs_aabb_local(
+                body_center_local,
+                body_axes_local.y_axis,
+                radius,
+                half_height,
+                car_body_min,
+                car_body_max,
+            )?;
+            if horizontal_sat && n.y.abs() > 0.25 {
+                let horiz_n = n.with_y(0.0).try_normalize().unwrap_or_else(|| {
+                    (body_center_local - car_center)
+                        .with_y(0.0)
+                        .try_normalize()
+                        .unwrap_or(Vec3::Z)
+                });
+                n = horiz_n;
+            }
+            (p, n, c)
+        }
     };
 
     // Wake immediately on any contact with the car!
@@ -816,7 +865,11 @@ pub(super) fn collide_car_chassis(
         }
     }
 
-    let world_normal = (car_pose.rotation * local_normal).normalize_or_zero();
+    let mut world_normal = (car_pose.rotation * local_normal).normalize_or_zero();
+    if body.compliant.is_some() && vertical_hull_overlap {
+        world_normal.y = world_normal.y.clamp(-0.12, 0.12);
+        world_normal = world_normal.try_normalize().unwrap_or(Vec3::Z);
+    }
     let chassis = axles.chassis;
     let car_com = car_pose.position + car_pose.rotation * axles.center_of_mass;
     let arm_car = world_point - car_com;
@@ -840,50 +893,81 @@ pub(super) fn collide_car_chassis(
     let approach_speed = (-vn).max(0.0);
 
     if let Some(spec) = body.compliant {
-        // Visco-elastic compliant contact (hay bales, rubber tire stacks)
+        // Progressive depth-gated elasto-plastic contact (soft & heavy straw bales, rubber tire stacks).
         body.record_squash(-world_normal, pen);
+        let max_comp = spec.max_compression_m.max(0.05);
+        let depth_frac = (pen / max_comp).clamp(0.0, 1.0);
+        let ramp = depth_frac.powf(1.35);
         let omega = spec.stiffness_per_mass.sqrt();
         let k = m_eff * spec.stiffness_per_mass;
         let c = 2.0 * spec.damping_ratio * m_eff * omega;
-        let mut f_n = (k * pen + c * approach_speed).max(0.0);
-        if pen > spec.max_compression_m {
-            let excess = pen - spec.max_compression_m;
-            f_n += 6.0 * k * excess;
-            // Positional safeguard beyond maximum compression (anti-tunneling at 180 km/h)
-            let sep = excess * 0.65;
-            let body_share = w_body / w_sum;
-            body.position += world_normal * (sep * body_share);
+        let damp_gate = 0.12 + 0.88 * depth_frac;
+        let f_spring = k * max_comp * ramp;
+        let f_damp = (c * damp_gate * approach_speed).min(k * max_comp * 2.4);
+        let mut f_n = (f_spring + f_damp).max(0.0);
+        if pen > max_comp {
+            let excess = pen - max_comp;
+            f_n += 2.5 * k * excess;
+            // Gentle anti-tunneling nudge only at extreme excess, capped small per substep.
+            if excess > 0.06 {
+                let sep = ((excess - 0.06) * 0.28).min(0.025);
+                let body_share = w_body / w_sum;
+                body.position += world_normal * (sep * body_share);
+            }
         }
-        let j_n = (f_n * dt).min(m_eff * (approach_speed * 1.15 + 0.65));
+        let j_n = (f_n * dt).min(m_eff * (approach_speed * 0.95 + 0.35));
         let imp_body = world_normal * j_n;
         let old_car_v = car.velocity;
         let old_car_w = car.angular_speed;
 
-        body.apply_impulse_at(imp_body, world_point);
+        // Moderate vertical lever arm on the bale so heavy bales slide and tip naturally.
+        let bale_point = world_point.with_y(body.position.y + (world_point.y - body.position.y) * 0.45);
+        let bale_arm = bale_point - body.position;
+        body.apply_impulse_at(imp_body, bale_point);
         linear_imp_body += imp_body;
-        angular_imp_body += arm_body.cross(imp_body);
+        angular_imp_body += bale_arm.cross(imp_body);
 
-        // Apply opposite reaction to car
-        let dv_car = chassis.inverse_mass(car_pose.rotation, -imp_body);
-        car.velocity += dv_car;
-        car.angular_speed +=
-            car_pose.rotation.conjugate() * chassis.inverse_inertia(car_pose.rotation, arm_car.cross(-imp_body));
+        // Linear reaction on car; attenuate roll/pitch torques so soft bales never launch/flip the car.
+        let mut local_arm_car = car_pose.rotation.conjugate() * arm_car;
+        local_arm_car.y *= 0.15;
+        let world_arm_car_mod = car_pose.rotation * local_arm_car;
+        let car_inertia = Vec3::from_array(chassis.inertia_kg_m2);
 
-        // Tangential friction
+        car.velocity += chassis.inverse_mass(car_pose.rotation, -imp_body);
+        let mut m_local = car_pose.rotation.conjugate() * world_arm_car_mod.cross(-imp_body);
+        m_local.x *= 0.18;
+        m_local.z *= 0.18;
+        m_local.y *= 0.55;
+        car.angular_speed += m_local / car_inertia;
+
+        // Tangential friction uses lower fender-vs-straw sliding friction (spec.car_friction),
+        // keeping high ground drag (body.friction) separate for bale-vs-terrain sliding.
         let vt = v_rel - world_normal * vn;
         let vt_len = vt.length();
         if vt_len > 1e-4 && j_n > 0.0 {
             let t_dir = vt / vt_len;
             let wt = chassis.inverse_mass_at(car_pose.rotation, arm_car, t_dir)
-                + body.inv_mass_at(arm_body, t_dir);
-            let jt = (vt_len / wt.max(1e-6)).min(body.friction * j_n);
+                + body.inv_mass_at(bale_arm, t_dir);
+            let jt = (vt_len / wt.max(1e-6)).min(spec.car_friction * j_n);
             let t_imp = -t_dir * jt;
-            body.apply_impulse_at(t_imp, world_point);
+            body.apply_impulse_at(t_imp, bale_point);
             linear_imp_body += t_imp;
-            angular_imp_body += arm_body.cross(t_imp);
+            angular_imp_body += bale_arm.cross(t_imp);
             car.velocity += chassis.inverse_mass(car_pose.rotation, -t_imp);
-            car.angular_speed += car_pose.rotation.conjugate()
-                * chassis.inverse_inertia(car_pose.rotation, arm_car.cross(-t_imp));
+            let mut tm_local = car_pose.rotation.conjugate() * world_arm_car_mod.cross(-t_imp);
+            tm_local.x *= 0.18;
+            tm_local.z *= 0.18;
+            tm_local.y *= 0.55;
+            car.angular_speed += tm_local / car_inertia;
+        }
+
+        let max_w = match body.shape {
+            BodyShape::Box { .. } => 6.5,
+            BodyShape::Cylinder { .. } => 10.0,
+        };
+        let bw = body.angular_velocity.length();
+        if bw > max_w {
+            body.angular_velocity *= max_w / bw;
         }
 
         // Exact energy dissipated in the compliant contact (bounded by relative kinetic energy)
@@ -966,6 +1050,14 @@ pub(super) fn collide_car_wheels(
     axles: Axles,
     dt: f32,
 ) -> Option<WheelBodyHit> {
+    // Wheel-over-debris only applies to low, light flat debris (hoods, bumpers, broken plastic bollards, sign boards),
+    // NEVER to tall/heavy compliant props like hay bales or concrete bollards.
+    if body.compliant.is_some()
+        || body.mass_kg > 45.0
+        || body.shape.vertical_extent(body.rotation) > 0.35
+    {
+        return None;
+    }
     let quick_r = 2.6 + body.bounding_radius;
     if body.position.distance_squared(car_pose.position) > quick_r * quick_r {
         return None;
@@ -1327,11 +1419,11 @@ pub(super) fn resolve_body_pair(a: &mut DynamicBody, b: &mut DynamicBody, dt: f3
         // Soft damped separation with slop so CMR2's slightly overlapping initial hay bale stacks NEVER explode!
         let m_eff = 1.0 / w_sum;
         let eff_pen = (pen - PAIR_COMPLIANT_SLOP_M).max(0.0);
-        let bias_v = (eff_pen * 6.0).min(PAIR_COMPLIANT_MAX_BIAS_V);
+        let bias_v = (eff_pen * 4.5).min(1.2);
         let target_vn = approach + bias_v;
         let j_n = if target_vn > 0.0 {
-            let stiff = 650.0_f32;
-            let f_max = (m_eff * stiff * eff_pen + 2.0 * 0.80 * m_eff * stiff.sqrt() * approach).max(0.0);
+            let stiff = 340.0_f32;
+            let f_max = (m_eff * stiff * eff_pen + 2.0 * 0.85 * m_eff * stiff.sqrt() * approach).max(0.0);
             (f_max * dt).min(m_eff * target_vn * 0.85)
         } else {
             0.0
@@ -1353,7 +1445,7 @@ pub(super) fn resolve_body_pair(a: &mut DynamicBody, b: &mut DynamicBody, dt: f3
             }
         }
         if eff_pen > 0.005 {
-            let corr = (eff_pen * 0.25).min(0.04);
+            let corr = (eff_pen * 0.12).min(0.012);
             let sa = w_a / w_sum;
             let sb = w_b / w_sum;
             a.position -= normal * (corr * sa);
@@ -1687,5 +1779,137 @@ mod tests {
             hit.unwrap().world_normal
         );
         assert!(hood.position.y >= 0.04, "hood must stay above ground, got y={:.3}", hood.position.y);
+    }
+
+    #[test]
+    fn wheels_skip_hay_bales_and_only_interact_with_light_low_debris() {
+        let axles = test_axles();
+        let ground = Ground {
+            height: 0.0,
+            normal: Vec3::Y,
+            surface: ASPHALT,
+        };
+        let mut car = Car::at_start(vec3(0.0, 0.0, 0.0), 0.0, ground, axles);
+        car.set_rolling_velocity(vec2(0.0, 16.0), axles);
+        let car_pose = car.pose();
+
+        let mut bale = DynamicBody::new(
+            vec3(0.76, 0.30, 1.16),
+            Quat::IDENTITY,
+            BodyShape::Box {
+                half_extents: vec3(0.6, 0.30, 0.5),
+            },
+            180.0,
+            0.88,
+            0.05,
+            1.2,
+            Some(CompliantSpec::STRAW),
+        );
+        assert!(
+            collide_car_wheels(&mut bale, &mut car, car_pose, axles, STEP * 0.5).is_none(),
+            "wheels must never apply vertical pop impulses to hay bales"
+        );
+
+        let mut hood = DynamicBody::new(
+            vec3(0.76, 0.06, 1.16),
+            Quat::IDENTITY,
+            BodyShape::Box {
+                half_extents: vec3(0.6, 0.05, 0.5),
+            },
+            14.0,
+            0.52,
+            0.22,
+            1.45,
+            None,
+        );
+        assert!(
+            collide_car_wheels(&mut hood, &mut car, car_pose, axles, STEP * 0.5).is_some(),
+            "wheels must still interact with low flat detached debris"
+        );
+    }
+
+    #[test]
+    fn tick_start_sync_interpolates_position_and_squash_smoothly() {
+        let terrain = flat_terrain();
+        let axles = test_axles();
+        let ground = Ground {
+            height: 0.0,
+            normal: Vec3::Y,
+            surface: ASPHALT,
+        };
+        let mut car = Car::at_start(vec3(0.0, 0.0, -2.1), 0.0, ground, axles);
+        car.set_rolling_velocity(vec2(0.0, 18.0), axles);
+        let mut bale = DynamicBody::new(
+            vec3(0.0, 0.35, 0.0),
+            Quat::IDENTITY,
+            BodyShape::Box {
+                half_extents: vec3(0.9, 0.35, 0.6),
+            },
+            180.0,
+            0.88,
+            0.05,
+            1.2,
+            Some(CompliantSpec::STRAW),
+        );
+        bale.wake();
+        bale.sync_previous();
+        let start_pos = bale.position;
+        let car_pose = car.pose();
+        let bmin = vec3(-0.82, -0.25, -1.75);
+        let bmax = vec3(0.82, 0.95, 1.75);
+        let hit = collide_car_chassis(&mut bale, &mut car, car_pose, axles, bmin, bmax, &terrain, STEP * 0.5);
+        assert!(hit.is_some());
+        step_body(&mut bale, &terrain, None, STEP * 0.5);
+        let t0 = bale.prop_transform(0.0).unwrap();
+        let t_mid = bale.prop_transform(0.5).unwrap();
+        let t1 = bale.prop_transform(1.0).unwrap();
+        assert!(
+            t0.position.abs_diff_eq(start_pos, 1e-4),
+            "previous_position must stay at tick start, not overwritten by collision: t0={:?}, start={:?}",
+            t0.position,
+            start_pos
+        );
+        assert!(t1.position.z > t_mid.position.z && t_mid.position.z >= t0.position.z);
+        assert!(bale.squash_amount > bale.previous_squash);
+    }
+
+    #[test]
+    fn compliant_straw_impact_keeps_car_upright_and_low_vertical_velocity() {
+        let terrain = flat_terrain();
+        let axles = test_axles();
+        let ground = Ground {
+            height: 0.0,
+            normal: Vec3::Y,
+            surface: ASPHALT,
+        };
+        let mut car = Car::at_start(vec3(0.45, 0.0, -3.0), 0.0, ground, axles);
+        car.set_rolling_velocity(vec2(0.0, 19.4), axles); // ~70 km/h glancing corner hit
+        let mut bale = DynamicBody::new(
+            vec3(0.0, 0.35, 0.0),
+            Quat::IDENTITY,
+            BodyShape::Box {
+                half_extents: vec3(0.9, 0.35, 0.6),
+            },
+            180.0,
+            0.88,
+            0.05,
+            1.2,
+            Some(CompliantSpec::STRAW),
+        );
+        let bmin = vec3(-0.82, -0.25, -1.75);
+        let bmax = vec3(0.82, 0.95, 1.75);
+        let mut max_vy = 0.0_f32;
+        let mut max_rp = 0.0_f32;
+        let sub_dt = STEP * 0.5;
+        for _ in 0..160 {
+            car.position += car.velocity * sub_dt;
+            let car_pose = car.pose();
+            collide_car_chassis(&mut bale, &mut car, car_pose, axles, bmin, bmax, &terrain, sub_dt);
+            step_body(&mut bale, &terrain, None, sub_dt);
+            max_vy = max_vy.max(car.velocity.y.abs());
+            max_rp = max_rp.max(car.angular_speed.x.abs()).max(car.angular_speed.z.abs());
+        }
+        assert!(max_vy < 0.8, "car vertical jump too high on glancing straw hit: max_vy={max_vy:.3}");
+        assert!(max_rp < 1.2, "car roll/pitch rate too violent on glancing straw hit: max_rp={max_rp:.3}");
     }
 }

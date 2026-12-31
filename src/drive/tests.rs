@@ -1103,6 +1103,24 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     let collider = &geometry.collider;
     let basis = BillboardBasis::new(Vec3::Z);
 
+    // 0. Verify 360° watertight closure on UK3 rectangular hay bales (bottom faces synthesized).
+    let bot_tris: usize = data
+        .stage
+        .scenery
+        .iter()
+        .filter(|m| m.name.starts_with("hay_ba"))
+        .flat_map(|m| m.cells.values())
+        .flat_map(|verts| verts.chunks_exact(3))
+        .filter(|t| {
+            let n = (t[1].vertex.position - t[0].vertex.position)
+                .cross(t[2].vertex.position - t[0].vertex.position)
+                .normalize_or_zero();
+            n.y < -0.7
+        })
+        .count();
+    println!("UK3 hay_ba bottom-facing tris: {bot_tris}");
+    assert!(bot_tris >= 134, "67 bottes rect UK3 doivent être fermées 360° (attendu >=134 tris dessous, got {bot_tris})");
+
     // 1. Spawn stability: 240 ticks (2 s) far from bales -> ZERO movement & tiny CPU cost!
     let far_ground = terrain.ground(data.position.xz(), data.position.y).unwrap();
     let mut parked = Car::at_start(data.position, data.heading, far_ground, axles);
@@ -1153,6 +1171,8 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     let mut soft_strength = 0.0_f32;
     let mut scenery_e = 0.0_f32;
     let mut straw_fx = 0usize;
+    let mut max_vy = 0.0_f32;
+    let mut max_rp = 0.0_f32;
     for _ in 0..160 {
         let before = car;
         car.position += vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
@@ -1160,16 +1180,19 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
         straw_fx += fx.iter().filter(|e| e.straw).count();
         soft_strength = soft_strength.max(car.impacts.soft.strength);
         scenery_e = scenery_e.max(car.impacts.scenery.energy_j);
+        max_vy = max_vy.max(car.velocity.y.abs());
+        max_rp = max_rp.max(car.angular_speed.x.abs()).max(car.angular_speed.z.abs());
     }
     let rect_after = props[rect_id].dynamic_body().unwrap().position;
     let upper_after = props[upper_id].dynamic_body().unwrap().position;
     let rect_car_speed_loss = 15.3 - car.velocity.z;
     println!(
-        "UK3 pile rect : lower_move={:.2} m, upper_dy={:.2} m, car_v_z={:.2} (loss={rect_car_speed_loss:.2}), soft={soft_strength:.2}, scenery_e={scenery_e:.1}, straw_fx={straw_fx}",
+        "UK3 pile rect : lower_move={:.2} m, upper_dy={:.2} m, car_v_z={:.2} (loss={rect_car_speed_loss:.2}), soft={soft_strength:.2}, scenery_e={scenery_e:.1}, straw_fx={straw_fx}, max_vy={max_vy:.3}, max_rp={max_rp:.3}",
         rect_after.distance(rect_pos),
         upper_after.y - upper_before.y,
         car.velocity.z
     );
+    assert!(max_vy < 0.8 && max_rp < 1.2, "voiture instable sur pile paille: max_vy={max_vy:.3}, max_rp={max_rp:.3}");
     assert_eq!(scenery_e, 0.0, "la paille ne doit jamais déclencher de choc rigide/étincelle");
     assert!(soft_strength > 0.5, "choc doux attendu sur la paille");
     assert!(straw_fx > 0, "des particules de paille doivent être émises");

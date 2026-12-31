@@ -791,6 +791,14 @@ impl PanelSystem {
         let mut pending_detaches: Vec<(PanelId, Vec3)> = Vec::new();
 
         let t = self.clock;
+        // Snapshot detached panel poses ONCE at tick start before any sub-step or pair collision.
+        for slot in &mut self.slots {
+            if slot.status == PanelStatus::Detached
+                && let Some(fly) = &mut slot.flying
+            {
+                fly.body.sync_previous();
+            }
+        }
         for i in 0..PANEL_COUNT {
             let pid = match i {
                 0 => PanelId::Hood,
@@ -1041,62 +1049,65 @@ impl PanelSystem {
                 }
                 PanelStatus::Detached => {
                     if let Some(fly) = &mut slot.flying {
-                        let mut car_copy = *car;
-                        // 1. Wake & disturb lightweight detached panel via aerodynamic wake
-                        apply_car_wake(&mut fly.body, &car_copy, pose, dt);
+                        let sub_dt = dt * 0.5;
+                        for _ in 0..2 {
+                            let mut car_copy = *car;
+                            // 1. Wake & disturb lightweight detached panel via aerodynamic wake
+                            apply_car_wake(&mut fly.body, &car_copy, pose, sub_dt);
 
-                        // 2. Car chassis <-> Panel OBB (with flat-ground anti-crush -Y guard)
-                        if let Some(hit) = collide_car_chassis(
-                            &mut fly.body,
-                            &mut car_copy,
-                            pose,
-                            self.axles,
-                            self.body_min - Vec3::splat(0.02),
-                            self.body_max + Vec3::splat(0.02),
-                            terrain,
-                            dt,
-                        ) && hit.approach_speed > 1.5
-                            && slot.hit_cooldown <= 0.0
-                        {
-                            slot.hit_cooldown = 0.09;
-                            let energy_j =
-                                (0.5 * fly.body.mass_kg * hit.approach_speed * hit.approach_speed)
-                                    .min(12_000.0);
-                            events.push(PanelCollisionEvent {
-                                local_point: hit.local_point.clamp(self.body_min, self.body_max),
-                                local_normal: -hit.local_normal,
-                                world_point: hit.world_point,
-                                world_normal: -hit.world_normal,
-                                energy_j,
-                                audio_strength: (hit.approach_speed * 0.55).clamp(0.8, 8.0),
-                                car_dv_xz: hit.car_dv_xz,
-                                car_dyaw: hit.car_dyaw,
-                                is_scrape: false,
-                            });
+                            // 2. Car chassis <-> Panel OBB (with flat-ground anti-crush -Y guard)
+                            if let Some(hit) = collide_car_chassis(
+                                &mut fly.body,
+                                &mut car_copy,
+                                pose,
+                                self.axles,
+                                self.body_min - Vec3::splat(0.02),
+                                self.body_max + Vec3::splat(0.02),
+                                terrain,
+                                sub_dt,
+                            ) && hit.approach_speed > 1.5
+                                && slot.hit_cooldown <= 0.0
+                            {
+                                slot.hit_cooldown = 0.09;
+                                let energy_j =
+                                    (0.5 * fly.body.mass_kg * hit.approach_speed * hit.approach_speed)
+                                        .min(12_000.0);
+                                events.push(PanelCollisionEvent {
+                                    local_point: hit.local_point.clamp(self.body_min, self.body_max),
+                                    local_normal: -hit.local_normal,
+                                    world_point: hit.world_point,
+                                    world_normal: -hit.world_normal,
+                                    energy_j,
+                                    audio_strength: (hit.approach_speed * 0.55).clamp(0.8, 8.0),
+                                    car_dv_xz: hit.car_dv_xz,
+                                    car_dyaw: hit.car_dyaw,
+                                    is_scrape: false,
+                                });
+                            }
+
+                            // 3. Wheels <-> Low/flat detached panel resting on road
+                            if let Some(whit) =
+                                collide_car_wheels(&mut fly.body, &mut car_copy, pose, self.axles, sub_dt)
+                                && slot.hit_cooldown <= 0.0
+                                && whit.car_up_dv > 0.12
+                            {
+                                slot.hit_cooldown = 0.12;
+                                events.push(PanelCollisionEvent {
+                                    local_point: inv_rot * (whit.world_point - pose.position),
+                                    local_normal: Vec3::Y,
+                                    world_point: whit.world_point,
+                                    world_normal: Vec3::Y,
+                                    energy_j: 0.0,
+                                    audio_strength: (whit.car_up_dv * 4.0).clamp(0.8, 2.1),
+                                    car_dv_xz: Vec2::ZERO,
+                                    car_dyaw: 0.0,
+                                    is_scrape: true,
+                                });
+                            }
+
+                            // 4. Gravity, drag, fixed-scenery bounces, multi-point terrain, and sleep
+                            step_body(&mut fly.body, terrain, obstacles, sub_dt);
                         }
-
-                        // 3. Wheels <-> Low/flat detached panel resting on road
-                        if let Some(whit) =
-                            collide_car_wheels(&mut fly.body, &mut car_copy, pose, self.axles, dt)
-                            && slot.hit_cooldown <= 0.0
-                            && whit.car_up_dv > 0.12
-                        {
-                            slot.hit_cooldown = 0.12;
-                            events.push(PanelCollisionEvent {
-                                local_point: inv_rot * (whit.world_point - pose.position),
-                                local_normal: Vec3::Y,
-                                world_point: whit.world_point,
-                                world_normal: Vec3::Y,
-                                energy_j: 0.0,
-                                audio_strength: (whit.car_up_dv * 4.0).clamp(0.8, 2.1),
-                                car_dv_xz: Vec2::ZERO,
-                                car_dyaw: 0.0,
-                                is_scrape: true,
-                            });
-                        }
-
-                        // 4. Gravity, drag, fixed-scenery bounces, multi-point terrain, and sleep
-                        step_body(&mut fly.body, terrain, obstacles, dt);
                     }
                     continue;
                 }

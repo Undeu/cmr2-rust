@@ -193,12 +193,29 @@ pub(super) fn replay_props(props: &mut [Prop], strikes: &[PropStrike], terrain: 
     replay_props_in_world(props, strikes, terrain, None);
 }
 
+// Run dynamic rigid/compliant bodies at 240 Hz (2 sub-steps per 120 Hz physics tick)
+// while keeping the global car/suspension/replay clock at `STEP` (120 Hz).
+const DYN_SUB_STEPS: usize = 2;
+
+fn lerp_car_pose(a: CarPose, b: CarPose, t: f32) -> CarPose {
+    CarPose {
+        position: a.position.lerp(b.position, t),
+        rotation: a.rotation.slerp(b.rotation, t).normalize(),
+        wheels: b.wheels,
+    }
+}
+
 pub(super) fn replay_props_in_world(
     props: &mut [Prop],
     strikes: &[PropStrike],
     terrain: &Terrain,
     obstacles: Option<NearbyObstacles<'_>>,
 ) {
+    for prop in props.iter_mut() {
+        if let Shape::Dynamic(d) = &mut prop.shape {
+            d.body.sync_previous();
+        }
+    }
     for &strike in strikes {
         match strike {
             PropStrike::FoldingOrFlying {
@@ -239,8 +256,7 @@ pub(super) fn replay_props_in_world(
             }
         }
     }
-    let mut awake_ids = Vec::new();
-    for (id, prop) in props.iter_mut().enumerate() {
+    for prop in props.iter_mut() {
         match &mut prop.shape {
             Shape::Dynamic(d) => {
                 d.fx_cooldown = (d.fx_cooldown - STEP).max(0.0);
@@ -249,15 +265,25 @@ pub(super) fn replay_props_in_world(
                 } else {
                     d.micro_flex = Vec3::ZERO;
                 }
-                if !d.body.sleeping {
-                    awake_ids.push(id);
-                }
             }
             _ => prop.step(terrain),
         }
     }
-    if !awake_ids.is_empty() {
-        step_dynamic_bodies_and_pairs(props, &awake_ids, terrain, obstacles);
+    let sub_dt = STEP / DYN_SUB_STEPS as f32;
+    for _ in 0..DYN_SUB_STEPS {
+        let mut awake_ids = Vec::new();
+        for (id, prop) in props.iter().enumerate() {
+            if let Shape::Dynamic(d) = &prop.shape
+                && !d.anchored
+                && !d.body.sleeping
+            {
+                awake_ids.push(id);
+            }
+        }
+        if awake_ids.is_empty() {
+            break;
+        }
+        step_dynamic_bodies_and_pairs(props, &awake_ids, terrain, obstacles, sub_dt);
     }
 }
 
@@ -266,6 +292,7 @@ fn step_dynamic_bodies_and_pairs(
     initial_awake: &[usize],
     terrain: &Terrain,
     obstacles: Option<NearbyObstacles<'_>>,
+    dt: f32,
 ) {
     let mut grid = SpatialGrid2D::default();
     let mut dyn_ids = Vec::new();
@@ -311,10 +338,8 @@ fn step_dynamic_bodies_and_pairs(
             && !d.anchored
             && !d.body.sleeping
         {
-            step_body(&mut d.body, terrain, obstacles, STEP);
+            step_body(&mut d.body, terrain, obstacles, dt);
             active_ids.push(id);
-        } else if let Shape::Dynamic(d) = &mut props[id].shape {
-            d.body.sync_previous();
         }
     }
 
@@ -344,7 +369,7 @@ fn step_dynamic_bodies_and_pairs(
             if let (Shape::Dynamic(da), Shape::Dynamic(db)) =
                 (&mut left[low].shape, &mut right[0].shape)
             {
-                let _ = resolve_body_pair(&mut da.body, &mut db.body, STEP);
+                let _ = resolve_body_pair(&mut da.body, &mut db.body, dt);
             }
         }
     }
@@ -539,7 +564,11 @@ impl Prop {
                 *progress = (*progress + STEP / *duration).min(1.0);
             }
             (Shape::Dynamic(d), _) => {
-                step_body(&mut d.body, terrain, None, STEP);
+                d.body.sync_previous();
+                let sub_dt = STEP / DYN_SUB_STEPS as f32;
+                for _ in 0..DYN_SUB_STEPS {
+                    step_body(&mut d.body, terrain, None, sub_dt);
+                }
             }
             _ => {}
         }
@@ -678,6 +707,13 @@ pub(super) fn step_props(
     mut strikes: Option<&mut Vec<PropStrike>>,
 ) -> Vec<PropFxEvent> {
     let mut fx_events = Vec::new();
+    // Snapshot previous dynamic body poses ONCE at tick start, before any anchored strike,
+    // car collision, pair solver, or 240 Hz sub-step, so 100% of frame motion interpolates cleanly.
+    for prop in props.iter_mut() {
+        if let Shape::Dynamic(d) = &mut prop.shape {
+            d.body.sync_previous();
+        }
+    }
     let initial_travel = car.position - previous_pose.position;
     if initial_travel != Vec3::ZERO || car.angular_speed != Vec3::ZERO {
         let pole_pose = |id: usize| match &props[id].shape {
@@ -959,188 +995,201 @@ pub(super) fn step_props(
 
     // 2. FREE Dynamic props (native mobile props like hay bales, drums, tire stacks, crates,
     //    AND every previously broken bollard/sign — always interactive, even while sleeping!)
-    let car_pos = car.position;
-    let car_pose_now = car.pose();
-    let mut awake_dyn_ids = Vec::new();
+    //    Stepped at 240 Hz (2 sub-steps per 120 Hz car tick) for smooth compliant contact & stacking.
     let mut any_dyn_prop = false;
-    for (id, prop) in props.iter_mut().enumerate() {
-        let Shape::Dynamic(d) = &mut prop.shape else {
-            continue;
-        };
-        any_dyn_prop = true;
-        d.fx_cooldown = (d.fx_cooldown - STEP).max(0.0);
-        if d.micro_flex.length_squared() > 1e-6 {
-            d.micro_flex *= (-STEP / 0.16).exp();
-        } else {
-            d.micro_flex = Vec3::ZERO;
-        }
-        if d.anchored {
-            continue;
-        }
-
-        let reach = 4.5 + d.body.bounding_radius;
-        if d.body.position.xz().distance_squared(car_pos.xz()) <= reach * reach {
-            // Wake & disturb lightweight debris with aerodynamic wake
-            if apply_car_wake(&mut d.body, car, car_pose_now, STEP)
-                && let Some(strikes) = strikes.as_deref_mut()
-                && d.body.velocity.length_squared() > 0.25
-            {
-                strikes.push(PropStrike::DynamicKick {
-                    id,
-                    point: d.body.position,
-                    linear_impulse: Vec3::ZERO,
-                    angular_impulse: Vec3::ZERO,
-                    break_anchor: false,
-                });
+    for prop in props.iter_mut() {
+        if let Shape::Dynamic(d) = &mut prop.shape {
+            any_dyn_prop = true;
+            d.fx_cooldown = (d.fx_cooldown - STEP).max(0.0);
+            if d.micro_flex.length_squared() > 1e-6 {
+                d.micro_flex *= (-STEP / 0.16).exp();
+            } else {
+                d.micro_flex = Vec3::ZERO;
             }
-
-            // Car chassis <-> DynamicBody (rigid or compliant straw/rubber)
-            if let Some(hit) = collide_car_chassis(
-                &mut d.body,
-                car,
-                car_pose_now,
-                axles,
-                CAR_BODY_MIN,
-                CAR_BODY_MAX,
-                terrain,
-                STEP,
-            ) {
-                let local_x = hit.local_point.x;
-                match d.material {
-                    PropMaterial::Straw => {
-                        // Straw absorbs ~80-85% of energy: 0 sparks, tiny dent only at very high speed / heavy round bale
-                        let car_e = hit.energy_j * 0.18;
-                        let soft_strength = (hit.approach_speed * 0.72 * (d.body.mass_kg / 220.0).clamp(0.6, 2.2))
-                            .max(hit.penetration_m * 14.0);
-                        car.impacts.soft.record_with_energy(
-                            soft_strength,
-                            if car_e > 1_800.0 { car_e } else { 0.0 },
-                            local_x,
-                            hit.world_point,
-                            -hit.world_normal,
-                        );
-                        if d.fx_cooldown <= 0.0 {
-                            d.fx_cooldown = 0.09;
-                            fx_events.push(PropFxEvent {
-                                position: hit.world_point,
-                                normal: -hit.world_normal,
-                                velocity: car.velocity,
-                                intensity: (hit.approach_speed / 10.0).clamp(0.25, 1.8),
-                                straw: true,
-                            });
-                        }
-                    }
-                    PropMaterial::Rubber => {
-                        let car_e = hit.energy_j * 0.30;
-                        car.impacts.soft.record_with_energy(
-                            hit.approach_speed * 0.65,
-                            if car_e > 900.0 { car_e } else { 0.0 },
-                            local_x,
-                            hit.world_point,
-                            -hit.world_normal,
-                        );
-                        if d.fx_cooldown <= 0.0 && hit.approach_speed > 2.5 {
-                            d.fx_cooldown = 0.12;
-                            fx_events.push(PropFxEvent {
-                                position: hit.world_point,
-                                normal: -hit.world_normal,
-                                velocity: car.velocity,
-                                intensity: (hit.approach_speed / 14.0).clamp(0.2, 1.2),
-                                straw: false,
-                            });
-                        }
-                    }
-                    PropMaterial::Wood => {
-                        car.impacts.soft.record_with_energy(
-                            hit.approach_speed * 0.85,
-                            hit.energy_j * 0.55,
-                            local_x,
-                            hit.world_point,
-                            -hit.world_normal,
-                        );
-                        if d.fx_cooldown <= 0.0 && hit.approach_speed > 2.5 {
-                            d.fx_cooldown = 0.12;
-                            fx_events.push(PropFxEvent {
-                                position: hit.world_point,
-                                normal: -hit.world_normal,
-                                velocity: car.velocity,
-                                intensity: (hit.approach_speed / 12.0).clamp(0.2, 1.3),
-                                straw: false,
-                            });
-                        }
-                    }
-                    PropMaterial::Plastic => {
-                        car.impacts.sign.record_with_energy(
-                            (hit.approach_speed * 0.45).min(6.0),
-                            hit.energy_j.min(180.0),
-                            local_x,
-                            hit.world_point,
-                            -hit.world_normal,
-                        );
-                    }
-                    PropMaterial::SheetMetal | PropMaterial::HollowMetal => {
-                        let scale = if d.material == PropMaterial::HollowMetal {
-                            0.60
-                        } else {
-                            0.25
-                        };
-                        car.impacts.sign.record_with_energy(
-                            hit.approach_speed * 0.75,
-                            hit.energy_j * scale,
-                            local_x,
-                            hit.world_point,
-                            -hit.world_normal,
-                        );
-                    }
-                    PropMaterial::Concrete => {
-                        car.impacts.scenery.record_with_energy(
-                            hit.approach_speed * 0.90,
-                            hit.energy_j,
-                            local_x,
-                            hit.world_point,
-                            -hit.world_normal,
-                        );
-                    }
-                }
-                if let Some(strikes) = strikes.as_deref_mut()
-                    && hit.linear_impulse_on_body.length_squared() > 1.0
-                {
-                    strikes.push(PropStrike::DynamicKick {
-                        id,
-                        point: hit.world_point,
-                        linear_impulse: hit.linear_impulse_on_body,
-                        angular_impulse: hit.angular_impulse_on_body,
-                        break_anchor: false,
-                    });
-                }
-            }
-
-            // Car wheels <-> Low dynamic props resting on road
-            if let Some(whit) = collide_car_wheels(&mut d.body, car, car_pose_now, axles, STEP)
-                && let Some(strikes) = strikes.as_deref_mut()
-            {
-                strikes.push(PropStrike::DynamicKick {
-                    id,
-                    point: whit.world_point,
-                    linear_impulse: whit.linear_impulse_on_body,
-                    angular_impulse: whit.angular_impulse_on_body,
-                    break_anchor: false,
-                });
-            }
-        }
-
-        if !d.body.sleeping {
-            awake_dyn_ids.push(id);
         }
     }
+    if any_dyn_prop {
+        let sub_dt = STEP / DYN_SUB_STEPS as f32;
+        let car_pose_end = car.pose();
+        let nearby_obs = obstacles.at(billboard);
+        for sub in 0..DYN_SUB_STEPS {
+            let frac = (sub + 1) as f32 / DYN_SUB_STEPS as f32;
+            let sub_pose = lerp_car_pose(previous_pose, car_pose_end, frac);
+            let mut awake_dyn_ids = Vec::new();
+            for (id, prop) in props.iter_mut().enumerate() {
+                let Shape::Dynamic(d) = &mut prop.shape else {
+                    continue;
+                };
+                if d.anchored {
+                    continue;
+                }
 
-    if any_dyn_prop && !awake_dyn_ids.is_empty() {
-        step_dynamic_bodies_and_pairs(
-            props,
-            &awake_dyn_ids,
-            terrain,
-            Some(obstacles.at(billboard)),
-        );
+                let reach = 4.5 + d.body.bounding_radius;
+                if d.body.position.xz().distance_squared(sub_pose.position.xz()) <= reach * reach {
+                    // Wake & disturb lightweight debris with aerodynamic wake
+                    if apply_car_wake(&mut d.body, car, sub_pose, sub_dt)
+                        && let Some(strikes) = strikes.as_deref_mut()
+                        && d.body.velocity.length_squared() > 0.25
+                    {
+                        strikes.push(PropStrike::DynamicKick {
+                            id,
+                            point: d.body.position,
+                            linear_impulse: Vec3::ZERO,
+                            angular_impulse: Vec3::ZERO,
+                            break_anchor: false,
+                        });
+                    }
+
+                    // Car chassis <-> DynamicBody (rigid or compliant straw/rubber)
+                    if let Some(hit) = collide_car_chassis(
+                        &mut d.body,
+                        car,
+                        sub_pose,
+                        axles,
+                        CAR_BODY_MIN,
+                        CAR_BODY_MAX,
+                        terrain,
+                        sub_dt,
+                    ) {
+                        let local_x = hit.local_point.x;
+                        match d.material {
+                            PropMaterial::Straw => {
+                                // Straw absorbs ~80-85% of energy: 0 sparks, tiny dent only at very high speed / heavy round bale
+                                let car_e = hit.energy_j * 0.18;
+                                let soft_strength = (hit.approach_speed * 0.72 * (d.body.mass_kg / 220.0).clamp(0.6, 2.2))
+                                    .max(hit.penetration_m * 14.0);
+                                car.impacts.soft.record_with_energy(
+                                    soft_strength,
+                                    if car_e > 1_800.0 { car_e } else { 0.0 },
+                                    local_x,
+                                    hit.world_point,
+                                    -hit.world_normal,
+                                );
+                                if d.fx_cooldown <= 0.0 {
+                                    d.fx_cooldown = 0.09;
+                                    fx_events.push(PropFxEvent {
+                                        position: hit.world_point,
+                                        normal: -hit.world_normal,
+                                        velocity: car.velocity,
+                                        intensity: (hit.approach_speed / 10.0).clamp(0.25, 1.8),
+                                        straw: true,
+                                    });
+                                }
+                            }
+                            PropMaterial::Rubber => {
+                                let car_e = hit.energy_j * 0.30;
+                                car.impacts.soft.record_with_energy(
+                                    hit.approach_speed * 0.65,
+                                    if car_e > 900.0 { car_e } else { 0.0 },
+                                    local_x,
+                                    hit.world_point,
+                                    -hit.world_normal,
+                                );
+                                if d.fx_cooldown <= 0.0 && hit.approach_speed > 2.5 {
+                                    d.fx_cooldown = 0.12;
+                                    fx_events.push(PropFxEvent {
+                                        position: hit.world_point,
+                                        normal: -hit.world_normal,
+                                        velocity: car.velocity,
+                                        intensity: (hit.approach_speed / 14.0).clamp(0.2, 1.2),
+                                        straw: false,
+                                    });
+                                }
+                            }
+                            PropMaterial::Wood => {
+                                car.impacts.soft.record_with_energy(
+                                    hit.approach_speed * 0.85,
+                                    hit.energy_j * 0.55,
+                                    local_x,
+                                    hit.world_point,
+                                    -hit.world_normal,
+                                );
+                                if d.fx_cooldown <= 0.0 && hit.approach_speed > 2.5 {
+                                    d.fx_cooldown = 0.12;
+                                    fx_events.push(PropFxEvent {
+                                        position: hit.world_point,
+                                        normal: -hit.world_normal,
+                                        velocity: car.velocity,
+                                        intensity: (hit.approach_speed / 12.0).clamp(0.2, 1.3),
+                                        straw: false,
+                                    });
+                                }
+                            }
+                            PropMaterial::Plastic => {
+                                car.impacts.sign.record_with_energy(
+                                    (hit.approach_speed * 0.45).min(6.0),
+                                    hit.energy_j.min(180.0),
+                                    local_x,
+                                    hit.world_point,
+                                    -hit.world_normal,
+                                );
+                            }
+                            PropMaterial::SheetMetal | PropMaterial::HollowMetal => {
+                                let scale = if d.material == PropMaterial::HollowMetal {
+                                    0.60
+                                } else {
+                                    0.25
+                                };
+                                car.impacts.sign.record_with_energy(
+                                    hit.approach_speed * 0.75,
+                                    hit.energy_j * scale,
+                                    local_x,
+                                    hit.world_point,
+                                    -hit.world_normal,
+                                );
+                            }
+                            PropMaterial::Concrete => {
+                                car.impacts.scenery.record_with_energy(
+                                    hit.approach_speed * 0.90,
+                                    hit.energy_j,
+                                    local_x,
+                                    hit.world_point,
+                                    -hit.world_normal,
+                                );
+                            }
+                        }
+                        if let Some(strikes) = strikes.as_deref_mut()
+                            && hit.linear_impulse_on_body.length_squared() > 1.0
+                        {
+                            strikes.push(PropStrike::DynamicKick {
+                                id,
+                                point: hit.world_point,
+                                linear_impulse: hit.linear_impulse_on_body,
+                                angular_impulse: hit.angular_impulse_on_body,
+                                break_anchor: false,
+                            });
+                        }
+                    }
+
+                    // Car wheels <-> Low/light dynamic props resting on road (never hay bales)
+                    if let Some(whit) = collide_car_wheels(&mut d.body, car, sub_pose, axles, sub_dt)
+                        && let Some(strikes) = strikes.as_deref_mut()
+                    {
+                        strikes.push(PropStrike::DynamicKick {
+                            id,
+                            point: whit.world_point,
+                            linear_impulse: whit.linear_impulse_on_body,
+                            angular_impulse: whit.angular_impulse_on_body,
+                            break_anchor: false,
+                        });
+                    }
+                }
+
+                if !d.body.sleeping {
+                    awake_dyn_ids.push(id);
+                }
+            }
+
+            if !awake_dyn_ids.is_empty() {
+                step_dynamic_bodies_and_pairs(
+                    props,
+                    &awake_dyn_ids,
+                    terrain,
+                    Some(nearby_obs),
+                    sub_dt,
+                );
+            }
+        }
     }
 
     if travel != Vec3::ZERO
