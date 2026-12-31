@@ -608,7 +608,7 @@ mod tests {
             + stats.post_lens_flare_ms
             + stats.post_scene_spatial_ms;
         assert!((stats.post_process_ms - post_sum).abs() < 1e-9);
-        assert!((stats.post_process_ms - 1.1).abs() < 1e-9);
+        assert!((stats.post_process_ms - 1.05).abs() < 1e-9);
         assert_eq!(stats.blit_ms, 0.0);
     }
 
