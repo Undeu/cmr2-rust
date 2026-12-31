@@ -1539,7 +1539,8 @@ mod tests {
         let mut max_squash = 0.0_f32;
         for _ in 0..80 {
             car.position += car.velocity * STEP;
-            if let Some(hit) = collide_car_chassis(&mut bale, &mut car, car.pose(), axles, bmin, bmax, &terrain, STEP) {
+            let car_pose = car.pose();
+            if let Some(hit) = collide_car_chassis(&mut bale, &mut car, car_pose, axles, bmin, bmax, &terrain, STEP) {
                 assert!(hit.compliant);
                 hit_ticks += 1;
                 max_squash = max_squash.max(bale.squash_amount);
@@ -1670,10 +1671,11 @@ mod tests {
             1.45,
             None,
         );
+        let car_pose = car.pose();
         let hit = collide_car_chassis(
             &mut hood,
             &mut car,
-            car.pose(),
+            car_pose,
             axles,
             vec3(-0.82, -0.25, -1.75),
             vec3(0.82, 0.95, 1.75),
