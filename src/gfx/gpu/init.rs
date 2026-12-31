@@ -15,7 +15,7 @@ use super::layouts::create_bind_group_layouts;
 use super::pipelines::{Gpu2dPipelines, create_2d_pipelines, create_3d_pipelines};
 use super::profiler::GpuProfiler;
 use super::{
-    Deferred3dGpu, DepthResolveUniforms, EyeAdaptUniforms, GpuState, GpuVertex, LensUniforms,
+    Deferred3dGpu, EyeAdaptUniforms, GpuState, GpuVertex, LensUniforms,
     SHADOW_CASCADES, SHADOW_MAP_SIZE, ScenePostUniforms, TaaUniforms, TargetKind, TonemapUniforms,
 };
 

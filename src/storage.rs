@@ -115,7 +115,6 @@ pub(crate) const AUTOMATED_REVIEW_ENV_VARS: &[&str] = &[
     "CMR2_RETRO_REVIEW",
     "CMR2_SETUP_REVIEW",
     "CMR2_PERF_UI_REVIEW",
-    "CMR2_PERF_BENCH",
 ];
 
 pub(crate) fn is_automated_review_env() -> bool {
@@ -128,6 +127,7 @@ pub(crate) fn is_automated_review_env() -> bool {
         AUTOMATED_REVIEW_ENV_VARS
             .iter()
             .any(|key| env::var_os(key).is_some())
+            || env::var_os("CMR2_PERF_BENCH").is_some()
     }
 }
 
@@ -183,6 +183,7 @@ mod tests {
             AUTOMATED_REVIEW_ENV_VARS
                 .iter()
                 .any(|key| env::var_os(key).is_some())
+                || env::var_os("CMR2_PERF_BENCH").is_some()
         };
         assert_eq!(is_automated_review_env(), expected);
     }
