@@ -1121,16 +1121,30 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     );
     assert!(avg_ms < 0.15, "coût CPU au repos trop élevé : {avg_ms:.4} ms/step");
 
-    // 2. Hit a rectangular hay bale at 55 km/h (15.3 m/s) -> soft compliant impact, 0 sparks, straw burst!
-    let rect_id = props
-        .iter()
-        .position(|p| {
-            p.material() == Some(stage_model::PropMaterial::Straw)
-                && matches!(p.dynamic_body().unwrap().shape, dynamic_body::BodyShape::Box { .. })
-                && terrain.ground(p.origin().xz(), p.origin().y).is_some()
-        })
-        .expect("UK3 doit contenir une botte rectangulaire sur HPC");
+    // 2. Hit a stacked rectangular hay bale pair at 55 km/h (15.3 m/s) -> soft compliant impact, 0 sparks,
+    //    straw burst, and upper stacked bale wakes & collapses downward!
+    let mut stack_pair = None;
+    for (i, pi) in props.iter().enumerate() {
+        if pi.material() != Some(stage_model::PropMaterial::Straw)
+            || !matches!(pi.dynamic_body().unwrap().shape, dynamic_body::BodyShape::Box { .. })
+            || terrain.ground(pi.origin().xz(), pi.origin().y).is_none()
+        {
+            continue;
+        }
+        if let Some(j) = props.iter().enumerate().position(|(j, pj)| {
+            j != i
+                && pj.material() == Some(stage_model::PropMaterial::Straw)
+                && matches!(pj.dynamic_body().unwrap().shape, dynamic_body::BodyShape::Box { .. })
+                && pj.origin().y > pi.origin().y + 0.30
+                && pj.origin().xz().distance(pi.origin().xz()) < 1.3
+        }) {
+            stack_pair = Some((i, j));
+            break;
+        }
+    }
+    let (rect_id, upper_id) = stack_pair.expect("UK3 doit contenir une paire de bottes empilées sur HPC");
     let rect_pos = props[rect_id].origin();
+    let upper_before = props[upper_id].origin();
     let start = rect_pos - Vec3::Z * 4.0;
     let rg = terrain.ground(start.xz(), start.y).unwrap_or(far_ground);
     let mut car = Car::at_start(start, 0.0, rg, axles);
@@ -1139,7 +1153,7 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     let mut soft_strength = 0.0_f32;
     let mut scenery_e = 0.0_f32;
     let mut straw_fx = 0usize;
-    for _ in 0..80 {
+    for _ in 0..160 {
         let before = car;
         car.position += vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
         let fx = step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut car, axles, None);
@@ -1148,12 +1162,64 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
         scenery_e = scenery_e.max(car.impacts.scenery.energy_j);
     }
     let rect_after = props[rect_id].dynamic_body().unwrap().position;
-    println!("UK3 botte rect : move={:.2} m, car_v_z={:.2}, soft={soft_strength:.2}, scenery_e={scenery_e:.1}, straw_fx={straw_fx}", rect_after.distance(rect_pos), car.velocity.z);
+    let upper_after = props[upper_id].dynamic_body().unwrap().position;
+    let rect_car_speed_loss = 15.3 - car.velocity.z;
+    println!(
+        "UK3 pile rect : lower_move={:.2} m, upper_dy={:.2} m, car_v_z={:.2} (loss={rect_car_speed_loss:.2}), soft={soft_strength:.2}, scenery_e={scenery_e:.1}, straw_fx={straw_fx}",
+        rect_after.distance(rect_pos),
+        upper_after.y - upper_before.y,
+        car.velocity.z
+    );
     assert_eq!(scenery_e, 0.0, "la paille ne doit jamais déclencher de choc rigide/étincelle");
     assert!(soft_strength > 0.5, "choc doux attendu sur la paille");
     assert!(straw_fx > 0, "des particules de paille doivent être émises");
-    assert!(rect_after.distance(rect_pos) > 0.5, "la botte doit bouger");
+    assert!(rect_after.distance(rect_pos) > 0.5, "la botte inférieure doit bouger");
     assert!(car.velocity.z < 15.0, "la botte de paille doit freiner sensiblement la voiture");
+    assert!(
+        upper_after.y < upper_before.y - 0.15,
+        "la botte supérieure empilée doit se réveiller et tomber : before={:.2}, after={:.2}",
+        upper_before.y,
+        upper_after.y
+    );
+
+    // 3. Reset cleanly, then hit a round rolling hay bale (`hay_ro1*`) -> heavier braking & rolling!
+    props.iter_mut().for_each(Prop::reset);
+    let round_id = props
+        .iter()
+        .position(|p| {
+            p.material() == Some(stage_model::PropMaterial::Straw)
+                && matches!(p.dynamic_body().unwrap().shape, dynamic_body::BodyShape::Cylinder { .. })
+        })
+        .expect("UK3 doit contenir une botte ronde hay_ro1*");
+    let round_pos = props[round_id].origin();
+    let r_start = round_pos - Vec3::Z * 4.5;
+    let r_ground = terrain.ground(r_start.xz(), r_start.y).unwrap_or(far_ground);
+    let mut r_car = Car::at_start(r_start, 0.0, r_ground, axles);
+    r_car.position.y = round_pos.y - 0.25;
+    r_car.set_rolling_velocity(vec2(0.0, 15.3), axles);
+    let mut r_scenery_e = 0.0_f32;
+    let mut r_straw_fx = 0usize;
+    for _ in 0..100 {
+        let before = r_car;
+        r_car.position += vec3(r_car.velocity.x, 0.0, r_car.velocity.z) * STEP;
+        let fx = step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut r_car, axles, None);
+        r_straw_fx += fx.iter().filter(|e| e.straw).count();
+        r_scenery_e = r_scenery_e.max(r_car.impacts.scenery.energy_j);
+    }
+    let round_after = props[round_id].dynamic_body().unwrap().position;
+    let round_car_speed_loss = 15.3 - r_car.velocity.z;
+    println!(
+        "UK3 botte ronde : move={:.2} m, car_v_z={:.2} (loss={round_car_speed_loss:.2}), scenery_e={r_scenery_e:.1}, straw_fx={r_straw_fx}",
+        round_after.distance(round_pos),
+        r_car.velocity.z
+    );
+    assert_eq!(r_scenery_e, 0.0, "la botte ronde en paille ne doit pas déclencher d'étincelle");
+    assert!(r_straw_fx > 0, "la botte ronde doit émettre des particules de paille");
+    assert!(round_after.distance(round_pos) > 0.3, "la botte ronde doit rouler/bouger");
+    assert!(
+        round_car_speed_loss > rect_car_speed_loss,
+        "la botte ronde (~500 kg) doit freiner plus fort que la rectangulaire (~180 kg): round={round_car_speed_loss:.2}, rect={rect_car_speed_loss:.2}"
+    );
 
     props.iter_mut().for_each(Prop::reset);
     assert!(

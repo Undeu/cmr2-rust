@@ -457,12 +457,13 @@ pub(super) fn step_body(
                 sample_count += 1;
             }
         }
-        // Only use the analytic lowest generatrix points for cylinders so 16-ring facets don't
-        // create artificial polygon corners that stop rolling on moderate slopes!
+        // Use analytic lowest generatrix points when the cylinder rests on its side so octagon
+        // facets never impede smooth rolling; keep end rings when upright or tilted.
         BodyShape::Cylinder {
             radius,
             half_height,
         } => {
+            let axis_y = (body.rotation * Vec3::Y).y.abs();
             let local_down = body.rotation.conjugate() * (-ground_normal_hint);
             let radial = vec3(local_down.x, 0.0, local_down.z);
             if let Some(r_dir) = radial.try_normalize() {
@@ -473,14 +474,16 @@ pub(super) fn step_body(
                     sample_count += 1;
                 }
             }
-            for end in [-1.0_f32, 1.0] {
-                for k in 0..8 {
-                    let ang = k as f32 * std::f32::consts::TAU / 8.0;
-                    let (s, c) = ang.sin_cos();
-                    sample_points[sample_count] =
-                        body.position + body.rotation * vec3(c * radius, end * half_height, s * radius);
-                    sample_is_roll_ring[sample_count] = false;
-                    sample_count += 1;
+            if axis_y >= 0.35 {
+                for end in [-1.0_f32, 1.0] {
+                    for k in 0..8 {
+                        let ang = k as f32 * std::f32::consts::TAU / 8.0;
+                        let (s, c) = ang.sin_cos();
+                        sample_points[sample_count] =
+                            body.position + body.rotation * vec3(c * radius, end * half_height, s * radius);
+                        sample_is_roll_ring[sample_count] = false;
+                        sample_count += 1;
+                    }
                 }
             }
         }
@@ -654,11 +657,20 @@ fn sat_obb_vs_aabb(
         }
     }
 
-    // Approximate contact point as body support point toward car clamped to AABB
+    // Center contact on tangent axes so face-to-face impacts never pick an extreme corner lever arm.
+    let axis_sign = |dot: f32| {
+        if dot > 0.05 {
+            -1.0
+        } else if dot < -0.05 {
+            1.0
+        } else {
+            0.0
+        }
+    };
     let sign_b = vec3(
-        if best_axis.dot(b0) > 0.0 { -1.0 } else { 1.0 },
-        if best_axis.dot(b1) > 0.0 { -1.0 } else { 1.0 },
-        if best_axis.dot(b2) > 0.0 { -1.0 } else { 1.0 },
+        axis_sign(best_axis.dot(b0)),
+        axis_sign(best_axis.dot(b1)),
+        axis_sign(best_axis.dot(b2)),
     );
     let support_b = body_center_local
         + b0 * (sign_b.x * body_half.x)
