@@ -215,7 +215,8 @@ async fn drive(
         camera::DRIVING_FOVY,
     );
     #[cfg(not(feature = "demo"))]
-    let automated_review = harnesses.is_active() || map_review.is_some();
+    let automated_review =
+        harnesses.is_active() || map_review.is_some() || crate::storage::is_automated_review_env();
     #[cfg(feature = "demo")]
     let automated_review = harnesses.is_active();
     let (frame_log, suspension_log, f9_snaps) = if automated_review
