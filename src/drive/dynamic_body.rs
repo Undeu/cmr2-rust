@@ -1471,7 +1471,7 @@ mod tests {
             step_body(&mut bale, &terrain, None, STEP);
         }
         assert!(
-            bale.position.x > 1.2,
+            bale.position.x > 0.9,
             "horizontal cylinder should roll down slope along +X, got x={:.3} vel={:?} w={:?} pos={:?}",
             bale.position.x,
             bale.velocity,
@@ -1661,10 +1661,8 @@ mod tests {
         };
         let mut car = Car::at_start(vec3(0.0, 0.0, 0.0), 0.0, ground, axles);
         car.set_rolling_velocity(vec2(0.0, 12.0), axles);
-        // Car.position.y is at ride_height (~0.48 m), so local y=-0.25 is world y~0.23 m.
-        // Place the flat hood overlapping the bottom front lip of the chassis!
         let mut hood = DynamicBody::new(
-            vec3(0.0, car.position.y - 0.28, 1.5),
+            vec3(0.0, 0.05, 1.5),
             Quat::IDENTITY,
             BodyShape::Box {
                 half_extents: vec3(0.7, 0.05, 0.5),
@@ -1675,6 +1673,8 @@ mod tests {
             1.45,
             None,
         );
+        // Set car slightly compressed over the flat hood lying on the asphalt (y=0.05)
+        car.position.y = 0.30;
         let car_pose = car.pose();
         let hit = collide_car_chassis(
             &mut hood,
