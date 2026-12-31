@@ -4,7 +4,8 @@ use glam::*;
 use std::collections::BTreeMap;
 
 use self::classify::{
-    forest_trunks, is_continuous_barrier, is_shrub, is_start_cable, pole_family, pole_profile,
+    forest_trunks, is_continuous_barrier, is_folding_bollard, is_shrub, is_start_cable,
+    pole_family, pole_profile,
 };
 use super::{
     obstacles::Obstacles,
@@ -789,6 +790,22 @@ fn enrich_placed_objects(
                     .iter()
                     .map(|(_, triangle)| triangle.map(|v| v.position)),
             ));
+        } else if !backdrops
+            && billboard.is_none()
+            && !faces.is_empty()
+            && faces.iter().all(|(name, _)| is_folding_bollard(name))
+        {
+            let (min, max) = points().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(min, max), vertex| (min.min(vertex.position), max.max(vertex.position)),
+            );
+            let size = max - min;
+            // Exclut les géométries géantes anormales utilisant une texture de borne (ex. `bol_w1` de 24 m dans `cha05`).
+            if (0.2..=2.5).contains(&size.y) && size.x.max(size.z) <= 0.6 {
+                prop = Some(props.len());
+                let foot = ((min + max) * 0.5).with_y(min.y);
+                props.push(Prop::folding_bollard(foot, size.y));
+            }
         }
         let mut split = Vec::new();
         let mut pole_foot = None;
@@ -1594,6 +1611,92 @@ mod tests {
             true,
         )?;
         assert_eq!(obstacles.face_count(), 1, "only vertical parapet should be solid");
+        Ok(())
+    }
+
+    #[test]
+    fn enrich_placed_objects_classifies_folding_bollards_with_size_guard() -> Result<()> {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        let make_tri = |pts: [Vec3; 3]| {
+            pts.map(|position| StageVertex {
+                position,
+                normal: Vec3::Z,
+                uv: Vec2::ZERO,
+            })
+        };
+        let bollard_tri = make_tri([
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.2, 0.0, 0.0),
+            vec3(0.1, 1.0, 0.2),
+        ]);
+        let giant_bol_w1 = make_tri([
+            vec3(5.0, 0.0, 0.0),
+            vec3(5.24, 0.0, 0.0),
+            vec3(5.12, 24.0, 0.23),
+        ]);
+        let stone_bollard = make_tri([
+            vec3(10.0, 0.0, 0.0),
+            vec3(10.64, 0.0, 0.0),
+            vec3(10.32, 0.97, 0.64),
+        ]);
+        let bank = ParsedObjectBank {
+            texture_names: vec![
+                "bol_bw1a".to_owned(),
+                "bol_w1".to_owned(),
+                "stn_bl1a".to_owned(),
+            ],
+            objects: vec![
+                ParsedObject {
+                    cell: IVec2::ZERO,
+                    flags: 0,
+                    billboard: None,
+                    faces: vec![(0, bollard_tri)],
+                },
+                ParsedObject {
+                    cell: IVec2::ZERO,
+                    flags: 0,
+                    billboard: None,
+                    faces: vec![(1, giant_bol_w1)],
+                },
+                ParsedObject {
+                    cell: IVec2::ZERO,
+                    flags: 0,
+                    billboard: None,
+                    faces: vec![(2, stone_bollard)],
+                },
+            ],
+        };
+        let mut textures = BTreeMap::new();
+        textures.insert("bol_bw1a.dds", png.as_slice());
+        textures.insert("bol_w1.dds", png.as_slice());
+        textures.insert("stn_bl1a.dds", png.as_slice());
+        let mut scenery = BTreeMap::new();
+        let mut obstacles = Obstacles::default();
+        let mut masks = BTreeMap::new();
+        let mut props = Vec::new();
+        let mut road_cables = Vec::new();
+        let mut cloth_banners = Vec::new();
+        enrich_placed_objects(
+            bank,
+            &textures,
+            &mut scenery,
+            &mut obstacles,
+            &mut masks,
+            &mut props,
+            &mut road_cables,
+            &mut cloth_banners,
+            false,
+        )?;
+        assert_eq!(props.len(), 1, "only normal-sized bol_bw1a should become a prop");
+        assert_eq!(obstacles.prop_face_count(), 1);
+        let bol_bw1a_verts = scenery["bol_bw1a"].cells.values().next().unwrap();
+        assert!(bol_bw1a_verts.iter().all(|v| v.prop == Some(0)));
+        let bol_w1_verts = scenery["bol_w1"].cells.values().next().unwrap();
+        assert!(bol_w1_verts.iter().all(|v| v.prop.is_none()));
+        let stn_verts = scenery["stn_bl1a"].cells.values().next().unwrap();
+        assert!(stn_verts.iter().all(|v| v.prop.is_none()));
         Ok(())
     }
 

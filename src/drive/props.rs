@@ -19,6 +19,12 @@ const FOLDING_SIGN_MASS_KG: f32 = 14.0;
 const FOLDING_SIGN_YIELD_J: f32 = 3_800.0;
 const FOLDING_SIGN_CAR_SHARE: f32 = 0.35;
 
+// Light plastic/wooden roadside delineator posts & bollards (`bol_bw1a`, `bol_bwa`, `bol_w1`, `pst_1a`, `con_rd1`).
+const DELINEATOR_MASS_KG: f32 = 3.0;
+const DELINEATOR_YIELD_J: f32 = 250.0;
+const DELINEATOR_CAR_SHARE: f32 = 0.15;
+const DELINEATOR_DRAG_SCALE: f32 = 0.30;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PropResistance {
     pub mass_kg: f32,
@@ -47,6 +53,13 @@ impl PropResistance {
         yield_energy_j: 200.0,
         car_share: 0.0,
         drag_scale: 1.0,
+    };
+
+    pub const DELINEATOR: Self = Self {
+        mass_kg: DELINEATOR_MASS_KG,
+        yield_energy_j: DELINEATOR_YIELD_J,
+        car_share: DELINEATOR_CAR_SHARE,
+        drag_scale: DELINEATOR_DRAG_SCALE,
     };
 }
 
@@ -182,6 +195,18 @@ impl Prop {
                 height,
                 billboard: false,
                 resistance: PropResistance::METAL_SIGN,
+            },
+            motion: None,
+        }
+    }
+
+    pub fn folding_bollard(origin: Vec3, height: f32) -> Self {
+        Self {
+            origin,
+            shape: Shape::Folding {
+                height,
+                billboard: false,
+                resistance: PropResistance::DELINEATOR,
             },
             motion: None,
         }
@@ -735,6 +760,69 @@ mod tests {
             FOLDING_SIGN_CAR_SHARE,
         );
         assert!(creep <= 0.5 * car_mass * 1.0 * FOLDING_SIGN_CAR_SHARE + 1e-3);
+    }
+
+    #[test]
+    fn delineator_car_energy_stays_below_spark_threshold_at_rally_speed() {
+        let car_mass = 1230.0;
+        let speed_110 = 110.0 / 3.6;
+        let bollard_110 = prop_car_energy_j(
+            car_mass,
+            speed_110,
+            DELINEATOR_MASS_KG,
+            DELINEATOR_YIELD_J,
+            DELINEATOR_CAR_SHARE,
+        );
+        let sign_110 = prop_car_energy_j(
+            car_mass,
+            speed_110,
+            FOLDING_SIGN_MASS_KG,
+            FOLDING_SIGN_YIELD_J,
+            FOLDING_SIGN_CAR_SHARE,
+        );
+        assert!(
+            bollard_110 < 260.0,
+            "delineator energy at 110 km/h should stay below spark threshold, got {bollard_110:.1} J"
+        );
+        assert!(
+            bollard_110 < sign_110 * 0.1,
+            "delineator ({bollard_110:.1} J) should be much lighter than metal sign ({sign_110:.1} J)"
+        );
+        let eq_speed = (2.0 * bollard_110 / crate::drive::damage::REF_MASS_KG).sqrt();
+        assert!(
+            eq_speed < 0.65,
+            "delineator equivalent speed should stay below 0.65 m/s, got {eq_speed:.3}"
+        );
+    }
+
+    #[test]
+    fn folding_bollard_folds_lightly_and_resets() {
+        let terrain = flat_asphalt_terrain();
+        let basis = BillboardBasis::new(Vec3::Z);
+        let mut bollard = Prop::folding_bollard(Vec3::ZERO, 1.0);
+        let mut sign_post = Prop::folding_sign(Vec3::ZERO, 1.6);
+        let bollard_loss = bollard.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 15.0, basis, &terrain);
+        let post_loss = sign_post.strike(vec3(0.0, 0.5, 0.0), Vec3::Z, 15.0, basis, &terrain);
+        assert!(
+            bollard_loss > 0.0 && bollard_loss < post_loss,
+            "bollard_loss={bollard_loss}, post_loss={post_loss}"
+        );
+        for _ in 0..60 {
+            bollard.step(&terrain);
+        }
+        let pose = bollard
+            .transform(basis, 1.0)
+            .expect("bollard should be folded after 60 steps");
+        assert!(
+            pose.axes.y_axis.y.abs() < 0.25,
+            "expected bollard to lie flat, got y_axis={:?}",
+            pose.axes.y_axis
+        );
+        bollard.reset();
+        assert!(
+            bollard.transform(basis, 1.0).is_none(),
+            "bollard should return upright after reset"
+        );
     }
 
     fn flat_asphalt_terrain() -> Terrain {

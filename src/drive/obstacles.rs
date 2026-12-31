@@ -656,6 +656,14 @@ impl Obstacles {
             .count()
     }
 
+    #[cfg(test)]
+    pub fn prop_face_count(&self) -> usize {
+        self.faces
+            .iter()
+            .filter(|f| matches!(f.kind, ObstacleKind::Prop(_)))
+            .count()
+    }
+
     pub fn prepare_particle_casts(&self) {
         self.particle_tree();
     }

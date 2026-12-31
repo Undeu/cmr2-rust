@@ -18,6 +18,10 @@ pub(super) fn is_shrub(name: &str) -> bool {
     name.starts_with("shr_") || name.starts_with("bsh_")
 }
 
+pub(super) fn is_folding_bollard(name: &str) -> bool {
+    matches!(name, "bol_bw1a" | "bol_bwa" | "bol_w1" | "pst_1a" | "con_rd1")
+}
+
 pub(super) fn is_continuous_barrier(name: &str, backdrops: bool) -> bool {
     name.starts_with("fen_")
         || name.starts_with("arm_")
@@ -136,5 +140,22 @@ mod tests {
         assert_eq!(cols.len(), 2, "expected 2 detected trunks, got {cols:?}");
         assert!(cols[0].start <= 12 && cols[0].end >= 16);
         assert!(cols[1].start <= 44 && cols[1].end >= 48);
+    }
+
+    #[test]
+    fn folding_bollard_matches_only_light_roadside_delineators() {
+        for name in ["bol_bw1a", "bol_bwa", "bol_w1", "pst_1a", "con_rd1"] {
+            assert!(is_folding_bollard(name), "expected {name} to be a folding bollard");
+        }
+        for name in [
+            "stn_bl1a",
+            "bol_th1",
+            "bld_p1a",
+            "tsn_gw1a",
+            "rsn_st1c",
+            "tre_ok1a",
+        ] {
+            assert!(!is_folding_bollard(name), "did not expect {name} to be a folding bollard");
+        }
     }
 }

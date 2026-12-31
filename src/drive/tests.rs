@@ -868,6 +868,109 @@ fn collisions_on_installed_finland() -> Result<()> {
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "requiert les données de l’installation PC"]
+fn uk3_roadside_bollards_fold_on_impact() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let data = DriveData::load_installed(&game, false, Stage::new(RallyCountry::Uk, 3))?;
+    let mut props = data.stage.props;
+    let obstacles = data.obstacles;
+    let terrain = data.terrain;
+
+    let car_export = car::export_206(
+        &decode(&game.join("Game/Cars/206a1N.c3d"))?,
+        "peugeot-206.mtl",
+    )?;
+    let textures = decode(&game.join("Game/Cars/206a1.bfl"))?;
+    let materials = car_materials(&car_export, &textures)?;
+    let geometry = car_geometry(&car_export.obj, &materials)?;
+    let axles = geometry
+        .axles
+        .with_profile(suspension_profile::DEFAULT_PROFILE)?;
+    let collider = &geometry.collider;
+
+    // Bollard `bol_bw1a #8` from user F9 snapshot in UK 3.
+    let target = vec3(-421.09, 9.41, 1200.43);
+    let f9_pos = vec3(-423.433, 9.734965, 1202.3236);
+    let dir = (target - f9_pos).with_y(0.0).normalize();
+    let heading = dir.x.atan2(dir.z);
+    let start = (target - dir * 3.5).with_y(f9_pos.y);
+    let ground = terrain
+        .ground(start.xz(), start.y)
+        .expect("Terrain sous le point de départ d'approche du potelet UK3");
+    let mut car = Car::at_start(start, heading, ground, axles);
+    car.set_rolling_velocity(vec2(dir.x, dir.z) * 10.0, axles);
+    let basis = BillboardBasis::new(dir);
+
+    let mut max_sign_strength = 0.0_f32;
+    let mut max_sign_energy = 0.0_f32;
+    let mut scenery_hits = 0u32;
+    for _ in 0..90 {
+        let before = car;
+        let nearby = obstacles.at(billboard_basis(
+            camera_target(&car),
+            chase_camera(&car, &terrain),
+        ));
+        assert!(car.step(Controls::default(), &terrain, nearby, collider, axles));
+        step_props(
+            &mut props,
+            &obstacles,
+            collider,
+            &terrain,
+            basis,
+            before.pose(),
+            &mut car,
+            axles,
+            None,
+        );
+        scenery_hits = scenery_hits.max(u32::from(car.scenery_hits));
+        max_sign_strength = max_sign_strength.max(car.impacts.sign.strength);
+        max_sign_energy = max_sign_energy.max(car.impacts.sign.energy_j);
+    }
+
+    let along = (car.position - target).with_y(0.0).dot(dir);
+    let end_speed = car.horizontal_speed();
+    let bollard = props
+        .iter()
+        .filter_map(|prop| prop.transform(basis, 1.0))
+        .find(|pose| pose.origin.xz().distance(target.xz()) < 0.35)
+        .expect("Le potelet bol_bw1a #8 doit se coucher à l'impact");
+
+    println!(
+        "UK3 bol_bw1a #8 : scenery_hits={scenery_hits}, max_sign_strength={max_sign_strength:.2}, max_sign_energy={max_sign_energy:.1} J, along={along:.2} m, end_speed={end_speed:.2} m/s, y_axis={:?}",
+        bollard.axes.y_axis
+    );
+    assert_eq!(scenery_hits, 0, "aucun choc rigide ne doit survenir sur le potelet");
+    assert_eq!(bollard.position, bollard.origin);
+    assert!(
+        bollard.axes.y_axis.y.abs() < 0.35,
+        "le potelet doit être couché au sol : {:?}",
+        bollard.axes.y_axis
+    );
+    assert!(
+        max_sign_strength > 5.0,
+        "l'impact léger doit déclencher car.impacts.sign : {max_sign_strength:.2}"
+    );
+    assert!(
+        max_sign_energy < 300.0,
+        "l'énergie transmise par le potelet doit rester faible : {max_sign_energy:.1} J"
+    );
+    assert!(
+        end_speed > 6.5 && along > 1.0,
+        "la voiture doit traverser le potelet sans blocage : end_speed={end_speed:.2} m/s, along={along:.2} m"
+    );
+
+    props.iter_mut().for_each(Prop::reset);
+    assert!(
+        props
+            .iter()
+            .all(|prop| prop.transform(basis, 1.0).is_none()),
+        "tous les props doivent revenir debout après reset"
+    );
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
 fn installed_ground_textures_supply_particle_colors() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     for rally in RallyCountry::ALL {
