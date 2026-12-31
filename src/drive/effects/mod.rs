@@ -583,8 +583,9 @@ impl Effects {
         }
     }
 
-    /// Emits dust/chaff particles for soft/non-metallic prop impacts (hay bales, rubber, wood, concrete dust).
+    /// Emits grass-blade-matched straw chaff or subtle dust for soft/non-metallic prop impacts.
     /// Never emits metallic sparks.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::drive) fn emit_soft_prop_burst(
         &mut self,
         position: Vec3,
@@ -592,6 +593,7 @@ impl Effects {
         velocity: Vec3,
         intensity: f32,
         straw: bool,
+        color_srgb: Option<Color>,
         terrain: &Terrain,
     ) {
         let intensity = intensity.clamp(0.1, 2.0);
@@ -599,23 +601,54 @@ impl Effects {
             .ground(position.xz(), position.y)
             .map_or(position.y - 0.3, |g| g.height);
         let n = normal.try_normalize().unwrap_or(Vec3::Y);
-        let smoke_color = if straw {
-            Color::new(0.76, 0.63, 0.32, (0.16 + 0.12 * intensity).min(0.32))
-        } else {
-            let dust_rgb = terrain
-                .ground_colors
-                .at(position)
-                .unwrap_or(Color::new(0.68, 0.61, 0.54, 1.0));
-            Color {
-                a: (0.12 + 0.08 * intensity).min(0.24),
-                ..dust_rgb
+        if straw {
+            let straw_srgb = color_srgb.unwrap_or(Color::new(0.54, 0.43, 0.21, 1.0));
+            let blade_count = (18.0 + intensity * 30.0).round().clamp(18.0, 56.0) as u32;
+            self.gpu_ring.push_surface_burst(
+                &mut self.pending_gpu_emitters,
+                SurfaceKind::Grass,
+                0.0,
+                position + n * 0.08,
+                velocity * 0.30 + n * (1.2 + intensity * 0.7) + Vec3::Y * (1.3 + intensity * 0.6),
+                2.4 + intensity * 1.4,
+                n,
+                0.24,
+                straw_srgb,
+                blade_count,
+                0.016,
+                1.0,
+            );
+            // Very subtle dry haze so crisp straw blades remain clearly visible.
+            let haze_color = Color::new(
+                straw_srgb.r,
+                straw_srgb.g,
+                straw_srgb.b,
+                (0.05 + 0.03 * intensity).min(0.09),
+            );
+            let puff_count = if intensity > 0.9 { 2 } else { 1 };
+            for _ in 0..puff_count {
+                self.spawn_smoke(
+                    position + jitter(0.20),
+                    velocity * 0.20 + n * rand::gen_range(0.3, 0.8) + Vec3::Y * rand::gen_range(0.35, 0.85) + jitter(0.55),
+                    SmokeKind::ImpactDust,
+                    haze_color,
+                    0.18,
+                    0.75 + 0.25 * intensity,
+                    rand::gen_range(0.7, 1.2),
+                    0.70,
+                    ground_y,
+                );
             }
+            return;
+        }
+        let dust_rgb = color_srgb
+            .or_else(|| terrain.ground_colors.at(position))
+            .unwrap_or(Color::new(0.68, 0.61, 0.54, 1.0));
+        let smoke_color = Color {
+            a: (0.12 + 0.08 * intensity).min(0.24),
+            ..dust_rgb
         };
-        let puff_count = if straw {
-            (2.0 + intensity * 3.0).round().clamp(2.0, 6.0) as usize
-        } else {
-            (1.0 + intensity * 2.0).round().clamp(1.0, 4.0) as usize
-        };
+        let puff_count = (1.0 + intensity * 2.0).round().clamp(1.0, 4.0) as usize;
         for _ in 0..puff_count {
             self.spawn_smoke(
                 position + jitter(0.28),
@@ -628,29 +661,6 @@ impl Effects {
                 0.70,
                 ground_y,
             );
-        }
-        if straw {
-            let count = (10.0 + intensity * 24.0).clamp(10.0, 48.0) as u32;
-            if let Some(em) = self.gpu_ring.make_emitter(
-                position + n * 0.08,
-                velocity * 0.35 + n * 1.4 + Vec3::Y * 1.6,
-                2.8 + intensity * 1.5,
-                n,
-                0.30,
-                [0.62, 0.48, 0.16],
-                0.20,
-                0.024,
-                0.068,
-                0.65,
-                1.65,
-                PARTICLE_KIND_GRASS_LEAF,
-                0.15,
-                0.90,
-                1.35,
-                count,
-            ) {
-                self.pending_gpu_emitters.push(em);
-            }
         }
     }
 

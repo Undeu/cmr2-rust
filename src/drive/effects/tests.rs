@@ -822,3 +822,32 @@ use super::*;
         dry_effects.wheel_effects(&dry_car, &dry_terrain);
         assert!(dry_effects.marks.is_empty(), "dry asphalt rolling without slip should not leave marks");
     }
+
+    #[test]
+    fn straw_prop_burst_matches_grass_blade_sizes_and_samples_bale_color() {
+        let (terrain, _, mut effects) = roll(ASPHALT, ASPHALT, Weather::Clear);
+        effects.pending_gpu_emitters.clear();
+        effects.smoke.clear();
+        let bale_srgb = Color::new(0.42, 0.34, 0.16, 1.0);
+        effects.emit_soft_prop_burst(
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::NEG_Z,
+            Vec3::new(0.0, 0.0, 12.0),
+            1.0,
+            true,
+            Some(bale_srgb),
+            &terrain,
+        );
+        assert!(!effects.pending_gpu_emitters.is_empty());
+        for em in &effects.pending_gpu_emitters {
+            let kind = em.params_b[1].to_bits() & 0xF;
+            assert_eq!(kind, PARTICLE_KIND_GRASS_LEAF);
+            assert!(em.params_a[1] <= 0.035, "straw blades must match grass size, got {}", em.params_a[1]);
+            // Linearized bale color must be significantly darker than the old hardcoded [0.62, 0.48, 0.16]
+            assert!(em.color_alpha[0] < 0.25 && em.color_alpha[1] < 0.18 && em.color_alpha[2] < 0.06);
+        }
+        assert!(
+            effects.smoke.len() <= 2 && effects.smoke.iter().all(|s| s.color.a <= 0.10),
+            "straw haze must stay very subtle so blades stay readable"
+        );
+    }

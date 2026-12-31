@@ -56,6 +56,7 @@ pub(in crate::drive) struct DynamicPropSpec {
     pub compliant: Option<CompliantSpec>,
     pub material: PropMaterial,
     pub anchor: PropAnchorMode,
+    pub color_srgb: Option<crate::gfx::Color>,
 }
 
 pub(super) fn is_shrub(name: &str) -> bool {
@@ -220,6 +221,7 @@ pub(super) fn classify_placed_prop(
                 break_energy_j: 110.0,
                 flex_max_rad: 0.22,
             },
+            color_srgb: None,
         });
     }
 
@@ -249,6 +251,7 @@ pub(super) fn classify_placed_prop(
                     break_energy_j: 2_800.0,
                     flex_max_rad: 0.08,
                 },
+                color_srgb: None,
             });
         } else {
             let mass_kg = (vol * 2_300.0).clamp(100.0, 420.0);
@@ -267,6 +270,7 @@ pub(super) fn classify_placed_prop(
                     uproot_impulse: if is_tall { 28_000.0 } else { 19_000.0 },
                     uproot_energy_j: if is_tall { 35_000.0 } else { 22_000.0 },
                 },
+                color_srgb: None,
             });
         }
     }
@@ -296,6 +300,7 @@ pub(super) fn classify_placed_prop(
                 uproot_impulse: 32_000.0,
                 uproot_energy_j: 40_000.0,
             },
+            color_srgb: None,
         });
     }
 
@@ -322,6 +327,7 @@ pub(super) fn classify_placed_prop(
                 break_energy_j: 120.0,
                 flex_max_rad: 0.12,
             },
+            color_srgb: None,
         });
     }
 
@@ -344,6 +350,7 @@ pub(super) fn classify_placed_prop(
             compliant: Some(CompliantSpec::STRAW),
             material: PropMaterial::Straw,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
 
@@ -370,6 +377,7 @@ pub(super) fn classify_placed_prop(
             compliant: Some(CompliantSpec::STRAW),
             material: PropMaterial::Straw,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
 
@@ -394,6 +402,7 @@ pub(super) fn classify_placed_prop(
             compliant: Some(CompliantSpec::RUBBER),
             material: PropMaterial::Rubber,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
 
@@ -417,6 +426,7 @@ pub(super) fn classify_placed_prop(
             compliant: None,
             material: PropMaterial::HollowMetal,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
     if all_match(|n| matches!(n, "bar_blua" | "bar_blub" | "bar_bluc")) {
@@ -438,6 +448,7 @@ pub(super) fn classify_placed_prop(
             compliant: None,
             material: PropMaterial::HollowMetal,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
 
@@ -464,6 +475,7 @@ pub(super) fn classify_placed_prop(
             compliant: None,
             material: PropMaterial::Wood,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
 
@@ -486,6 +498,7 @@ pub(super) fn classify_placed_prop(
             compliant: None,
             material: PropMaterial::Wood,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
     if all_match(|n| n == "tbl_wd1a") {
@@ -506,6 +519,7 @@ pub(super) fn classify_placed_prop(
             compliant: None,
             material: PropMaterial::Wood,
             anchor: PropAnchorMode::Mobile,
+            color_srgb: None,
         });
     }
 

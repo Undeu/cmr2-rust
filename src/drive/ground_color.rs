@@ -175,6 +175,42 @@ fn linear_to_srgb_color(rgb: [f32; 3]) -> Color {
     )
 }
 
+fn decode_texture_rgba(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    if bytes.starts_with(b"DDS ") {
+        let dds = Dds::read(Cursor::new(bytes)).ok()?;
+        let img = image_from_dds(&dds, 0).ok()?;
+        Some((img.width() as usize, img.height() as usize, img.into_raw()))
+    } else {
+        let img = Image::from_file_with_format(bytes, None).ok()?;
+        Some((usize::from(img.width), usize::from(img.height), img.bytes))
+    }
+}
+
+/// Computes the average opaque color of a DDS/image texture in linear light and returns it in sRGB.
+pub(in crate::drive) fn average_texture_srgb(bytes: &[u8]) -> Option<Color> {
+    let (width, height, pixels) = decode_texture_rgba(bytes)?;
+    let mut sum = [0.0_f64; 3];
+    let mut weight = 0.0_f64;
+    for px in pixels.chunks_exact(4).take(width * height) {
+        let a = f64::from(px[3]);
+        if a <= 0.0 {
+            continue;
+        }
+        weight += a;
+        for i in 0..3 {
+            sum[i] += f64::from(srgb_u8_to_linear(px[i])) * a;
+        }
+    }
+    if weight <= 0.0 {
+        return None;
+    }
+    Some(linear_to_srgb_color([
+        (sum[0] / weight) as f32,
+        (sum[1] / weight) as f32,
+        (sum[2] / weight) as f32,
+    ]))
+}
+
 impl GroundColors {
     pub fn new(materials: &[GroundMaterial]) -> Result<Self> {
         let mut result = Self::default();

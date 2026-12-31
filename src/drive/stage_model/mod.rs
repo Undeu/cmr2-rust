@@ -775,6 +775,7 @@ fn enrich_placed_objects(
     }
 
     let mut placed = 0;
+    let mut prop_tex_colors: BTreeMap<&str, Option<crate::gfx::Color>> = BTreeMap::new();
     let mut pending_ban_faces: Vec<(usize, String, Vec<u8>, [StageVertex; 3])> = Vec::new();
     let mut pending_ban_meta: Vec<(IVec2, bool, bool, Option<usize>, bool, String, [StageVertex; 3])> =
         Vec::new();
@@ -854,8 +855,33 @@ fn enrich_placed_objects(
             }
         } else if !backdrops
             && billboard.is_none()
-            && let Some(spec) = classify_placed_prop(&faces)
+            && let Some(mut spec) = classify_placed_prop(&faces)
         {
+            let mut sum = [0.0_f32; 3];
+            let mut cnt = 0.0_f32;
+            for (tex_name, _) in &faces {
+                let col = *prop_tex_colors
+                    .entry(tex_name.as_str())
+                    .or_insert_with(|| {
+                        textures
+                            .get(tex_name.as_str())
+                            .and_then(|bytes| crate::drive::ground_color::average_texture_srgb(bytes))
+                    });
+                if let Some(c) = col {
+                    sum[0] += c.r;
+                    sum[1] += c.g;
+                    sum[2] += c.b;
+                    cnt += 1.0;
+                }
+            }
+            if cnt > 0.0 {
+                spec.color_srgb = Some(crate::gfx::Color::new(
+                    sum[0] / cnt,
+                    sum[1] / cnt,
+                    sum[2] / cnt,
+                    1.0,
+                ));
+            }
             cap_missing_bottom_faces(&mut faces);
             prop = Some(props.len());
             props.push(Prop::dynamic(spec));

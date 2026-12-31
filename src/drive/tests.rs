@@ -1056,15 +1056,20 @@ fn uk3_concrete_pst1a_blocks_at_medium_speed_and_uproots_at_high_speed() -> Resu
     let mut slow = Car::at_start(start, 0.0, ground, axles);
     slow.set_rolling_velocity(vec2(0.0, 8.33), axles);
     let mut slow_scenery_e = 0.0_f32;
+    let mut slow_max_roll_r = 0.0_f32;
+    let mut slow_max_vy = 0.0_f32;
     for _ in 0..80 {
         let before = slow;
         slow.position += vec3(slow.velocity.x, 0.0, slow.velocity.z) * STEP;
         step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut slow, axles, None);
         slow_scenery_e = slow_scenery_e.max(slow.impacts.scenery.energy_j);
+        slow_max_roll_r = slow_max_roll_r.max(slow.angular_speed.z.abs());
+        slow_max_vy = slow_max_vy.max(slow.velocity.y.abs());
     }
     assert_eq!(props[pst_id].is_anchored(), Some(true), "la borne béton doit rester ancrée à 30 km/h");
     assert!(slow_scenery_e > 3_000.0, "choc réel attendu sur borne béton à 30 km/h, got {slow_scenery_e:.1} J");
     assert!(slow.horizontal_speed() < 4.0, "la borne béton doit stopper/freiner fortement à 30 km/h, got {:.2}", slow.horizontal_speed());
+    assert!(slow_max_roll_r < 2.5 && slow_max_vy < 1.2, "borne béton basse ne doit pas envoyer la voiture sur 2 roues: roll_r={slow_max_roll_r:.2}, vy={slow_max_vy:.2}");
 
     // 2. Extreme violent hit (120 km/h = 33.3 m/s): uproots the bollard while dissipating huge energy!
     props.iter_mut().for_each(Prop::reset);
@@ -1171,13 +1176,19 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     let mut soft_strength = 0.0_f32;
     let mut scenery_e = 0.0_f32;
     let mut straw_fx = 0usize;
+    let mut straw_sampled_color = None;
     let mut max_vy = 0.0_f32;
     let mut max_rp = 0.0_f32;
     for _ in 0..160 {
         let before = car;
         car.position += vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
         let fx = step_props(&mut props, &obstacles, collider, &terrain, basis, before.pose(), &mut car, axles, None);
-        straw_fx += fx.iter().filter(|e| e.straw).count();
+        for e in fx.iter().filter(|e| e.straw) {
+            straw_fx += 1;
+            if straw_sampled_color.is_none() {
+                straw_sampled_color = e.color;
+            }
+        }
         soft_strength = soft_strength.max(car.impacts.soft.strength);
         scenery_e = scenery_e.max(car.impacts.scenery.energy_j);
         max_vy = max_vy.max(car.velocity.y.abs());
@@ -1196,6 +1207,7 @@ fn uk3_hay_bales_are_stable_at_spawn_compress_softly_and_collapse_stacks() -> Re
     assert_eq!(scenery_e, 0.0, "la paille ne doit jamais déclencher de choc rigide/étincelle");
     assert!(soft_strength > 0.5, "choc doux attendu sur la paille");
     assert!(straw_fx > 0, "des particules de paille doivent être émises");
+    assert!(straw_sampled_color.is_some(), "la couleur réelle DDS de la botte doit être échantillonnée");
     assert!(rect_after.distance(rect_pos) > 0.5, "la botte inférieure doit bouger");
     assert!(car.velocity.z < 15.0, "la botte de paille doit freiner sensiblement la voiture");
     assert!(

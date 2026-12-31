@@ -70,6 +70,7 @@ pub(super) struct PropFxEvent {
     pub velocity: Vec3,
     pub intensity: f32,
     pub straw: bool,
+    pub color: Option<crate::gfx::Color>,
 }
 
 pub(super) struct Prop {
@@ -95,6 +96,7 @@ pub(super) struct DynamicProp {
     pub anchored: bool,
     pub micro_flex: Vec3,
     pub fx_cooldown: f32,
+    pub color_srgb: Option<crate::gfx::Color>,
 }
 
 impl DynamicProp {
@@ -117,6 +119,7 @@ impl DynamicProp {
             anchored,
             micro_flex: Vec3::ZERO,
             fx_cooldown: 0.0,
+            color_srgb: spec.color_srgb,
         }
     }
 
@@ -432,6 +435,7 @@ impl Prop {
                 break_energy_j: 120.0,
                 flex_max_rad: 0.12,
             },
+            color_srgb: None,
         })
     }
 
@@ -888,6 +892,7 @@ pub(super) fn step_props(
                                         velocity: car.velocity,
                                         intensity: (speed / 12.0).clamp(0.3, 1.4),
                                         straw: false,
+                                        color: d.color_srgb,
                                     });
                                 } else {
                                     car.impacts.sign.record_with_energy(
@@ -906,11 +911,16 @@ pub(super) fn step_props(
                             uproot_energy_j,
                         } => {
                             let local_x = (rotation.conjugate() * arm).x;
-                            let normal_dir = if normal.length_squared() > 0.01 {
+                            // Clamp vertical normal component so low bollards (`pst_1a`, ~0.53 m)
+                            // stay hard horizontally without launching the car onto two wheels.
+                            let mut normal_dir = if normal.length_squared() > 0.01 {
                                 normal
                             } else {
                                 -direction
                             };
+                            normal_dir.y = normal_dir.y.clamp(-0.10, 0.10);
+                            normal_dir = normal_dir.try_normalize().unwrap_or(-direction);
+                            let inv_mass_at = chassis.inverse_mass_at(rotation, arm, normal_dir);
                             let approach_n = (-(car.velocity + (rotation * car.angular_speed).cross(arm))
                                 .dot(normal_dir))
                             .max(0.0);
@@ -918,6 +928,16 @@ pub(super) fn step_props(
                                 approach_n / inv_mass_at
                             } else {
                                 0.0
+                            };
+                            let apply_bollard_torque = |car: &mut Car, react: Vec3| {
+                                let mut local_arm = rotation.conjugate() * arm;
+                                local_arm.y *= 0.25;
+                                let mod_arm = rotation * local_arm;
+                                let mut m_local = rotation.conjugate() * mod_arm.cross(react);
+                                m_local.x *= 0.22;
+                                m_local.z *= 0.22;
+                                m_local.y *= 0.70;
+                                car.angular_speed += m_local / Vec3::from_array(chassis.inertia_kg_m2);
                             };
                             let will_uproot = impulse_n >= uproot_impulse;
                             if !will_uproot {
@@ -928,8 +948,7 @@ pub(super) fn step_props(
                                 let react = normal_dir * react_mag;
                                 let dv = chassis.inverse_mass(rotation, react);
                                 car.velocity += dv;
-                                car.angular_speed += rotation.conjugate()
-                                    * chassis.inverse_inertia(rotation, arm.cross(react));
+                                apply_bollard_torque(car, react);
                                 car.scenery_hits = car.scenery_hits.saturating_add(1);
                                 let energy_j =
                                     (impulse_n * (approach_n - 0.5 * impulse_n * inv_mass_at))
@@ -946,8 +965,7 @@ pub(super) fn step_props(
                                 let react = normal_dir * uproot_impulse;
                                 let dv = chassis.inverse_mass(rotation, react);
                                 car.velocity += dv;
-                                car.angular_speed += rotation.conjugate()
-                                    * chassis.inverse_inertia(rotation, arm.cross(react));
+                                apply_bollard_torque(car, react);
                                 car.scenery_hits = car.scenery_hits.saturating_add(1);
                                 let dissipated_j =
                                     (uproot_impulse * (approach_n - 0.5 * uproot_impulse * inv_mass_at))
@@ -982,6 +1000,7 @@ pub(super) fn step_props(
                                     velocity: car.velocity,
                                     intensity: 1.5,
                                     straw: false,
+                                    color: d.color_srgb,
                                 });
                             }
                         }
@@ -1073,6 +1092,7 @@ pub(super) fn step_props(
                                         velocity: car.velocity,
                                         intensity: (hit.approach_speed / 10.0).clamp(0.25, 1.8),
                                         straw: true,
+                                        color: d.color_srgb,
                                     });
                                 }
                             }
@@ -1093,6 +1113,7 @@ pub(super) fn step_props(
                                         velocity: car.velocity,
                                         intensity: (hit.approach_speed / 14.0).clamp(0.2, 1.2),
                                         straw: false,
+                                        color: d.color_srgb,
                                     });
                                 }
                             }
@@ -1112,6 +1133,7 @@ pub(super) fn step_props(
                                         velocity: car.velocity,
                                         intensity: (hit.approach_speed / 12.0).clamp(0.2, 1.3),
                                         straw: false,
+                                        color: d.color_srgb,
                                     });
                                 }
                             }
@@ -1313,6 +1335,7 @@ mod tests {
                 break_energy_j: 110.0,
                 flex_max_rad: 0.22,
             },
+            color_srgb: None,
         })
     }
 

@@ -288,6 +288,7 @@ pub(super) fn step_race_physics(
                     fx.velocity,
                     fx.intensity,
                     fx.straw,
+                    fx.color,
                     &session.terrain,
                 );
             }
