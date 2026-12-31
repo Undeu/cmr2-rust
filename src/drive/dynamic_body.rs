@@ -485,7 +485,6 @@ pub(super) fn step_body(
         }
     }
 
-    let cyl_axis_world = (body.rotation * Vec3::Y).normalize_or_zero();
     let is_cylinder = matches!(body.shape, BodyShape::Cylinder { .. });
     let mut deepest = 0.0_f32;
     let mut deepest_normal = Vec3::Y;
@@ -520,9 +519,8 @@ pub(super) fn step_body(
                 if vt_len > 1e-4 {
                     let t_dir = vt / vt_len;
                     let mu = if is_cylinder && sample_is_roll_ring[i] {
-                        // Low rolling resistance perpendicular to cylinder axis, normal friction along axis
-                        let axial_frac = t_dir.dot(cyl_axis_world).abs();
-                        0.08_f32.lerp(body.friction, axial_frac)
+                        // High grip prevents slip so gravity generates full rolling torque down slopes!
+                        body.friction
                     } else {
                         body.friction
                     };
@@ -592,7 +590,6 @@ pub(super) struct CarBodyHit {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WheelBodyHit {
-    pub wheel_index: usize,
     pub world_point: Vec3,
     pub linear_impulse_on_body: Vec3,
     pub angular_impulse_on_body: Vec3,
@@ -1055,7 +1052,6 @@ pub(super) fn collide_car_wheels(
         }
 
         result = Some(WheelBodyHit {
-            wheel_index: i,
             world_point: contact_world,
             linear_impulse_on_body: total_imp,
             angular_impulse_on_body: arm_body.cross(total_imp),
@@ -1418,21 +1414,15 @@ mod tests {
     }
 
     fn sloped_terrain() -> Terrain {
+        // Plane descending along +X: y = 4.0 - 0.2 * x (height 4.0 at x=0, 0.0 at x=20, 8.0 at x=-20)
         Terrain::from_geometry(
             vec![
-                vec3(-40.0, 0.0, -40.0),
-                vec3(40.0, 0.0, -40.0),
-                vec3(40.0, 0.0, 40.0),
-                vec3(-40.0, 0.0, 40.0),
-                vec3(-40.0, 8.0, -40.0),
+                vec3(-40.0, 12.0, -40.0),
+                vec3(40.0, -4.0, -40.0),
+                vec3(40.0, -4.0, 40.0),
+                vec3(-40.0, 12.0, 40.0),
             ],
-            [(
-                ASPHALT,
-                vec![
-                    [4, 1, 2],
-                    [4, 2, 3],
-                ],
-            )],
+            [(ASPHALT, vec![[0, 1, 2], [0, 2, 3]])],
         )
     }
 

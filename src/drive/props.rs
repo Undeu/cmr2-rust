@@ -145,14 +145,6 @@ impl DynamicProp {
         }
         self.body.prop_transform(fraction)
     }
-
-    fn foot(&self) -> Vec3 {
-        let half_h = match self.body.shape {
-            BodyShape::Box { half_extents } => half_extents.y,
-            BodyShape::Cylinder { half_height, .. } => half_height,
-        };
-        self.body.rest_origin - Vec3::Y * half_h
-    }
 }
 
 enum Motion {
