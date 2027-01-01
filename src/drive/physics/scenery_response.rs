@@ -70,7 +70,7 @@ impl Car {
             self.velocity * STEP
         };
         let max_ang = self.angular_speed.length().max(mid_spin.length());
-        let rot_pad = hull_radius * max_ang * STEP + 0.08;
+        let rot_pad = hull_radius * max_ang * STEP + 0.04;
         let (h_min, h_max) = collider.hull_world_bounds(self.position, self.rotation());
         let query_min = h_min.min(h_min + lin_disp) - Vec3::splat(rot_pad);
         let query_max = h_max.max(h_max + lin_disp) + Vec3::splat(rot_pad);

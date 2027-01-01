@@ -486,6 +486,9 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
     assert!(!initial_nearby.overlaps(collider, car.pose()));
     let forward = car.forward();
     car.set_rolling_velocity(forward * (95.0 / 3.6), axles);
+    let mut free_car = car;
+    let empty_obstacles = Obstacles::default();
+    let empty_nearby = empty_obstacles.at(BillboardBasis::new(Vec3::Z));
 
     let controls = Controls {
         accelerate: 1.0,
@@ -508,6 +511,7 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
             chase_camera(&car, &terrain),
         ));
         assert!(car.step(controls, &terrain, nearby, collider, axles));
+        assert!(free_car.step(controls, &terrain, empty_nearby, collider, axles));
         let speed = car.velocity.length() * 3.6;
         let step_dist = car.position.xz().distance(prev_pos);
         if prev_speed > 20.0 && step_dist < expected_step * 0.5 {
@@ -523,8 +527,9 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
         total_scrape_energy_j += car.impacts.scrape.energy_j + car.impacts.scenery.energy_j;
     }
     let end_speed_kmh = car.velocity.length() * 3.6;
+    let free_end_kmh = free_car.velocity.length() * 3.6;
     println!(
-        "Glisse clôture Finlande 1 : x={:.2}, hits={total_hits}, stalls={stall_ticks}, blocked={blocked_ticks}, end={end_speed_kmh:.1} km/h, min={min_speed_kmh:.1} km/h, max_drop={max_drop_kmh:.2} km/h, max_vy={max_vertical_mps:.2} m/s, scrape={total_scrape_energy_j:.0} J",
+        "Glisse clôture Finlande 1 : x={:.2}, hits={total_hits}, stalls={stall_ticks}, blocked={blocked_ticks}, end={end_speed_kmh:.1} km/h (libre={free_end_kmh:.1} km/h), min={min_speed_kmh:.1} km/h, max_drop={max_drop_kmh:.2} km/h, max_vy={max_vertical_mps:.2} m/s, scrape={total_scrape_energy_j:.0} J",
         car.position.x
     );
     assert!(
@@ -541,8 +546,8 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
         "accrochage détecté sur la clôture : chute max {max_drop_kmh:.2} km/h en un pas"
     );
     assert!(
-        end_speed_kmh < 90.0 && min_speed_kmh > 40.0,
-        "la friction doit ralentir nettement la glisse sans provoquer d'arrêt brutal : end={end_speed_kmh:.1} km/h, min={min_speed_kmh:.1} km/h"
+        end_speed_kmh < free_end_kmh - 8.0 && min_speed_kmh > 40.0,
+        "la friction doit ralentir nettement la glisse sans provoquer d'arrêt brutal : end={end_speed_kmh:.1} km/h vs libre={free_end_kmh:.1} km/h, min={min_speed_kmh:.1} km/h"
     );
     assert!(
         total_scrape_energy_j > 5_000.0,
@@ -3279,7 +3284,7 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
 
     let settled_pos = car.position;
     let mut rev = car;
-    for tick in 0..120 {
+    for tick in 0..240 {
         let nearby = data.obstacles.at(billboard_basis(
             camera_target(&rev),
             chase_camera(&rev, &data.terrain),
@@ -3300,7 +3305,7 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
         assert!(!nearby.overlaps(&geometry.collider, rev.pose()));
     }
     let mut fwd = car;
-    for tick in 0..120 {
+    for tick in 0..240 {
         let nearby = data.obstacles.at(billboard_basis(
             camera_target(&fwd),
             chase_camera(&fwd, &data.terrain),

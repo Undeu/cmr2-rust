@@ -1172,7 +1172,7 @@ impl<'a> NearbyObstacles<'a> {
             return;
         }
         let inv_rot = pose.rotation.conjugate();
-        let mut local_pts: Vec<ContactManifoldPoint> = Vec::with_capacity(8);
+        let mut local_pts: Vec<ContactManifoldPoint> = Vec::new();
 
         for hull in hulls {
             let (hull_min, hull_max) = hull.world_bounds(pose.position, pose.rotation);
@@ -1275,6 +1275,9 @@ impl<'a> NearbyObstacles<'a> {
             }
         }
 
+        if out.is_empty() {
+            return;
+        }
         // Deduplicate close contacts with matching normals, keeping the deepest one.
         let mut deduped: Vec<ContactManifoldPoint> = Vec::with_capacity(out.len().min(16));
         for &c in out.iter() {
