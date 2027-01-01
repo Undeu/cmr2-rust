@@ -2957,8 +2957,9 @@ fn italy_1_guardrail_belly_and_stratos_low_impact_regressions() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requiert les données de l’installation PC"]
 fn spawn_settle_and_staged_start_work_on_installed_stages() -> Result<()> {
-    let game = crate::game_dir()?;
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
     for stage in [
         Stage::FINLAND,

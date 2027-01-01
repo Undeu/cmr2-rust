@@ -1045,7 +1045,7 @@ impl Car {
                     }
                     self.powertrain.set_service_brake_pedal(controls.brake);
                 }
-                [tire::WheelRotation::locked(); 4]
+                std::array::from_fn(|_| tire::WheelRotation::locked())
             }
         };
 
