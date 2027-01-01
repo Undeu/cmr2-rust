@@ -1257,16 +1257,16 @@ mod tests {
         let gravel_pt = p205.powertrain(CarSetup::default());
         assert!((gravel_pt.spec().final_drive - 5.10).abs() < 1e-6);
         assert!((gravel_pt.spec().gears[0] - 2.85).abs() < 1e-6);
-        assert!((gravel_pt.front_setup_shares()[0] - 0.34).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[0] - 0.36).abs() < 1e-6);
         assert!((gravel_pt.spec().centre_differential.unwrap().max_lock_nm - 210.0).abs() < 1e-6);
-        assert!((gravel_pt.front_setup_shares()[1] - 0.55).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[1] - 0.58).abs() < 1e-6);
 
         let tarmac_pt = p205.powertrain(CarSetup::france());
         assert!((tarmac_pt.spec().final_drive - 5.35).abs() < 1e-6);
         assert!((tarmac_pt.spec().gears[0] - 2.62).abs() < 1e-6);
-        assert!((tarmac_pt.front_setup_shares()[0] - 0.36).abs() < 1e-6);
-        assert!((tarmac_pt.spec().centre_differential.unwrap().max_lock_nm - 145.0).abs() < 1e-6);
-        assert!((tarmac_pt.front_setup_shares()[1] - 0.61).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[0] - 0.40).abs() < 1e-6);
+        assert!((tarmac_pt.spec().centre_differential.unwrap().max_lock_nm - 175.0).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.64).abs() < 1e-6);
     }
 
     #[test]

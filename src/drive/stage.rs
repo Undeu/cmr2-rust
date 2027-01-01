@@ -311,8 +311,8 @@ impl Stage {
         match id {
             None | Some(DEFAULT_CAR) => self.default_206_setup(),
             Some("205") => match self.rally {
-                RallyCountry::France => CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true),
-                RallyCountry::Italy => CarSetup::stock(Tires::DryTarmac, -25, 15, 15, -1, true),
+                RallyCountry::France => CarSetup::stock(Tires::DryTarmac, -20, 10, 15, -1, true),
+                RallyCountry::Italy => CarSetup::stock(Tires::DryTarmac, -25, 10, 15, -1, true),
                 RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -20, 3, 15, -1, false),
                 RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -20, 5, 15, -1, false),
                 RallyCountry::Finland => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),

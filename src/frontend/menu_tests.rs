@@ -828,7 +828,7 @@ use super::*;
             assert_eq!(stock_206.tires, crate::drive::Tires::DryTarmac);
             assert!(stock_205.is_tarmac_suspension());
             assert_eq!(stock_205.tires, crate::drive::Tires::DryTarmac);
-            assert_eq!(stock_205.ride_height_mm(), -44);
+            assert_eq!(stock_205.ride_height_mm(), -24);
             assert_eq!(
                 stock_stratos,
                 DriveStage::FRANCE.default_car_setup(Some("stratos"), Default::default())

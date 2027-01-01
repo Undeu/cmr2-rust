@@ -51,7 +51,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         let powertrain = package.vehicle.powertrain(setup);
         let [power, brake] = powertrain.front_setup_shares();
         let expected_power = match (id, layout) {
-            ("205", _) => 0.34,
+            ("205", _) => 0.36,
             (_, DriveLayout::Rwd) => 0.0,
             (_, DriveLayout::Fwd) => 1.0,
             (_, DriveLayout::Awd) => 0.5,
@@ -99,6 +99,127 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
             car.velocity.length() > 4.0,
             "{id} : {} m/s",
             car.velocity.length()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert France 1 et la Peugeot 205 SDK"]
+fn peugeot_205_stays_calm_on_france_bumps_and_decel() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = vehicle::Package::load(&game, "205")?;
+    let data = DriveData::load_installed(&game, true, Stage::FRANCE)?;
+    let nearby = data.obstacles.at(BillboardBasis::new(Vec3::Z));
+
+    for (label, setup) in [
+        (
+            "France stock (-24mm)",
+            Stage::FRANCE.default_car_setup(Some("205"), Tires::DryTarmac),
+        ),
+        (
+            "France low (-44mm)",
+            CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true),
+        ),
+    ] {
+        let (geometry, _) = package.model_for_tires(setup.tires)?;
+        let mut axles = geometry.axles;
+        axles.apply_suspension_setup(setup);
+        let mut car = Car::at_start_with_setup(
+            data.position,
+            data.heading,
+            data.ground,
+            axles,
+            setup,
+            package.vehicle.powertrain(setup),
+        );
+        car.settle_at_spawn(&data.terrain, nearby, &geometry.collider, axles);
+        car.set_rolling_velocity(Vec2::Y * (90.0 / 3.6), axles);
+        car.powertrain.set_rolling([90.0 / 3.6 / package.vehicle.chassis.wheel_radius_m[0]; 4]);
+
+        let mut air_f = 0usize;
+        let mut air_r = 0usize;
+        let mut bump_ticks = 0usize;
+        let mut pitch_rates = Vec::new();
+        let mut sa_f_decel = Vec::new();
+        let mut sa_r_decel = Vec::new();
+        let mut max_sa_r_decel = 0.0_f32;
+        let mut max_sa_r_brake = 0.0_f32;
+
+        // 3.0s straight cruise on bumpy France 1 start at ~90 km/h,
+        // 2.0s lift-off + progressive steering (0.45),
+        // 1.5s firm braking in turn (brake=0.70, steer=0.35).
+        for tick in 0..(360 + 240 + 180) {
+            let controls = if tick < 360 {
+                Controls {
+                    accelerate: 0.40,
+                    ..Controls::default()
+                }
+            } else if tick < 600 {
+                let ramp = ((tick - 360) as f32 / 60.0).min(1.0);
+                Controls {
+                    steer: 0.45 * ramp,
+                    ..Controls::default()
+                }
+            } else {
+                Controls {
+                    brake: 0.70,
+                    steer: 0.35,
+                    ..Controls::default()
+                }
+            };
+            assert!(
+                car.step(controls, &data.terrain, nearby, &geometry.collider, axles),
+                "{label} tick {tick}"
+            );
+            let sa_f = 0.5
+                * (car.tire_contacts[0].slip_angle.abs() + car.tire_contacts[1].slip_angle.abs())
+                    .to_degrees();
+            let sa_r = 0.5
+                * (car.tire_contacts[2].slip_angle.abs() + car.tire_contacts[3].slip_angle.abs())
+                    .to_degrees();
+            if tick < 360 {
+                bump_ticks += 1;
+                if car.suspension_contacts[0].tire_load < 50.0
+                    || car.suspension_contacts[1].tire_load < 50.0
+                {
+                    air_f += 1;
+                }
+                if car.suspension_contacts[2].tire_load < 50.0
+                    || car.suspension_contacts[3].tire_load < 50.0
+                {
+                    air_r += 1;
+                }
+                pitch_rates.push(car.angular_speed.x.abs().to_degrees());
+            } else if tick < 600 {
+                sa_f_decel.push(sa_f);
+                sa_r_decel.push(sa_r);
+                max_sa_r_decel = max_sa_r_decel.max(sa_r);
+            } else {
+                sa_f_decel.push(sa_f);
+                sa_r_decel.push(sa_r);
+                max_sa_r_brake = max_sa_r_brake.max(sa_r);
+            }
+        }
+        pitch_rates.sort_by(f32::total_cmp);
+        sa_f_decel.sort_by(f32::total_cmp);
+        sa_r_decel.sort_by(f32::total_cmp);
+        let p95 = |xs: &[f32]| xs[((xs.len() as f32 * 0.95) as usize).min(xs.len() - 1)];
+        let air_f_pct = air_f as f32 / bump_ticks as f32 * 100.0;
+        let air_r_pct = air_r as f32 / bump_ticks as f32 * 100.0;
+        println!(
+            "205 {label}: bumps air F/R={air_f_pct:.1}%/{air_r_pct:.1}%, |pitch_rate|p95={:.1}°/s | decel/brake SA_F p95={:.1}°, SA_R p95={:.1}°, max_decel={max_sa_r_decel:.1}°, max_brake={max_sa_r_brake:.1}°",
+            p95(&pitch_rates),
+            p95(&sa_f_decel),
+            p95(&sa_r_decel)
+        );
+        assert!(
+            air_f_pct < 15.0 && air_r_pct < 15.0,
+            "{label}: too much airborne on straight bumps: F={air_f_pct:.1}%, R={air_r_pct:.1}%"
+        );
+        assert!(
+            max_sa_r_decel < 18.0 && max_sa_r_brake < 18.0,
+            "{label}: rear stepped out: decel={max_sa_r_decel:.1}°, brake={max_sa_r_brake:.1}°"
         );
     }
     Ok(())
