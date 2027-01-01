@@ -1044,7 +1044,7 @@ mod tests {
             },
         );
         let paint_slick = evaluate_surface_detail(
-            MacroSample { luma: 0.85, green: 0.0, paint: 0.60 },
+            MacroSample { luma: 0.30, green: 0.0, paint: 0.65 },
             MicroSample { delta: 0.0, rough: 0.01 },
             0.0,
             SurfaceKind::Asphalt,
@@ -1053,7 +1053,7 @@ mod tests {
             &asph_cal,
         );
         let paint_wet = evaluate_surface_detail(
-            MacroSample { luma: 0.85, green: 0.0, paint: 0.60 },
+            MacroSample { luma: 0.30, green: 0.0, paint: 0.65 },
             MicroSample { delta: 0.0, rough: 0.01 },
             0.0,
             SurfaceKind::Asphalt,
