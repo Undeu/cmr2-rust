@@ -220,14 +220,22 @@ pub(super) fn step_race_physics(
                     &session.scene.collider,
                     session.scene.axles,
                 );
-                let launch_flash = session.audio_fx.exhaust.update_launch(
+                let launch_step = session.audio_fx.exhaust.update_launch(
                     session
                         .sim
                         .car
                         .powertrain
                         .holding_launch_rpm(input.accelerate),
                 );
-                session.scene.trigger_exhaust(&session.sim.car, launch_flash);
+                session
+                    .sim
+                    .car
+                    .powertrain
+                    .engine
+                    .inject_als_impulse(launch_step.als_impulse);
+                session
+                    .scene
+                    .trigger_exhaust(&session.sim.car, launch_step.flash);
                 session
                     .scene
                     .advance_exhaust(&session.sim.car, &mut session.audio_fx.exhaust_elapsed);
@@ -261,7 +269,7 @@ pub(super) fn step_race_physics(
                 if session.replay.route.is_some() {
                     session.replay.replay = Some(Replay::new(session.sim.car));
                 }
-                session.audio_fx.exhaust.update_launch(false);
+                let _ = session.audio_fx.exhaust.update_launch(false);
                 session.sim.car.powertrain.release_start();
             }
         }
@@ -288,7 +296,14 @@ pub(super) fn step_race_physics(
         ) {
             reset = true;
         } else {
-            let flashes = session.audio_fx.exhaust.update(&session.sim.car.powertrain);
+            let exhaust_step = session.audio_fx.exhaust.update(&session.sim.car.powertrain);
+            let flashes = exhaust_step.flash;
+            session
+                .sim
+                .car
+                .powertrain
+                .engine
+                .inject_als_impulse(exhaust_step.als_impulse);
             session.scene.trigger_exhaust(&session.sim.car, flashes);
             session
                 .scene
@@ -558,6 +573,8 @@ pub(super) fn step_race_physics(
                         session.sim.car.powertrain.shaft_torque = [0.0; 4];
                         session.sim.car.powertrain.clutch = 0.0;
                         session.sim.car.powertrain.selected_gear = 1;
+                        session.sim.car.powertrain.engine.reset_als();
+                        session.audio_fx.exhaust.reset();
                         session.sim.car.impacts = physics::Impacts::default();
                         session.sim.car.settle_at_spawn(
                             &session.terrain,

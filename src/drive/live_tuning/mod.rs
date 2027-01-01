@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Tires,
-    engine::{EngineSpec, RPM_PER_RADIAN, torque_at},
+    engine::{AntiLagMode, AntiLagSpec, EngineSpec, RPM_PER_RADIAN, torque_at},
     footprint::Profile as FootprintProfile,
     physics::Car,
     powertrain::{CentreDifferentialSpec, DriveLayout, ShiftProfile, TransmissionSpec},
@@ -201,6 +201,15 @@ pub(super) struct LiveTuningSnapshot {
     pub turbo: bool,
     pub turbo_spool_s: f32,
     pub turbo_decay_s: f32,
+    pub als_mode: AntiLagMode,
+    pub als_trigger_rpm: f32,
+    pub als_cutoff_rpm: f32,
+    pub als_impulse_gain: f32,
+    pub als_max_boost_pct: f32,
+    pub als_energy_tau_s: f32,
+    pub als_engine_brake_reduction_pct: f32,
+    pub als_decay_scale: f32,
+    pub als_shift_pop_gain: f32,
 
     // 5. Brakes & Steering
     pub brake_torque_nm: f32,
@@ -260,6 +269,15 @@ impl Default for LiveTuningSnapshot {
             turbo: eng.turbo,
             turbo_spool_s: eng.turbo_spool_s.unwrap_or(0.18),
             turbo_decay_s: eng.turbo_decay_s.unwrap_or(0.25),
+            als_mode: AntiLagMode::ThrottleKick,
+            als_trigger_rpm: AntiLagMode::ThrottleKick.defaults().trigger_rpm,
+            als_cutoff_rpm: AntiLagMode::ThrottleKick.defaults().cutoff_rpm,
+            als_impulse_gain: AntiLagMode::ThrottleKick.defaults().impulse_gain,
+            als_max_boost_pct: AntiLagMode::ThrottleKick.defaults().max_boost * 100.0,
+            als_energy_tau_s: AntiLagMode::ThrottleKick.defaults().energy_tau_s,
+            als_engine_brake_reduction_pct: AntiLagMode::ThrottleKick.defaults().engine_brake_reduction * 100.0,
+            als_decay_scale: AntiLagMode::ThrottleKick.defaults().decay_scale,
+            als_shift_pop_gain: AntiLagMode::ThrottleKick.defaults().shift_pop_gain,
             brake_torque_nm: 2650.0,
             front_brake_share_pct: 64.0,
             handbrake_torque_nm: 1380.0,
@@ -308,6 +326,19 @@ impl LiveTuningSnapshot {
         let eng = car.powertrain.engine.spec;
         let ch = axles.chassis;
         let avg_width_m = axles.wheel_widths.iter().sum::<f32>() * 0.25;
+        let als = if eng.turbo {
+            eng.resolved_anti_lag()
+        } else {
+            AntiLagMode::ThrottleKick.defaults()
+        };
+        let als_mode = eng.anti_lag.map_or(
+            if eng.turbo {
+                AntiLagMode::ThrottleKick
+            } else {
+                AntiLagMode::Off
+            },
+            |a| a.mode,
+        );
 
         Self {
             version: 1,
@@ -344,6 +375,15 @@ impl LiveTuningSnapshot {
             turbo: eng.turbo,
             turbo_spool_s: eng.turbo_spool_s.unwrap_or(0.18),
             turbo_decay_s: eng.turbo_decay_s.unwrap_or(0.25),
+            als_mode,
+            als_trigger_rpm: als.trigger_rpm,
+            als_cutoff_rpm: als.cutoff_rpm,
+            als_impulse_gain: als.impulse_gain,
+            als_max_boost_pct: als.max_boost * 100.0,
+            als_energy_tau_s: als.energy_tau_s,
+            als_engine_brake_reduction_pct: als.engine_brake_reduction * 100.0,
+            als_decay_scale: als.decay_scale,
+            als_shift_pop_gain: als.shift_pop_gain,
             brake_torque_nm: car.powertrain.live_service_brake_torque_nm(),
             front_brake_share_pct: car.powertrain.live_front_brake_share() * 100.0,
             handbrake_torque_nm: car.powertrain.live_handbrake_torque_nm(),
@@ -420,6 +460,16 @@ impl LiveTuningSnapshot {
         self.flywheel_inertia_kg_m2 = self.flywheel_inertia_kg_m2.clamp(0.06, 0.90);
         self.turbo_spool_s = self.turbo_spool_s.clamp(0.02, 1.20);
         self.turbo_decay_s = self.turbo_decay_s.clamp(0.04, 1.50);
+        self.als_trigger_rpm = self.als_trigger_rpm.clamp(2200.0, (self.redline_rpm - 200.0).max(2200.0));
+        self.als_cutoff_rpm = self
+            .als_cutoff_rpm
+            .clamp(self.idle_rpm + 300.0, (self.als_trigger_rpm - 300.0).max(self.idle_rpm + 300.0));
+        self.als_impulse_gain = self.als_impulse_gain.clamp(0.0, 2.5);
+        self.als_max_boost_pct = self.als_max_boost_pct.clamp(0.0, 95.0);
+        self.als_energy_tau_s = self.als_energy_tau_s.clamp(0.015, 0.30);
+        self.als_engine_brake_reduction_pct = self.als_engine_brake_reduction_pct.clamp(0.0, 65.0);
+        self.als_decay_scale = self.als_decay_scale.clamp(0.50, 3.0);
+        self.als_shift_pop_gain = self.als_shift_pop_gain.clamp(0.0, 1.5);
         self.base_torque_nm[0][0] = 0.0;
         self.base_torque_nm[0][1] = self.base_torque_nm[0][1].clamp(0.0, 300.0);
         for i in 1..TORQUE_CURVE_POINTS {
@@ -461,7 +511,33 @@ impl LiveTuningSnapshot {
         std::array::from_fn(|i| [self.base_torque_nm[i][0], self.base_torque_nm[i][1] * scale])
     }
 
+    pub(super) fn apply_als_mode_preset(&mut self, mode: AntiLagMode) {
+        let d = mode.defaults();
+        self.als_mode = mode;
+        if mode != AntiLagMode::Off {
+            self.als_trigger_rpm = d.trigger_rpm;
+            self.als_cutoff_rpm = d.cutoff_rpm;
+            self.als_impulse_gain = d.impulse_gain;
+            self.als_max_boost_pct = d.max_boost * 100.0;
+            self.als_energy_tau_s = d.energy_tau_s;
+            self.als_engine_brake_reduction_pct = d.engine_brake_reduction * 100.0;
+            self.als_decay_scale = d.decay_scale;
+            self.als_shift_pop_gain = d.shift_pop_gain;
+        }
+    }
+
     pub(super) fn engine_spec(&self) -> EngineSpec {
+        let anti_lag = self.turbo.then_some(AntiLagSpec {
+            mode: self.als_mode,
+            trigger_rpm: Some(self.als_trigger_rpm),
+            cutoff_rpm: Some(self.als_cutoff_rpm),
+            impulse_gain: Some(self.als_impulse_gain),
+            max_boost: Some(self.als_max_boost_pct * 0.01),
+            energy_tau_s: Some(self.als_energy_tau_s),
+            engine_brake_reduction: Some(self.als_engine_brake_reduction_pct * 0.01),
+            decay_scale: Some(self.als_decay_scale),
+            shift_pop_gain: Some(self.als_shift_pop_gain),
+        });
         EngineSpec {
             idle_rpm: self.idle_rpm,
             redline_rpm: self.redline_rpm,
@@ -469,6 +545,7 @@ impl LiveTuningSnapshot {
             turbo: self.turbo,
             turbo_spool_s: Some(self.turbo_spool_s),
             turbo_decay_s: Some(self.turbo_decay_s),
+            anti_lag,
             torque_nm: self.effective_torque_curve(),
         }
     }
@@ -769,6 +846,19 @@ impl LiveTuningSnapshot {
                     || self.turbo != stock.turbo
                     || neq(self.turbo_spool_s, stock.turbo_spool_s, 0.003)
                     || neq(self.turbo_decay_s, stock.turbo_decay_s, 0.003)
+                    || self.als_mode != stock.als_mode
+                    || neq(self.als_trigger_rpm, stock.als_trigger_rpm, 10.0)
+                    || neq(self.als_cutoff_rpm, stock.als_cutoff_rpm, 10.0)
+                    || neq(self.als_impulse_gain, stock.als_impulse_gain, 0.01)
+                    || neq(self.als_max_boost_pct, stock.als_max_boost_pct, 0.5)
+                    || neq(self.als_energy_tau_s, stock.als_energy_tau_s, 0.002)
+                    || neq(
+                        self.als_engine_brake_reduction_pct,
+                        stock.als_engine_brake_reduction_pct,
+                        0.5,
+                    )
+                    || neq(self.als_decay_scale, stock.als_decay_scale, 0.01)
+                    || neq(self.als_shift_pop_gain, stock.als_shift_pop_gain, 0.01)
                     || (1..TORQUE_CURVE_POINTS).any(|i| {
                         neq(self.base_torque_nm[i][1], stock.base_torque_nm[i][1], 0.5)
                     })

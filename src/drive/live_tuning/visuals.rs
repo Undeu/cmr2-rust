@@ -1005,7 +1005,7 @@ fn draw_engine_visuals(
         gauge_w,
         h,
         "TURBO",
-        Some(if snap.turbo { "ON" } else { "ATMO" }),
+        Some(if snap.turbo { snap.als_mode.badge() } else { "ATMO" }),
         accent,
         s,
     );
@@ -1020,6 +1020,16 @@ fn draw_engine_visuals(
     } else {
         0.0
     };
+    let als_act = if snap.turbo {
+        car.powertrain.engine.als_activity().clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let als_heat = if snap.turbo {
+        car.powertrain.engine.als_heat().clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if boost > 0.01 {
         let boost_col = if boost > 0.85 {
             accent
@@ -1028,16 +1038,26 @@ fn draw_engine_visuals(
         };
         draw_ring_arc(gcx, gcy, gr - 7.5 * s, gr, start, start + sweep * boost, boost_col);
     }
+    if als_act > 0.04 {
+        draw_ring_arc(
+            gcx,
+            gcy,
+            gr - 11.0 * s,
+            gr - 8.2 * s,
+            start,
+            start + sweep * als_act,
+            Color::new(1.0, 0.44, 0.10, 0.45 + 0.50 * als_act),
+        );
+    }
     let bar_val = if snap.turbo { boost * 2.0 } else { 0.0 };
     draw_text_centered(&format!("{bar_val:.2}"), gcx, gcy + 4.0 * s, 16.5 * s, COL_TEXT_HI);
     draw_text_centered("BAR", gcx, gcy + 18.0 * s, 11.0 * s, COL_TEXT_DIM);
-    draw_text_centered(
-        &format!("Spool {:.0}ms", snap.turbo_spool_s * 1000.0),
-        gcx,
-        y + h - 8.0 * s,
-        11.0 * s,
-        COL_TEXT_MID,
-    );
+    let footer = if snap.turbo && als_heat > 0.05 {
+        format!("Spool {:.0}ms · EGT {:.0}%", snap.turbo_spool_s * 1000.0, als_heat * 100.0)
+    } else {
+        format!("Spool {:.0}ms", snap.turbo_spool_s * 1000.0)
+    };
+    draw_text_centered(&footer, gcx, y + h - 8.0 * s, 11.0 * s, COL_TEXT_MID);
 
     changed
 }

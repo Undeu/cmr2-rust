@@ -339,6 +339,24 @@
       "maxItems": 2,
       "items": { "$ref": "#/$defs/tarmac_axle" }
     },
+    "anti_lag": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["off", "spark_cut", "recirc_bypass", "throttle_kick", "fresh_air"]
+        },
+        "trigger_rpm": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "cutoff_rpm": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "impulse_gain": { "type": ["number", "null"], "minimum": 0, "maximum": 3 },
+        "max_boost": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "energy_tau_s": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 0.5 },
+        "engine_brake_reduction": { "type": ["number", "null"], "minimum": 0, "maximum": 0.75 },
+        "decay_scale": { "type": ["number", "null"], "minimum": 0.25, "maximum": 4.0 },
+        "shift_pop_gain": { "type": ["number", "null"], "minimum": 0, "maximum": 2.0 }
+      }
+    },
     "engine": {
       "type": "object",
       "additionalProperties": false,
@@ -350,6 +368,12 @@
         "turbo": { "type": "boolean" },
         "turbo_spool_s": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "turbo_decay_s": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "anti_lag": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/anti_lag" }
+          ]
+        },
         "torque_nm": {
           "type": "array",
           "minItems": 10,

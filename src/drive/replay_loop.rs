@@ -131,7 +131,11 @@ pub(super) fn step_replay_frame(
             (
                 session.sim.car,
                 previous.pose(),
-                session.audio_fx.exhaust.update(&session.sim.car.powertrain),
+                session
+                    .audio_fx
+                    .exhaust
+                    .update(&session.sim.car.powertrain)
+                    .flash,
             )
         } else {
             let tick = replay.advance();

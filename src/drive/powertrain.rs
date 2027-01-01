@@ -373,6 +373,9 @@ impl Powertrain {
         self.engine.spec = engine_spec;
         if !engine_spec.turbo {
             self.engine.boost = 0.0;
+            self.engine.reset_als();
+        } else if !engine_spec.resolved_anti_lag().enabled {
+            self.engine.reset_als();
         }
         let max_spin = (engine_spec.redline_rpm + 400.0) / RPM_PER_RADIAN;
         if self.engine.spin > max_spin {

@@ -1,6 +1,10 @@
 use std::f32::consts::PI;
 
-use super::{engine::REDLINE_RPM, physics::STEP, powertrain::Powertrain};
+use super::{
+    engine::{AntiLagMode, REDLINE_RPM, ResolvedAntiLag},
+    physics::STEP,
+    powertrain::Powertrain,
+};
 
 const DEFAULT_RNG_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
@@ -40,6 +44,12 @@ pub(super) struct DetonationTrack {
 pub(super) struct ExhaustSound {
     pub detonation: u32,
     pub chatter: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ExhaustStep {
+    pub flash: u8,
+    pub als_impulse: f32,
 }
 
 /// Pure-Rust in-place radix-2 Cooley-Tukey FFT on `FFT_SIZE` complex samples.
@@ -314,6 +324,8 @@ fn roll_flame(intensity: f32, is_shift: bool, rng: &mut u64) -> u8 {
 
 pub(super) struct Exhaust {
     tracks: [DetonationTrack; 5],
+    bank_norm: f32,
+    overrun_gap_scale: f32,
     rng: u64,
     gear: i8,
     overrun: bool,
@@ -357,8 +369,38 @@ impl Exhaust {
     }
 
     pub fn from_tracks(tracks: [DetonationTrack; 5]) -> Self {
+        let mut dur_sum = 0.0_f32;
+        let mut dur_count = 0usize;
+        for track in &tracks[..SHIFT_POP] {
+            if track.duration_s > 0.0 {
+                dur_sum += track.duration_s;
+                dur_count += 1;
+            }
+        }
+        let overrun_gap_scale = if dur_count > 0 {
+            ((dur_sum / dur_count as f32) / 0.50).clamp(0.50, 1.0)
+        } else {
+            1.0
+        };
+        let mean_gap = 0.134 * overrun_gap_scale;
+        let mut tot_int = 0.0_f32;
+        let mut tot_time = 0.0_f32;
+        for track in &tracks[..SHIFT_POP] {
+            if track.duration_s > 0.0 {
+                tot_time += track.duration_s + mean_gap;
+                tot_int += track.events.iter().map(|e| e.intensity).sum::<f32>();
+            }
+        }
+        let bank_norm = if tot_int > 1e-4 && tot_time > 1e-4 {
+            let bank_rate = tot_int / tot_time;
+            (4.0 / bank_rate.max(0.25)).clamp(0.50, 2.40)
+        } else {
+            1.0
+        };
         Self {
             tracks,
+            bank_norm,
+            overrun_gap_scale,
             rng: DEFAULT_RNG_SEED,
             gear: 0,
             overrun: false,
@@ -406,26 +448,30 @@ impl Exhaust {
         }
     }
 
-    pub fn update(&mut self, powertrain: &Powertrain) -> u8 {
+    pub fn update(&mut self, powertrain: &Powertrain) -> ExhaustStep {
         let engine = &powertrain.engine;
-        self.step(
-            engine.rpm() * REDLINE_RPM / engine.spec.redline_rpm,
+        let als = engine.spec.resolved_anti_lag();
+        self.step_als(
+            engine.rpm(),
+            engine.spec.redline_rpm,
             powertrain.selected_gear,
             engine.combustion >= 0.05 || engine.limiter_cut,
             powertrain.is_shifting(),
             engine.spec.turbo,
+            engine.boost,
+            als,
         )
     }
 
     /// Mirrors `EngineMixer::launch_sample`, cycling through `0..SHIFT_POP`
     /// while anti-lag launch control is held at the start line.
-    pub fn update_launch(&mut self, launching: bool) -> u8 {
+    pub fn update_launch(&mut self, launching: bool) -> ExhaustStep {
         if !launching {
             self.launch_active = false;
             self.launch_track = 0;
             self.launch_elapsed_s = 0.0;
             self.launch_next_event = 0;
-            return 0;
+            return ExhaustStep::default();
         }
         if !self.launch_active {
             self.launch_active = true;
@@ -434,10 +480,11 @@ impl Exhaust {
             self.launch_next_event = 0;
         }
         if !self.tracks[..SHIFT_POP].iter().any(|t| t.duration_s > 0.0) {
-            return 0;
+            return ExhaustStep::default();
         }
         self.launch_elapsed_s += STEP;
         let mut max_flash = 0u8;
+        let mut als_impulse = 0.0_f32;
         let mut wraps = 0usize;
         while wraps <= SHIFT_POP {
             let track = &self.tracks[self.launch_track];
@@ -454,6 +501,7 @@ impl Exhaust {
                 let event = track.events[self.launch_next_event];
                 self.launch_next_event += 1;
                 max_flash = max_flash.max(roll_flame(event.intensity, false, &mut self.rng));
+                als_impulse += event.intensity * self.bank_norm;
             }
             if self.launch_elapsed_s >= track.duration_s {
                 self.launch_elapsed_s -= track.duration_s;
@@ -464,33 +512,76 @@ impl Exhaust {
                 break;
             }
         }
-        max_flash
+        ExhaustStep {
+            flash: max_flash,
+            als_impulse,
+        }
     }
 
-    fn consume_voice_events(&mut self) -> u8 {
+    fn consume_voice_events(&mut self, shift_pop_gain: f32) -> ExhaustStep {
         let idx = (self.sample as usize).min(self.tracks.len() - 1);
         let is_shift = idx == SHIFT_POP;
         let audible = is_shift || self.gain > 0;
+        let gain_norm = f32::from(self.gain) / 255.0;
+        let bank_norm = self.bank_norm;
         let events = &self.tracks[idx].events;
         let mut max_flash = 0u8;
+        let mut als_impulse = 0.0_f32;
         while self.next_event < events.len() && events[self.next_event].time_s < self.voice_elapsed_s
         {
             let event = events[self.next_event];
             self.next_event += 1;
             if audible {
                 max_flash = max_flash.max(roll_flame(event.intensity, is_shift, &mut self.rng));
+                if is_shift {
+                    als_impulse += event.intensity * shift_pop_gain;
+                } else {
+                    als_impulse += event.intensity * gain_norm * bank_norm;
+                }
             }
         }
-        max_flash
+        ExhaustStep {
+            flash: max_flash,
+            als_impulse,
+        }
     }
 
-    // PC Surface_UpdatePlayerEngineSounds. Its RPM input is scaled by the
-    // original engine limit. Timers there are in centiseconds.
-    pub(super) fn step(&mut self, rpm: f32, gear: i8, throttle_open: bool, shifting: bool, turbo: bool) -> u8 {
-        let revs = (6_500.0 * rpm / REDLINE_RPM).clamp(2_000.0, 8_500.0);
+    #[cfg(test)]
+    pub(super) fn step(
+        &mut self,
+        rpm: f32,
+        gear: i8,
+        throttle_open: bool,
+        shifting: bool,
+        turbo: bool,
+    ) -> ExhaustStep {
+        let als = if turbo {
+            AntiLagMode::ThrottleKick.defaults()
+        } else {
+            AntiLagMode::Off.defaults()
+        };
+        self.step_als(rpm, REDLINE_RPM, gear, throttle_open, shifting, turbo, 0.5, als)
+    }
+
+    // Diegetic exhaust backfire scheduler driven by FFT-extracted detonation
+    // tracks and the vehicle's resolved Anti-Lag architecture.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn step_als(
+        &mut self,
+        rpm: f32,
+        redline_rpm: f32,
+        gear: i8,
+        throttle_open: bool,
+        shifting: bool,
+        turbo: bool,
+        boost: f32,
+        als: ResolvedAntiLag,
+    ) -> ExhaustStep {
+        let revs = (6_500.0 * rpm / redline_rpm.max(1_000.0)).clamp(2_000.0, 8_500.0);
         self.remaining = (self.remaining - STEP).max(0.0);
         let upshift = shifting && self.gear > 0 && gear > self.gear;
         self.gear = gear;
+        let shift_pop_gain = if als.enabled { als.shift_pop_gain } else { 0.0 };
         if upshift {
             self.overrun = false;
             self.overrun_first_pop = false;
@@ -504,10 +595,10 @@ impl Exhaust {
                     self.high_revs = false;
                 }
                 self.voice_elapsed_s += STEP;
-                return self.consume_voice_events();
+                return self.consume_voice_events(shift_pop_gain);
             }
             self.gain = 0;
-            return 0;
+            return ExhaustStep::default();
         }
         if throttle_open && !shifting {
             self.chatter &= !1;
@@ -531,32 +622,39 @@ impl Exhaust {
             }
             if self.remaining > 0.0 {
                 self.voice_elapsed_s += STEP;
-                return self.consume_voice_events();
+                return self.consume_voice_events(shift_pop_gain);
             }
-            return 0;
+            return ExhaustStep::default();
         }
         if !turbo {
             self.gain = 0;
-            return 0;
+            return ExhaustStep::default();
         }
+        let (high_rpm, low_rpm) = if gear == 0 {
+            (
+                (als.cutoff_rpm + 200.0).min(3_000.0),
+                (als.cutoff_rpm - 200.0).max(2_000.0),
+            )
+        } else {
+            (als.trigger_rpm, als.cutoff_rpm)
+        };
+        let quiet_rpm = low_rpm + 700.0;
         self.timer -= STEP;
         if self.timer <= 0.0 {
-            self.quiet = !self.quiet && revs < 4_000.0;
+            self.quiet = !self.quiet && rpm < quiet_rpm;
             self.timer = if self.quiet {
-                (10.0 + (3_000.0 - revs.max(3_000.0)) * 0.005) * 0.01
+                0.10
             } else {
                 (5 + next_rand(&mut self.rng) % 10) as f32 * 0.01
             };
         }
 
-        let (high, low) = if gear == 0 {
-            (3_000.0, 2_800.0)
-        } else {
-            (5_000.0, 3_000.0)
-        };
         if self.overrun {
-            self.overrun = revs >= low && !throttle_open;
-        } else if !throttle_open && revs > high {
+            self.overrun = rpm >= low_rpm && !throttle_open;
+        } else if !throttle_open
+            && rpm > high_rpm
+            && (self.load_level > 0.05 || boost > 0.15 || rpm > high_rpm + 1_300.0)
+        {
             self.overrun = true;
             self.overrun_first_pop = true;
             self.quiet = false;
@@ -581,12 +679,14 @@ impl Exhaust {
                     (105 + (next_rand(&mut self.rng) % 151)) as u8
                 };
                 self.start_voice(idx);
-                // Bimodal irregular timing: tight staccato cluster or organic pause.
-                self.overrun_gap = if next_rand(&mut self.rng) % 100 < 45 {
+                // Bimodal irregular timing: tight staccato cluster or organic pause,
+                // adapted smoothly for shorter dry-bang banks (e.g. Impreza).
+                let raw_gap = if next_rand(&mut self.rng) % 100 < 45 {
                     (25 + next_rand(&mut self.rng) % 70) as f32 * 0.001
                 } else {
                     (110 + next_rand(&mut self.rng) % 170) as f32 * 0.001
                 };
+                self.overrun_gap = raw_gap * self.overrun_gap_scale;
             }
         }
         if !self.overrun && !throttle_open {
@@ -597,12 +697,15 @@ impl Exhaust {
         } else {
             0
         };
-        let flash = if self.remaining > 0.0 {
+        let mut step = if self.remaining > 0.0 {
             self.voice_elapsed_s += STEP;
-            self.consume_voice_events()
+            self.consume_voice_events(shift_pop_gain)
         } else {
-            0
+            ExhaustStep::default()
         };
+        if !als.enabled {
+            step.als_impulse = 0.0;
+        }
 
         // Trigger the dump valve / turbo flutter immediately on lift-off with
         // no 400 ms decay lag, and cut it cleanly as soon as throttle reopens.
@@ -620,7 +723,7 @@ impl Exhaust {
             self.higher_gear = false;
             self.high_revs = false;
         }
-        flash
+        step
     }
 
     fn start_voice(&mut self, sample: usize) {
@@ -709,14 +812,14 @@ mod tests {
         let mut low_hits = 0usize;
         let mut high_hits = 0usize;
         for _ in 0..400 {
-            if exhaust_low.update_launch(true) > 0 {
+            if exhaust_low.update_launch(true).flash > 0 {
                 low_hits += 1;
             }
-            exhaust_low.update_launch(false);
-            if exhaust_high.update_launch(true) > 0 {
+            let _ = exhaust_low.update_launch(false);
+            if exhaust_high.update_launch(true).flash > 0 {
                 high_hits += 1;
             }
-            exhaust_high.update_launch(false);
+            let _ = exhaust_high.update_launch(false);
         }
         assert!(
             high_hits > low_hits * 3,
@@ -779,7 +882,12 @@ mod tests {
         }
         assert!(exhaust.sequence >= 3);
         assert_eq!(exhaust.chatter & 1, 1);
+        // Inside the rally ALS band (4100 -> 2700 RPM), overrun remains armed at 3000 RPM.
         exhaust.step(3_000.0, 3, false, false, true);
+        assert!(exhaust.overrun);
+        // Below the cutoff RPM, overrun disarms and cuts audio gain cleanly.
+        exhaust.step(2_400.0, 3, false, false, true);
+        assert!(!exhaust.overrun);
         assert_eq!(exhaust.audio_command() as u8, 0);
         exhaust.reset();
         assert_eq!(exhaust.chatter & 1, 0);
@@ -806,9 +914,11 @@ mod tests {
         exhaust.next_event = 0;
         let mut hits = 0usize;
         for _ in 0..20 {
-            if exhaust.step(3_500.0, 3, false, false, true) > 0 {
+            let s = exhaust.step(3_500.0, 3, false, false, true);
+            if s.flash > 0 {
                 hits += 1;
             }
+            assert_eq!(s.als_impulse, 0.0, "muted voice must not emit ALS impulse");
         }
         assert_eq!(hits, 0);
     }
@@ -821,7 +931,7 @@ mod tests {
         assert_eq!(exhaust.sample, SHIFT_POP as u32);
         assert_eq!(exhaust.gain, 255);
         for _ in 0..14 {
-            assert_eq!(exhaust.step(6_500.0, 2, false, true, true), 0);
+            assert_eq!(exhaust.step(6_500.0, 2, false, true, true).flash, 0);
         }
         exhaust.step(6_500.0, 2, true, false, true);
         assert_eq!(exhaust.sequence, 1);
@@ -873,13 +983,183 @@ mod tests {
     fn naturally_aspirated_upshift_produces_no_shift_pop_or_flame() {
         let mut exhaust = Exhaust::new([0.25; 5]);
         for _ in 0..4 {
-            assert_eq!(exhaust.step(6_500.0, 2, true, false, false), 0);
+            assert_eq!(exhaust.step(6_500.0, 2, true, false, false), ExhaustStep::default());
         }
-        let flash = exhaust.step(6_500.0, 3, false, true, false);
-        assert_eq!(flash, 0);
+        let step = exhaust.step(6_500.0, 3, false, true, false);
+        assert_eq!(step, ExhaustStep::default());
         assert_eq!(exhaust.gain, 0);
         assert_eq!(exhaust.sequence, 0);
         assert_eq!(exhaust.chatter & 1, 0);
+    }
+
+    #[test]
+    fn als_impulse_is_deterministic_and_scales_with_detonation_intensity() {
+        let low_track = DetonationTrack {
+            duration_s: 0.25,
+            events: vec![DetonationEvent {
+                time_s: 0.0,
+                intensity: 0.25,
+            }],
+        };
+        let high_track = DetonationTrack {
+            duration_s: 0.25,
+            events: vec![DetonationEvent {
+                time_s: 0.0,
+                intensity: 0.95,
+            }],
+        };
+        let mut ex_low = Exhaust::from_tracks(std::array::from_fn(|_| low_track.clone()));
+        let mut ex_high = Exhaust::from_tracks(std::array::from_fn(|_| high_track.clone()));
+        let s_low = ex_low.update_launch(true);
+        let s_high = ex_high.update_launch(true);
+        assert!(s_low.als_impulse > 0.0, "even quiet pop must emit deterministic ALS impulse");
+        assert!(
+            s_high.als_impulse > s_low.als_impulse * 3.0,
+            "high ({:.3}) should exceed 3x low ({:.3})",
+            s_high.als_impulse,
+            s_low.als_impulse
+        );
+    }
+
+    #[test]
+    fn diegetic_als_balances_206_and_impreza_style_banks() {
+        use super::super::engine::{Engine, EngineSpec, RPM_PER_RADIAN};
+        // Representative 206 bank: longer multi-pop tracks (0.62..0.99 s, 8..12 pops).
+        let p206_tracks: [DetonationTrack; 5] = [
+            DetonationTrack {
+                duration_s: 0.69,
+                events: vec![
+                    DetonationEvent { time_s: 0.00, intensity: 0.30 },
+                    DetonationEvent { time_s: 0.07, intensity: 0.26 },
+                    DetonationEvent { time_s: 0.12, intensity: 0.70 },
+                    DetonationEvent { time_s: 0.22, intensity: 0.49 },
+                    DetonationEvent { time_s: 0.30, intensity: 0.40 },
+                    DetonationEvent { time_s: 0.38, intensity: 0.66 },
+                    DetonationEvent { time_s: 0.46, intensity: 0.71 },
+                    DetonationEvent { time_s: 0.54, intensity: 0.40 },
+                    DetonationEvent { time_s: 0.58, intensity: 0.48 },
+                    DetonationEvent { time_s: 0.63, intensity: 0.45 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.99,
+                events: vec![
+                    DetonationEvent { time_s: 0.02, intensity: 0.93 },
+                    DetonationEvent { time_s: 0.15, intensity: 0.82 },
+                    DetonationEvent { time_s: 0.19, intensity: 0.77 },
+                    DetonationEvent { time_s: 0.26, intensity: 0.33 },
+                    DetonationEvent { time_s: 0.35, intensity: 1.00 },
+                    DetonationEvent { time_s: 0.43, intensity: 0.51 },
+                    DetonationEvent { time_s: 0.51, intensity: 0.83 },
+                    DetonationEvent { time_s: 0.63, intensity: 0.71 },
+                    DetonationEvent { time_s: 0.74, intensity: 0.77 },
+                    DetonationEvent { time_s: 0.79, intensity: 0.29 },
+                    DetonationEvent { time_s: 0.84, intensity: 0.40 },
+                    DetonationEvent { time_s: 0.88, intensity: 0.33 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.62,
+                events: vec![
+                    DetonationEvent { time_s: 0.02, intensity: 0.78 },
+                    DetonationEvent { time_s: 0.12, intensity: 0.70 },
+                    DetonationEvent { time_s: 0.16, intensity: 0.63 },
+                    DetonationEvent { time_s: 0.22, intensity: 0.38 },
+                    DetonationEvent { time_s: 0.29, intensity: 0.45 },
+                    DetonationEvent { time_s: 0.33, intensity: 0.33 },
+                    DetonationEvent { time_s: 0.46, intensity: 0.93 },
+                    DetonationEvent { time_s: 0.55, intensity: 0.55 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.87,
+                events: vec![
+                    DetonationEvent { time_s: 0.01, intensity: 0.67 },
+                    DetonationEvent { time_s: 0.15, intensity: 0.70 },
+                    DetonationEvent { time_s: 0.22, intensity: 0.26 },
+                    DetonationEvent { time_s: 0.26, intensity: 0.17 },
+                    DetonationEvent { time_s: 0.31, intensity: 0.22 },
+                    DetonationEvent { time_s: 0.35, intensity: 0.30 },
+                    DetonationEvent { time_s: 0.39, intensity: 0.25 },
+                    DetonationEvent { time_s: 0.43, intensity: 0.33 },
+                    DetonationEvent { time_s: 0.51, intensity: 0.69 },
+                    DetonationEvent { time_s: 0.63, intensity: 0.30 },
+                    DetonationEvent { time_s: 0.68, intensity: 0.74 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.054,
+                events: vec![DetonationEvent { time_s: 0.002, intensity: 1.0 }],
+            },
+        ];
+        // Representative Impreza bank: shorter dry bangs (0.18..0.39 s, 1..3 bangs).
+        let imp_tracks: [DetonationTrack; 5] = [
+            DetonationTrack {
+                duration_s: 0.184,
+                events: vec![
+                    DetonationEvent { time_s: 0.000, intensity: 0.08 },
+                    DetonationEvent { time_s: 0.038, intensity: 0.35 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.220,
+                events: vec![DetonationEvent { time_s: 0.024, intensity: 1.00 }],
+            },
+            DetonationTrack {
+                duration_s: 0.392,
+                events: vec![
+                    DetonationEvent { time_s: 0.000, intensity: 0.36 },
+                    DetonationEvent { time_s: 0.194, intensity: 0.14 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.236,
+                events: vec![
+                    DetonationEvent { time_s: 0.000, intensity: 0.26 },
+                    DetonationEvent { time_s: 0.066, intensity: 0.95 },
+                    DetonationEvent { time_s: 0.116, intensity: 0.25 },
+                ],
+            },
+            DetonationTrack {
+                duration_s: 0.054,
+                events: vec![DetonationEvent { time_s: 0.010, intensity: 1.0 }],
+            },
+        ];
+
+        let sim_avg_boost = |tracks: [DetonationTrack; 5]| {
+            let mut ex = Exhaust::from_tracks(tracks);
+            let mut eng = Engine::new(EngineSpec::default());
+            eng.spin = 6_000.0 / RPM_PER_RADIAN;
+            eng.boost = 0.95;
+            // Arm load_level before lifting off.
+            for _ in 0..4 {
+                let _ = ex.step_als(6_000.0, 7_650.0, 3, true, false, true, eng.boost, eng.spec.resolved_anti_lag());
+            }
+            let mut sum = 0.0_f32;
+            let mut count = 0usize;
+            for tick in 0..216 {
+                let t = tick as f32 / 216.0;
+                let rpm = 6_000.0 - 2_200.0 * t;
+                eng.spin = rpm / RPM_PER_RADIAN;
+                eng.step(0.0, false, None);
+                let step = ex.step_als(rpm, 7_650.0, 3, false, false, true, eng.boost, eng.spec.resolved_anti_lag());
+                eng.inject_als_impulse(step.als_impulse);
+                if tick >= 48 {
+                    sum += eng.boost;
+                    count += 1;
+                }
+            }
+            sum / count as f32
+        };
+
+        let avg_206 = sim_avg_boost(p206_tracks);
+        let avg_imp = sim_avg_boost(imp_tracks);
+        assert!(avg_206 > 0.35, "206 avg boost too low: {avg_206:.3}");
+        assert!(avg_imp > 0.30, "Impreza avg boost too low: {avg_imp:.3}");
+        assert!(
+            (avg_206 - avg_imp).abs() < 0.25,
+            "206 ({avg_206:.3}) and Impreza ({avg_imp:.3}) should be balanced"
+        );
     }
 
     #[test]

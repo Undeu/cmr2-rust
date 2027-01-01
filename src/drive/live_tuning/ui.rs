@@ -15,6 +15,7 @@ use super::{
 };
 use crate::drive::{
     Tires,
+    engine::AntiLagMode,
     physics::Car,
     powertrain::DriveLayout,
     suspension::Axles,
@@ -1322,6 +1323,97 @@ const ENGINE_EXPERT: &[SliderSpec] = &[
         get: |s| s.flywheel_inertia_kg_m2,
         set: |s, v| s.flywheel_inertia_kg_m2 = v,
     },
+    SliderSpec {
+        id: "als_trigger_rpm",
+        label: "Déclench. ALS",
+        unit: "tr/m",
+        decimals: 0,
+        min: 2600.0,
+        max: 6500.0,
+        step: 50.0,
+        delta: DeltaStyle::Signed { unit: "", decimals: 0 },
+        tooltip: "Régime minimal en charge pour armer l'anti-lag au lever de pied.",
+        get: |s| s.als_trigger_rpm,
+        set: |s, v| s.als_trigger_rpm = v,
+    },
+    SliderSpec {
+        id: "als_cutoff_rpm",
+        label: "Coupure ALS",
+        unit: "tr/m",
+        decimals: 0,
+        min: 1600.0,
+        max: 4500.0,
+        step: 50.0,
+        delta: DeltaStyle::Signed { unit: "", decimals: 0 },
+        tooltip: "Régime sous lequel les détonations ALS s'interrompent et la pression retombe naturellement.",
+        get: |s| s.als_cutoff_rpm,
+        set: |s, v| s.als_cutoff_rpm = v,
+    },
+    SliderSpec {
+        id: "als_impulse_gain",
+        label: "Gain impuls. ALS",
+        unit: "×",
+        decimals: 2,
+        min: 0.0,
+        max: 1.60,
+        step: 0.05,
+        delta: DeltaStyle::Signed { unit: "×", decimals: 2 },
+        tooltip: "Couplage entre chaque explosion d'échappement FFT et la relance de la turbine.",
+        get: |s| s.als_impulse_gain,
+        set: |s, v| s.als_impulse_gain = v,
+    },
+    SliderSpec {
+        id: "als_max_boost",
+        label: "Plafond ALS",
+        unit: "%",
+        decimals: 0,
+        min: 20.0,
+        max: 95.0,
+        step: 2.0,
+        delta: DeltaStyle::Signed { unit: "%", decimals: 0 },
+        tooltip: "Plafond de pression turbo maintenable au lever de pied (modulé par le régime moteur).",
+        get: |s| s.als_max_boost_pct,
+        set: |s, v| s.als_max_boost_pct = v,
+    },
+    SliderSpec {
+        id: "als_engine_brake_red",
+        label: "Réduc. frein mot.",
+        unit: "%",
+        decimals: 0,
+        min: 0.0,
+        max: 60.0,
+        step: 2.0,
+        delta: DeltaStyle::Signed { unit: "%", decimals: 0 },
+        tooltip: "Réduction des pertes par pompage au lever de pied pendant les bangs actifs (papillon entrouvert WRC).",
+        get: |s| s.als_engine_brake_reduction_pct,
+        set: |s, v| s.als_engine_brake_reduction_pct = v,
+    },
+    SliderSpec {
+        id: "als_decay_scale",
+        label: "Inertie décharge",
+        unit: "×",
+        decimals: 2,
+        min: 0.80,
+        max: 2.20,
+        step: 0.05,
+        delta: DeltaStyle::Signed { unit: "×", decimals: 2 },
+        tooltip: "Facteur d'amortissement de la chute de boost au-dessus du régime de coupure (recirculation Gr.B).",
+        get: |s| s.als_decay_scale,
+        set: |s, v| s.als_decay_scale = v,
+    },
+    SliderSpec {
+        id: "als_shift_pop_gain",
+        label: "Impulsion shift",
+        unit: "×",
+        decimals: 2,
+        min: 0.0,
+        max: 1.20,
+        step: 0.05,
+        delta: DeltaStyle::Signed { unit: "×", decimals: 2 },
+        tooltip: "Énergie turbine transmise par l'explosion au passage de rapport montant (coupure d'allumage).",
+        get: |s| s.als_shift_pop_gain,
+        set: |s, v| s.als_shift_pop_gain = v,
+    },
 ];
 
 const BRAKES_STD: &[SliderSpec] = &[
@@ -2223,6 +2315,55 @@ pub(super) fn tick_and_draw(
                     state.ui.hovered_tooltip = Some("Active ou coupe la suralimentation turbo (supprime le temps de réponse et la courbe de boost).");
                 }
                 cy += ph + 8.0 * s;
+
+                if cur_turbo {
+                    draw_section_header(content_x, cy, content_w, "ANTI-LAG SYSTEM (ALS)", accent, s);
+                    cy += 22.0 * s;
+                    let cur_als = if state.comparing_stock {
+                        state.stock.als_mode
+                    } else {
+                        state.working.als_mode
+                    };
+                    let gap = 4.0 * s;
+                    let aw = (content_w - gap * 4.0) / 5.0;
+                    let ah = 24.0 * s;
+                    let als_amber = Color::new(0.98, 0.56, 0.16, 1.0);
+                    for (i, &mode) in AntiLagMode::ALL.iter().enumerate() {
+                        let ax = content_x + i as f32 * (aw + gap);
+                        let col = if mode == AntiLagMode::Off {
+                            Color::new(0.45, 0.52, 0.62, 1.0)
+                        } else {
+                            als_amber
+                        };
+                        if draw_pill_button(
+                            ax,
+                            cy,
+                            aw,
+                            ah,
+                            mode.label(),
+                            cur_als == mode,
+                            col,
+                            mx,
+                            my,
+                            clicked && in_list,
+                            s,
+                        ) && !state.comparing_stock
+                        {
+                            state.working.apply_als_mode_preset(mode);
+                            dirty = true;
+                        }
+                        if in_list && hit(mx, my, ax, cy, aw, ah) {
+                            state.ui.hovered_tooltip = Some(match mode {
+                                AntiLagMode::Off => "ALS coupé : décharge turbo naturelle au lever de pied.",
+                                AntiLagMode::SparkCut => "Retard d'allumage doux (Gr.A / Rally2) : boost modéré, frein moteur préservé.",
+                                AntiLagMode::RecircBypass => "Recirculation compresseur anti-pompage (Groupe B) : décharge très lente à haut régime.",
+                                AntiLagMode::ThrottleKick => "Papillon entrouvert + retard WRC (206 / Impreza) : forte relance turbine, léger frein moteur réduit.",
+                                AntiLagMode::FreshAir => "Injection d'air frais collecteur (WRC Pro / Evo) : boost maximal dès bas régime, frein moteur quasi intact.",
+                            });
+                        }
+                    }
+                    cy += ah + 8.0 * s;
+                }
             }
             _ => {}
         }
