@@ -2612,10 +2612,18 @@ fn deeply_impaled_car_escapes_thin_vertical_banner() {
     );
     let nearby = world.at(BillboardBasis::new(Vec3::Z));
     assert!(nearby.overlaps(&collider, car.pose()));
-    assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+    for tick in 0..4 {
+        let prev = car.position;
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        assert!(
+            car.position.distance(prev) < 0.35,
+            "téléportation au tick {tick} : {:?}",
+            car.position - prev
+        );
+    }
     assert!(
         !nearby.overlaps(&collider, car.pose()),
-        "une voiture encastrÃ©e dans une banniÃ¨re fine doit Ãªtre dÃ©gagÃ©e"
+        "une voiture encastrée dans une bannière fine doit être dégagée proprement sans téléportation"
     );
 }
 

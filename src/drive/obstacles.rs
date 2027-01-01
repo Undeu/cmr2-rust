@@ -2212,7 +2212,7 @@ mod tests {
         // Particle motion hits the attached mirror.
         assert!(
             car.particle_motion(pose, pose)
-                .cast(vec3(0.95, 0.55, 0.0), vec3(0.95, 0.55, 1.0))
+                .cast(vec3(0.5, 0.55, 0.4), vec3(1.5, 0.55, 0.4))
                 .is_some()
         );
         // Detached mirror (None) disappears from particle motion while rigid hull stays intact.
@@ -2221,7 +2221,7 @@ mod tests {
         car.set_panel_transforms(transforms);
         assert!(
             car.particle_motion(pose, pose)
-                .cast(vec3(0.95, 0.55, 0.0), vec3(0.95, 0.55, 1.0))
+                .cast(vec3(0.5, 0.55, 0.4), vec3(1.5, 0.55, 0.4))
                 .is_none()
         );
         assert!(!car.rigid_hulls().is_empty());

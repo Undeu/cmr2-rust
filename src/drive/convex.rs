@@ -50,7 +50,6 @@ pub(super) struct ConvexFace {
 pub(super) struct ConvexEdge {
     pub a: u16,
     pub b: u16,
-    pub dir: Vec3,
 }
 
 #[derive(Clone, Debug)]
@@ -60,7 +59,6 @@ pub(super) struct ConvexHull {
     pub unique_face_normals: Vec<Vec3>,
     pub edges: Vec<ConvexEdge>,
     pub unique_edge_dirs: Vec<Vec3>,
-    pub centroid: Vec3,
     pub local_min: Vec3,
     pub local_max: Vec3,
     pub bounding_radius: f32,
@@ -114,15 +112,12 @@ impl ConvexHull {
         }
         let mut local_min = Vec3::splat(f32::INFINITY);
         let mut local_max = Vec3::splat(f32::NEG_INFINITY);
-        let mut sum = Vec3::ZERO;
         let mut bounding_radius = 0.0_f32;
         for &v in &vertices {
             local_min = local_min.min(v);
             local_max = local_max.max(v);
-            sum += v;
             bounding_radius = bounding_radius.max(v.length());
         }
-        let centroid = sum / vertices.len() as f32;
 
         let mut unique_face_normals: Vec<Vec3> = Vec::new();
         let mut edge_set: HashSet<(u16, u16)> = HashSet::new();
@@ -148,7 +143,6 @@ impl ConvexHull {
                         edges.push(ConvexEdge {
                             a: key.0,
                             b: key.1,
-                            dir,
                         });
                         if unique_edge_dirs
                             .iter()
@@ -167,7 +161,6 @@ impl ConvexHull {
             unique_face_normals,
             edges,
             unique_edge_dirs,
-            centroid,
             local_min,
             local_max,
             bounding_radius,
@@ -207,15 +200,8 @@ pub(super) fn build_car_hulls(body_triangles: &[[Vec3; 3]]) -> Vec<ConvexHull> {
         let mut upper_pts = Vec::new();
         let mut lower_min = Vec3::splat(f32::INFINITY);
         let mut lower_max = Vec3::splat(f32::NEG_INFINITY);
-        let mut upper_min = Vec3::splat(f32::INFINITY);
-        let mut upper_max = Vec3::splat(f32::NEG_INFINITY);
 
         let push_lower = |p: Vec3, pts: &mut Vec<Vec3>, mn: &mut Vec3, mx: &mut Vec3| {
-            pts.push(p);
-            *mn = mn.min(p);
-            *mx = mx.max(p);
-        };
-        let push_upper = |p: Vec3, pts: &mut Vec<Vec3>, mn: &mut Vec3, mx: &mut Vec3| {
             pts.push(p);
             *mn = mn.min(p);
             *mx = mx.max(p);
@@ -230,7 +216,7 @@ pub(super) fn build_car_hulls(body_triangles: &[[Vec3; 3]]) -> Vec<ConvexHull> {
                     push_lower(p, &mut lower_pts, &mut lower_min, &mut lower_max);
                 }
                 if p.y >= upper_cut_y {
-                    push_upper(p, &mut upper_pts, &mut upper_min, &mut upper_max);
+                    upper_pts.push(p);
                 }
             }
             for [a, b] in [[tri[0], tri[1]], [tri[1], tri[2]], [tri[2], tri[0]]] {
@@ -249,19 +235,37 @@ pub(super) fn build_car_hulls(body_triangles: &[[Vec3; 3]]) -> Vec<ConvexHull> {
                     {
                         let t = ((upper_cut_y - a.y) / dy).clamp(0.0, 1.0);
                         let p = a.lerp(b, t);
-                        push_upper(p, &mut upper_pts, &mut upper_min, &mut upper_max);
+                        upper_pts.push(p);
                     }
                 }
             }
         }
 
+        let cabin_check_y = min_p.y + 0.65 * height;
+        let mut cabin_min = Vec3::splat(f32::INFINITY);
+        let mut cabin_max = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &all_points {
+            if p.y >= cabin_check_y {
+                cabin_min = cabin_min.min(p);
+                cabin_max = cabin_max.max(p);
+            }
+        }
         let lower_z = (lower_max.z - lower_min.z).max(1e-4);
         let lower_x = (lower_max.x - lower_min.x).max(1e-4);
-        let upper_z = (upper_max.z - upper_min.z).max(0.0);
-        let upper_x = (upper_max.x - upper_min.x).max(0.0);
+        let cabin_z = if cabin_min.is_finite() {
+            (cabin_max.z - cabin_min.z).max(0.0)
+        } else {
+            lower_z
+        };
+        let cabin_x = if cabin_min.is_finite() {
+            (cabin_max.x - cabin_min.x).max(0.0)
+        } else {
+            lower_x
+        };
         let worth_splitting = upper_pts.len() >= 4
             && lower_pts.len() >= 4
-            && (upper_z < 0.90 * lower_z || upper_x < 0.92 * lower_x);
+            && cabin_min.is_finite()
+            && (cabin_z < 0.90 * lower_z || cabin_x < 0.92 * lower_x);
 
         if worth_splitting
             && let (Some(lower), Some(upper)) = (
