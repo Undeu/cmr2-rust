@@ -336,6 +336,7 @@ pub struct Telemetry {
     pub splits: usize,
     pub last_split: Option<f32>,
     pub last_split_index: Option<usize>,
+    pub reset_hold: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -853,11 +854,7 @@ impl<'a> RaceOverlay<'a> {
                 - i32::from(is_key_pressed(self.keys[9]) || pad.pressed(self.pad_buttons[4])))
             .clamp(-1, 1);
         }
-        if is_key_pressed(KeyCode::R) || pad.pressed(self.pad_buttons[6]) {
-            RaceInput::Restart
-        } else {
-            RaceInput::Run
-        }
+        RaceInput::Run
     }
 
     pub fn begin_replay(&mut self, result: &RaceResult) {
@@ -1679,6 +1676,29 @@ impl<'a> RaceOverlay<'a> {
             } else if self.elapsed() < 0.75 {
                 c.centered(&self.view.big, "GO", 320.0, 192.0, 0.72, WHITE);
             }
+        }
+        if data.reset_hold > 0.05 && self.pause.is_none() {
+            let ratio = data.reset_hold.clamp(0.0, 1.0);
+            let bar_w = 140.0;
+            let bar_h = 6.0;
+            let bar_x = 320.0 - bar_w * 0.5;
+            let bar_y = 148.0;
+            let label = self.tr([
+                "RESETTING CAR",
+                "REMISE EN PISTE",
+                "FAHRZEUG ZURÜCKSETZEN",
+                "RIPRISTINO AUTO",
+                "RECOLOCANDO COCHE",
+            ]);
+            c.centered(&self.view.small, label, 320.0, bar_y - 9.0, 0.55, WHITE);
+            c.rect(
+                Rect::new(bar_x - 1.0, bar_y - 1.0, bar_w + 2.0, bar_h + 2.0),
+                color_u8!(12, 16, 24, 190),
+            );
+            c.rect(
+                Rect::new(bar_x, bar_y, bar_w * ratio, bar_h),
+                color_u8!(237, 111, 35, 235),
+            );
         }
         if let Some((page, row)) = self.pause {
             self.draw_pause(&pause_canvas(), page, row);

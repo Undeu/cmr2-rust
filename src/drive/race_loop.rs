@@ -31,6 +31,105 @@ use super::stage::PersistentCarState;
 use super::terrain;
 use super::vehicle;
 
+const CAR_RESET_HOLD_S: f32 = 1.5;
+
+fn advance_reset_hold(
+    held: bool,
+    hold_s: &mut f32,
+    armed: &mut bool,
+    dt: f32,
+    active: bool,
+) -> bool {
+    if !active {
+        *hold_s = 0.0;
+        if !held {
+            *armed = true;
+        }
+        return false;
+    }
+    if !held {
+        *hold_s = 0.0;
+        *armed = true;
+        return false;
+    }
+    if !*armed {
+        return false;
+    }
+    *hold_s += dt.max(0.0);
+    if *hold_s >= CAR_RESET_HOLD_S {
+        *hold_s = 0.0;
+        *armed = false;
+        return true;
+    }
+    false
+}
+
+fn recover_car_to_pose(session: &mut DriveSession, position_xz: Vec2, heading: f32) {
+    session.sim.off_track_timer = 0.0;
+    let ground = session
+        .terrain
+        .ground(position_xz, session.sim.car.position.y)
+        .unwrap_or(terrain::Ground {
+            height: session.sim.car.position.y,
+            normal: Vec3::Y,
+            surface: session.sim.car.surface,
+        });
+    let normal = Quat::from_rotation_y(-heading) * ground.normal;
+    session.sim.car.position = vec3(
+        position_xz.x,
+        ground.height
+            + session
+                .scene
+                .axles
+                .static_ride_height_for(session.sim.car.tires),
+        position_xz.y,
+    );
+    session.sim.car.heading = heading;
+    session.sim.car.pitch = normal.z.atan2(normal.y);
+    session.sim.car.roll = -normal.x.asin();
+    session.sim.car.velocity = Vec3::ZERO;
+    session.sim.car.angular_speed = Vec3::ZERO;
+    session.sim.car.steering = 0.0;
+    session.sim.car.steering_command = 0.0;
+    for (wheel, strut) in session
+        .sim
+        .car
+        .wheels
+        .iter_mut()
+        .zip(session.scene.axles.wheels)
+    {
+        wheel.travel = strut.static_travel;
+        wheel.speed = 0.0;
+        wheel.spin_rate = 0.0;
+        wheel.contact_deflection = Vec2::ZERO;
+        wheel.lateral_shear_m = 0.0;
+        wheel.relaxed_slip = Vec2::ZERO;
+        wheel.normalized_slip = 0.0;
+    }
+    session.sim.car.powertrain.output_spin = [0.0; 4];
+    session.sim.car.powertrain.input_spin = 0.0;
+    session.sim.car.powertrain.shaft_twist = [0.0; 4];
+    session.sim.car.powertrain.shaft_torque = [0.0; 4];
+    session.sim.car.powertrain.clutch = 0.0;
+    session.sim.car.powertrain.selected_gear = 1;
+    session.sim.car.powertrain.engine.reset_als();
+    session.audio_fx.exhaust.reset();
+    session.sim.car.impacts = physics::Impacts::default();
+    session.sim.car.settle_at_spawn(
+        &session.terrain,
+        session.obstacles.at(session.camera.billboard),
+        &session.scene.collider,
+        session.scene.axles,
+    );
+    session.sim.previous_car = session.sim.car;
+    session.camera.eye = chase_camera(&session.sim.car, &session.terrain);
+    session.camera.head_motion.reset();
+    session.scene.reset_motion_history();
+    if let Some(audio) = session.audio_fx.audio.as_ref() {
+        audio.reset_transients();
+    }
+}
+
 pub(super) struct PhysicsStepOutput {
     pub(super) input: Controls,
     pub(super) particle_time: Duration,
@@ -170,8 +269,27 @@ pub(super) fn step_race_physics(
     if f9_pressed && let Some(log) = &mut session.dev.suspension_log {
         log.mark();
     }
-    let mut manual_recover =
-        !session.sim.live_tuning.is_capturing_text() && is_key_pressed(KeyCode::Backspace);
+    let recover_held = !session.sim.live_tuning.is_capturing_text()
+        && (is_key_down(KeyCode::R)
+            || is_key_down(KeyCode::Backspace)
+            || pad.held(race.pad_buttons()[6]));
+    #[cfg(not(feature = "demo"))]
+    let map_review_active = session.dev.map_review.is_some();
+    #[cfg(feature = "demo")]
+    let map_review_active = false;
+    let recover_active = !paused
+        && !reset
+        && !map_review_active
+        && race.countdown() == Some(0.0)
+        && session.replay.finish.is_none();
+    let mut manual_recover = advance_reset_hold(
+        recover_held,
+        &mut session.sim.recover_hold_s,
+        &mut session.sim.recover_hold_armed,
+        frame_time,
+        recover_active,
+    );
+    let mut pending_recovery: Option<Option<route::RecoveryPose>> = None;
     let mut input = if session.sim.live_tuning.is_capturing_text() {
         Controls::default()
     } else {
@@ -184,10 +302,6 @@ pub(super) fn step_race_physics(
         input.steer = pad.steer;
         input.steering_assist = pad.steering_assist;
     }
-    #[cfg(not(feature = "demo"))]
-    let map_review_active = session.dev.map_review.is_some();
-    #[cfg(feature = "demo")]
-    let map_review_active = false;
     let mut particle_time = Duration::ZERO;
     let mut staging_time = 0.0;
     let mut physics_steps = 0;
@@ -526,71 +640,33 @@ pub(super) fn step_race_physics(
                         && let Some(pose) = route.recovery_pose(session.sim.car.position.xz())
                     {
                         manual_recover = false;
-                        session.sim.off_track_timer = 0.0;
-                        let ground = session
-                            .terrain
-                            .ground(pose.position, session.sim.car.position.y)
-                            .unwrap_or(terrain::Ground {
-                                height: session.sim.car.position.y,
-                                normal: Vec3::Y,
-                                surface: session.sim.car.surface,
-                            });
-                        let normal = Quat::from_rotation_y(-pose.heading) * ground.normal;
-                        session.sim.car.position = vec3(
-                            pose.position.x,
-                            ground.height
-                                + session
-                                    .scene
-                                    .axles
-                                    .static_ride_height_for(session.sim.car.tires),
-                            pose.position.y,
-                        );
-                        session.sim.car.heading = pose.heading;
-                        session.sim.car.pitch = normal.z.atan2(normal.y);
-                        session.sim.car.roll = -normal.x.asin();
-                        session.sim.car.velocity = Vec3::ZERO;
-                        session.sim.car.angular_speed = Vec3::ZERO;
-                        session.sim.car.steering = 0.0;
-                        session.sim.car.steering_command = 0.0;
-                        for (wheel, strut) in session
-                            .sim
-                            .car
-                            .wheels
-                            .iter_mut()
-                            .zip(session.scene.axles.wheels)
-                        {
-                            wheel.travel = strut.static_travel;
-                            wheel.speed = 0.0;
-                            wheel.spin_rate = 0.0;
-                            wheel.contact_deflection = Vec2::ZERO;
-                            wheel.lateral_shear_m = 0.0;
-                            wheel.relaxed_slip = Vec2::ZERO;
-                            wheel.normalized_slip = 0.0;
-                        }
-                        session.sim.car.powertrain.output_spin = [0.0; 4];
-                        session.sim.car.powertrain.input_spin = 0.0;
-                        session.sim.car.powertrain.shaft_twist = [0.0; 4];
-                        session.sim.car.powertrain.shaft_torque = [0.0; 4];
-                        session.sim.car.powertrain.clutch = 0.0;
-                        session.sim.car.powertrain.selected_gear = 1;
-                        session.sim.car.powertrain.engine.reset_als();
-                        session.audio_fx.exhaust.reset();
-                        session.sim.car.impacts = physics::Impacts::default();
-                        session.sim.car.settle_at_spawn(
-                            &session.terrain,
-                            session.obstacles.at(session.camera.billboard),
-                            &session.scene.collider,
-                            session.scene.axles,
-                        );
-                        session.sim.previous_car = session.sim.car;
-                        route.align_after_recovery(pose.gate_index);
-                        if let Some(audio) = session.audio_fx.audio.as_ref() {
-                            audio.reset_transients();
-                        }
-                        race.add_penalty(5.0);
+                        pending_recovery = Some(Some(pose));
+                        session.sim.elapsed = 0.0;
+                        break;
                     }
                 }
             }
+        }
+    }
+    if pending_recovery.is_none() && manual_recover && recover_active {
+        let route_pose = session
+            .replay
+            .route
+            .as_ref()
+            .and_then(|route| route.recovery_pose(session.sim.car.position.xz()));
+        pending_recovery = Some(route_pose);
+    }
+    if let Some(maybe_pose) = pending_recovery {
+        if let Some(pose) = maybe_pose {
+            recover_car_to_pose(session, pose.position, pose.heading);
+            if let Some(route) = &mut session.replay.route {
+                route.align_after_recovery(pose.gate_index);
+            }
+            race.add_penalty(5.0);
+        } else {
+            let pos = session.sim.car.position.xz();
+            let heading = session.sim.car.heading;
+            recover_car_to_pose(session, pos, heading);
         }
     }
     PhysicsStepOutput {
@@ -1184,6 +1260,7 @@ pub(super) fn render_race_frame(
                     .route
                     .as_ref()
                     .and_then(|route| route.split_times().len().checked_sub(1)),
+                reset_hold: (session.sim.recover_hold_s / CAR_RESET_HOLD_S).clamp(0.0, 1.0),
             });
         }
         let _ = crate::gfx::lens_ui::tick_and_draw();
@@ -1256,5 +1333,44 @@ pub(super) fn render_race_frame(
         render_mirrors_ms,
         render_scene_ms,
         render_ui_ms,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_hold_requires_sustained_press_and_rearm() {
+        let mut hold_s = 0.0;
+        let mut armed = true;
+
+        assert!(!advance_reset_hold(true, &mut hold_s, &mut armed, 0.8, true));
+        assert!((hold_s - 0.8).abs() < 1e-6);
+
+        // Releasing before the threshold cancels and resets progress.
+        assert!(!advance_reset_hold(false, &mut hold_s, &mut armed, 0.1, true));
+        assert_eq!(hold_s, 0.0);
+        assert!(armed);
+
+        // Holding across the threshold triggers exactly once.
+        assert!(!advance_reset_hold(true, &mut hold_s, &mut armed, 1.0, true));
+        assert!(advance_reset_hold(true, &mut hold_s, &mut armed, 0.6, true));
+        assert_eq!(hold_s, 0.0);
+        assert!(!armed);
+
+        // Staying held does not re-trigger.
+        assert!(!advance_reset_hold(true, &mut hold_s, &mut armed, 2.0, true));
+        assert_eq!(hold_s, 0.0);
+        assert!(!armed);
+
+        // Pause / inactive state clears progress without re-arming while held.
+        assert!(!advance_reset_hold(true, &mut hold_s, &mut armed, 0.5, false));
+        assert!(!armed);
+
+        // Releasing re-arms.
+        assert!(!advance_reset_hold(false, &mut hold_s, &mut armed, 0.1, true));
+        assert!(armed);
+        assert!(advance_reset_hold(true, &mut hold_s, &mut armed, 1.5, true));
     }
 }

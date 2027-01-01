@@ -486,7 +486,7 @@ pub const DEFAULT_PAD_BUTTONS: [crate::gamepad::Button; PAD_BIND_COUNT] = [
     crate::gamepad::Button::RightShoulder, // 3: Shift up
     crate::gamepad::Button::LeftShoulder,  // 4: Shift down
     crate::gamepad::Button::Start,         // 5: Pause
-    crate::gamepad::Button::North,         // 6: Restart
+    crate::gamepad::Button::North,         // 6: Reset car (hold)
 ];
 const PAD_BIND_LABELS_FR: [&str; PAD_BIND_COUNT] = [
     "Frein à main",
@@ -495,7 +495,7 @@ const PAD_BIND_LABELS_FR: [&str; PAD_BIND_COUNT] = [
     "Vitesse +",
     "Vitesse -",
     "Pause",
-    "Recommencer",
+    "Remise en piste",
 ];
 const PAD_BIND_LABELS_EN: [&str; PAD_BIND_COUNT] = [
     "Handbrake",
@@ -504,7 +504,7 @@ const PAD_BIND_LABELS_EN: [&str; PAD_BIND_COUNT] = [
     "Shift Up",
     "Shift Down",
     "Pause",
-    "Restart",
+    "Reset Car",
 ];
 
 fn default_cockpit_fov() -> usize {

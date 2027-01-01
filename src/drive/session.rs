@@ -133,6 +133,8 @@ pub(super) struct SimState {
     pub(super) sim_clock_s: f32,
     pub(super) elapsed: f32,
     pub(super) off_track_timer: f32,
+    pub(super) recover_hold_s: f32,
+    pub(super) recover_hold_armed: bool,
     pub(super) initial_car: Option<PersistentCarState>,
     pub(super) stage_label: String,
     pub(super) setup: CarSetup,
@@ -229,6 +231,8 @@ impl DriveSession {
         self.sim.elapsed = 0.0;
         self.audio_fx.exhaust_elapsed = 0.0;
         self.sim.off_track_timer = 0.0;
+        self.sim.recover_hold_s = 0.0;
+        self.sim.recover_hold_armed = true;
         self.audio_fx.exhaust.reset();
         if let Some(audio) = &self.audio_fx.audio {
             audio.reset_transients();

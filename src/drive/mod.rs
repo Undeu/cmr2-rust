@@ -354,6 +354,8 @@ async fn drive(
             sim_clock_s: 0.0,
             elapsed: 0.0,
             off_track_timer: 0.0,
+            recover_hold_s: 0.0,
+            recover_hold_armed: true,
             initial_car,
             stage_label,
             setup,

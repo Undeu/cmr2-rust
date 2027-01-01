@@ -472,6 +472,7 @@ pub(super) fn step_replay_frame(
             splits: result.splits.len(),
             last_split: None,
             last_split_index: None,
+            reset_hold: 0.0,
         },
     );
     #[cfg(not(feature = "demo"))]

@@ -6,6 +6,7 @@ use crate::{Result, field, u32_at};
 use super::{terrain::Terrain, track_to_world};
 
 pub(super) struct Route {
+    start_point: Vec2,
     gates: Vec<Gate>,
     next: usize,
     call_next: usize,
@@ -207,6 +208,7 @@ impl Route {
         }
         let splits = gates.iter().filter(|gate| gate.split).count();
         Ok(Self {
+            start_point: nodes[start].0,
             gates,
             next: 0,
             call_next: 0,
@@ -375,15 +377,72 @@ impl Route {
         }
     }
 
-    pub fn recovery_pose(&self, _position: Vec2) -> Option<RecoveryPose> {
+    pub fn recovery_pose(&self, position: Vec2) -> Option<RecoveryPose> {
         if self.gates.is_empty() {
             return None;
         }
-        let gate_index = self.next.saturating_sub(1).min(self.gates.len() - 1);
-        let gate = &self.gates[gate_index];
+        const RECOVERY_LOOKBACK_GATES: usize = 12;
+        const NEXT_GATE_MAX_T: f32 = 0.92;
+
+        if self.next >= self.gates.len() {
+            let gate_index = self.gates.len() - 1;
+            let gate = &self.gates[gate_index];
+            return Some(RecoveryPose {
+                position: gate.point,
+                heading: gate.forward.x.atan2(gate.forward.y),
+                gate_index,
+            });
+        }
+
+        let mut best: Option<(f32, Vec2, Vec2, usize)> = None;
+        let mut consider = |a: Vec2, b: Vec2, max_t: f32, gate_index: usize| {
+            let seg = b - a;
+            let len_sq = seg.length_squared();
+            let (proj, dir) = if len_sq > 1e-6 {
+                let t = ((position - a).dot(seg) / len_sq).clamp(0.0, max_t);
+                (a + seg * t, seg.normalize())
+            } else {
+                (a, self.gates[gate_index.min(self.gates.len() - 1)].forward)
+            };
+            let dist_sq = position.distance_squared(proj);
+            if best.is_none_or(|(prev, _, _, _)| dist_sq < prev) {
+                best = Some((dist_sq, proj, dir, gate_index));
+            }
+        };
+
+        if self.next == 0 {
+            consider(self.start_point, self.gates[0].point, NEXT_GATE_MAX_T, 0);
+        } else {
+            let min_idx = self.next.saturating_sub(RECOVERY_LOOKBACK_GATES);
+            if min_idx == 0 {
+                consider(self.start_point, self.gates[0].point, 1.0, 0);
+            }
+            let last_start = self.next.min(self.gates.len() - 1);
+            for i in min_idx..last_start {
+                let max_t = if i + 1 == self.next {
+                    NEXT_GATE_MAX_T
+                } else {
+                    1.0
+                };
+                consider(
+                    self.gates[i].point,
+                    self.gates[i + 1].point,
+                    max_t,
+                    i + 1,
+                );
+            }
+        }
+
+        let (_, proj, dir, gate_index) = best?;
+        let fallback_dir = self.gates[gate_index.min(self.gates.len() - 1)].forward;
+        let heading_dir = if dir.length_squared() > 1e-6 {
+            dir
+        } else {
+            fallback_dir
+        };
         Some(RecoveryPose {
-            position: gate.point,
-            heading: gate.forward.x.atan2(gate.forward.y),
+            position: proj,
+            heading: heading_dir.x.atan2(heading_dir.y),
             gate_index,
         })
     }
@@ -546,15 +605,25 @@ mod tests {
                 ahead: 2,
             }
         );
-        // Cross gate 0, then verify recovery pose snaps to gate 0 and realigns calls.
+        // Before crossing gate 0, recovery projects onto start -> gate 0 without skipping ahead.
+        let before_gate0 = route.recovery_pose(vec2(18.0, 10.0)).unwrap();
+        assert_eq!(before_gate0.gate_index, 0);
+        assert!((before_gate0.position - vec2(0.0, 10.0)).length() < 1e-4);
+        assert!(before_gate0.heading.abs() < 1e-5);
+        // Cross gate 0, then verify recovery projects near the car without jumping past gate 1.
         route.update(vec2(0.0, 15.0), vec2(0.0, 25.0), 1.0);
         let _ = route.next_call(vec2(0.0, 25.0), 30.0);
         let pose = route.recovery_pose(vec2(35.0, 30.0)).unwrap();
-        assert_eq!(pose.gate_index, 0);
-        assert_eq!(pose.position, vec2(0.0, 20.0));
+        assert_eq!(pose.gate_index, 1);
+        assert!((pose.position - vec2(0.0, 30.0)).length() < 1e-4);
         assert!(pose.heading.abs() < 1e-5);
         route.align_after_recovery(pose.gate_index);
         assert_eq!(route.next_call(pose.position, 10.0), Some(20));
+        // Even far ahead off-track, recovery never skips past the next uncrossed gate (z = 40).
+        let clamped = route.recovery_pose(vec2(35.0, 75.0)).unwrap();
+        assert_eq!(clamped.gate_index, 1);
+        assert!(clamped.position.y < 40.0);
+        assert!((clamped.position.y - 38.4).abs() < 1e-3);
         Ok(())
     }
 
