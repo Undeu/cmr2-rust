@@ -1101,7 +1101,7 @@ mod tests {
         let eval_grav = |tires| {
             evaluate_surface_detail(
                 MacroSample { luma: 0.44, green: 0.0, paint: 0.0 },
-                MicroSample { delta: 0.06, rough: 0.06 },
+                MicroSample { delta: 0.04, rough: 0.045 },
                 0.0,
                 SurfaceKind::Gravel,
                 0.0,

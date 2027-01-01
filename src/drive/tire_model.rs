@@ -100,6 +100,7 @@ pub(super) struct TireSurfaceInteraction {
 }
 
 /// One row × column evaluation in the generated 2D reference matrix.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MatrixCell {
     pub tires: Tires,
