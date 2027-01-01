@@ -33,8 +33,11 @@ pub(super) const EXHAUST_DAMAGE_MAX_BOOST_DB: f32 = 5.5;
 /// Sifflement de transmission (~97 dB SPL à 1 m).
 pub(super) const TRANSMISSION_WHINE_SPL_DB: f32 = 97.0;
 
-/// Charge / sifflement du turbo (~99 dB SPL à 1 m).
-pub(super) const TURBO_SPOOL_SPL_DB: f32 = 99.0;
+/// Charge / sifflement du turbo (~101 dB SPL à 1 m).
+pub(super) const TURBO_SPOOL_SPL_DB: f32 = 101.0;
+
+/// Décharge / flutter turbo (dump valve, stututu) en RMS actif (~104 dB SPL à 1 m).
+pub(super) const TURBO_CHATTER_SPL_DB: f32 = 104.0;
 
 /// Crête de détonation au lever de pied (~128 dB SPL à 1 m).
 pub(super) const BACKFIRE_OVERRUN_PEAK_SPL_DB: f32 = 128.0;
@@ -50,6 +53,9 @@ pub(super) const LIMITER_CRACK_PEAK_SPL_DB: f32 = 124.0;
 
 /// Niveau maximal par roue selon surface (~94 à 98 dB SPL à 1 m).
 pub(super) const TIRE_SURFACE_MAX_SPL_DB: f32 = 96.0;
+
+/// Niveau maximal par roue en crissement sur asphalte / route dure (~104 dB SPL à 1 m).
+pub(super) const TIRE_ASPHALT_MAX_SPL_DB: f32 = 104.0;
 
 /// Crépitement gravier / boue sous caisse (~86 dB SPL max à 1 m).
 pub(super) const UNDERBODY_GRAVEL_MAX_SPL_DB: f32 = 86.0;

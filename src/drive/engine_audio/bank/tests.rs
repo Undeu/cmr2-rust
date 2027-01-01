@@ -17,7 +17,8 @@ use super::{
         calibration::{
             BACKFIRE_OVERRUN_PEAK_SPL_DB, ENGINE_FRONT_SPL_DB, EXHAUST_REAR_SPL_DB,
             LAUNCH_POP_PEAK_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB, SHIFT_POP_PEAK_SPL_DB,
-            TIRE_SURFACE_MAX_SPL_DB, linear_to_spl, spl_to_linear,
+            TIRE_ASPHALT_MAX_SPL_DB, TIRE_SURFACE_MAX_SPL_DB, TURBO_CHATTER_SPL_DB,
+            TURBO_SPOOL_SPL_DB, linear_to_spl, spl_to_linear,
         },
         limit_peak,
         wav::synthetic_wav,
@@ -152,6 +153,7 @@ fn replay_can_play_the_same_exhaust_commands_after_a_reset() -> Result<()> {
                     [
                         mixer.exhaust_sample(PLAYBACK_HZ),
                         mixer.limiter_sample(PLAYBACK_HZ),
+                        mixer.chatter_sample(PLAYBACK_HZ),
                     ]
                 })
                 .collect::<Vec<_>>()
@@ -159,6 +161,7 @@ fn replay_can_play_the_same_exhaust_commands_after_a_reset() -> Result<()> {
         let first = render(command);
         assert!(first.iter().any(|sample| sample[0].abs() > 0.1));
         assert!(first.iter().any(|sample| sample[1].abs() > 0.08));
+        assert!(first.iter().any(|sample| sample[2].abs() > 0.1));
         assert_eq!(
             first,
             render(EngineTransients {
@@ -170,7 +173,7 @@ fn replay_can_play_the_same_exhaust_commands_after_a_reset() -> Result<()> {
             reset: command.reset + 2,
             ..Default::default()
         });
-        assert!(silence.iter().all(|sample| *sample == [0.0; 2]));
+        assert!(silence.iter().all(|sample| *sample == [0.0; 3]));
     }
     Ok(())
 }
@@ -708,8 +711,10 @@ fn physical_spl_hierarchy_and_unclipped_pop_headroom() {
     let mut mixer = synthetic_bank(BankConfig::default());
     let (eng_spl, exh_spl) = measure_bank_spl(&mut mixer, 5_000.0, 1.0, 4_096);
     assert!(
-        exh_spl > eng_spl && eng_spl > TIRE_SURFACE_MAX_SPL_DB,
-        "expected exhaust ({exh_spl:.1}) > engine ({eng_spl:.1}) > tires ({TIRE_SURFACE_MAX_SPL_DB:.1})"
+        exh_spl > eng_spl
+            && eng_spl > TIRE_ASPHALT_MAX_SPL_DB
+            && TIRE_ASPHALT_MAX_SPL_DB > TIRE_SURFACE_MAX_SPL_DB,
+        "expected exhaust ({exh_spl:.1}) > engine ({eng_spl:.1}) > asphalt ({TIRE_ASPHALT_MAX_SPL_DB:.1}) > loose tires ({TIRE_SURFACE_MAX_SPL_DB:.1})"
     );
 
     // Shift pop peak must exceed continuous exhaust RMS by >= 10 dB without premature clipping.
@@ -737,4 +742,66 @@ fn physical_spl_hierarchy_and_unclipped_pop_headroom() {
         launch_peak_spl >= exh_spl + 10.0,
         "launch pop peak {launch_peak_spl:.1} dB SPL should be >= +10 dB above exhaust {exh_spl:.1}"
     );
+}
+
+#[test]
+fn impreza_turbo_spool_and_chatter_hit_physical_spl_on_engine_bus() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/impreza/sound");
+    let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
+    mixer.engine_idle_rpm = 1_100.0;
+    mixer.engine_redline_rpm = 7_500.0;
+    mixer.fade_in = 1.0;
+
+    // Silence engine/exhaust/whine mixes so we measure turbo_spool and chatter cleanly on the bus.
+    mixer.interior_mix = None;
+    mixer.exterior_mix = None;
+    mixer.whine.pcm.samples = vec![0.0; mixer.whine.pcm.samples.len()].into();
+
+    // 1. Measure turbo_spool alone at full boost on the front engine bus.
+    mixer.rpm = 6_000.0;
+    mixer.boost = 1.0;
+    mixer.load = 1.0;
+    mixer.target_load = 1.0;
+    mixer.under_load = true;
+    mixer.control_remaining = 0;
+    let frames = 24_000;
+    let mut spool_eng_sq = 0.0_f64;
+    let mut spool_exh_max = 0.0_f32;
+    for _ in 0..frames {
+        let s = mixer.sample(6_000.0, 0.0, 1.0, 48_000.0, 1.0, false);
+        spool_eng_sq += f64::from(s.engine) * f64::from(s.engine);
+        spool_exh_max = spool_exh_max.max(s.exhaust.abs());
+    }
+    let spool_spl = linear_to_spl((spool_eng_sq / frames as f64).sqrt() as f32);
+    assert!(
+        (spool_spl - TURBO_SPOOL_SPL_DB).abs() <= 1.5,
+        "impreza turbo_spool SPL {spool_spl:.2} dB outside {TURBO_SPOOL_SPL_DB:.1} ± 1.5 dB"
+    );
+    assert_eq!(spool_exh_max, 0.0, "turbo_spool should stay on engine bus");
+
+    // 2. Measure chatter (dump valve / flutter) on the front engine bus via EngineMixer::sample.
+    mixer.turbo_spool = None;
+    mixer.set_exhaust(0, 3);
+    let mut chatter_eng_sq = 0.0_f64;
+    let mut chatter_active_frames = 0_usize;
+    let mut chatter_exh_max = 0.0_f32;
+    let chatter_frames = (mixer.chatter.samples.len() as f32 * 48_000.0 / mixer.chatter.rate).ceil() as usize;
+    let active_thresh = 0.005 * super::super::calibration::nominal_spl_scale(TURBO_CHATTER_SPL_DB);
+    for _ in 0..chatter_frames {
+        let s = mixer.sample(5_000.0, 0.0, 0.0, 48_000.0, 1.0, false);
+        chatter_exh_max = chatter_exh_max.max(s.exhaust.abs());
+        if s.engine.abs() > active_thresh {
+            chatter_eng_sq += f64::from(s.engine) * f64::from(s.engine);
+            chatter_active_frames += 1;
+        }
+    }
+    assert!(chatter_active_frames > 1_000, "chatter should produce sustained audio");
+    let chatter_spl = linear_to_spl((chatter_eng_sq / chatter_active_frames as f64).sqrt() as f32);
+    assert!(
+        (chatter_spl - TURBO_CHATTER_SPL_DB).abs() <= 2.0,
+        "impreza chatter active SPL {chatter_spl:.2} dB outside {TURBO_CHATTER_SPL_DB:.1} ± 2.0 dB"
+    );
+    assert_eq!(chatter_exh_max, 0.0, "chatter should be routed to engine bus, not exhaust");
+
+    Ok(())
 }

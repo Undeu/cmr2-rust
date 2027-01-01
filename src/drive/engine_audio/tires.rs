@@ -4,7 +4,9 @@ use crate::{Result, archive};
 
 use super::{
     super::terrain::SurfaceKind,
-    calibration::{DEFAULT_NOMINAL_RMS, TIRE_SURFACE_MAX_SPL_DB, spl_to_linear},
+    calibration::{
+        DEFAULT_NOMINAL_RMS, TIRE_ASPHALT_MAX_SPL_DB, TIRE_SURFACE_MAX_SPL_DB, spl_to_linear,
+    },
     ramp,
     wav::SampleLoop,
 };
@@ -84,12 +86,11 @@ pub(super) fn tire_surface_levels(
 ) -> [f32; TIRE_SAMPLES.len()] {
     let hard_road = matches!(kind, SurfaceKind::Asphalt | SurfaceKind::Road);
     let gain = if hard_road {
-        ramp(slip_speed, 3.0, 10.0)
+        ramp(slip_speed, 1.4, 6.5) * ramp(speed.max(slip_speed * 3.6), 3.0, 16.0)
     } else {
-        ramp(slip_speed, 0.75, 8.0)
+        ramp(slip_speed, 0.75, 8.0) * ramp(speed, 3.0, 16.0)
     };
-    let gain = gain * ramp(speed, 3.0, 16.0);
-    let max_hard_road = spl_to_linear(94.0).min(spl_to_linear(TIRE_SURFACE_MAX_SPL_DB));
+    let max_hard_road = spl_to_linear(TIRE_ASPHALT_MAX_SPL_DB);
     let max_loose = spl_to_linear(TIRE_SURFACE_MAX_SPL_DB);
     let rolling_base = spl_to_linear(78.0);
     let (layer, level) = match kind {
@@ -177,12 +178,46 @@ mod tests {
                 with_slip[expected_layer] > rolling_only[expected_layer],
                 "{kind:?} should increase on slip"
             );
-            let max_lin = spl_to_linear(TIRE_SURFACE_MAX_SPL_DB);
+            let max_spl = if matches!(kind, SurfaceKind::Asphalt | SurfaceKind::Road) {
+                TIRE_ASPHALT_MAX_SPL_DB
+            } else {
+                TIRE_SURFACE_MAX_SPL_DB
+            };
+            let max_lin = spl_to_linear(max_spl);
             assert!(
                 with_slip[expected_layer] <= max_lin + 1e-6,
-                "{kind:?} exceeded TIRE_SURFACE_MAX_SPL_DB: {}",
+                "{kind:?} exceeded max SPL ({max_spl} dB): {}",
                 with_slip[expected_layer]
             );
         }
+    }
+
+    #[test]
+    fn asphalt_squeals_earlier_and_louder_than_rock_while_staying_silent_when_rolling() {
+        let asphalt_at = |slip: f32, speed: f32| tire_surface_levels(SurfaceKind::Asphalt, slip, speed, speed)[5];
+        let rock_at = |slip: f32, speed: f32| tire_surface_levels(SurfaceKind::Rock, slip, speed, speed)[5];
+
+        assert_eq!(asphalt_at(0.0, 20.0), 0.0);
+        assert_eq!(asphalt_at(1.0, 20.0), 0.0);
+
+        let asph_corner = asphalt_at(2.8, 20.0);
+        let rock_corner = rock_at(2.8, 20.0);
+        assert!(asph_corner > 0.0, "asphalt should squeal at peak-grip slip 2.8 m/s");
+        assert!(
+            asph_corner > rock_corner,
+            "asphalt ({asph_corner}) should be louder than rock ({rock_corner}) at 2.8 m/s slip"
+        );
+
+        let asph_full = asphalt_at(8.0, 20.0);
+        let rock_full = rock_at(8.0, 20.0);
+        assert!(
+            (asph_full - spl_to_linear(TIRE_ASPHALT_MAX_SPL_DB)).abs() < 1e-4,
+            "asphalt full squeal should match TIRE_ASPHALT_MAX_SPL_DB: {asph_full}"
+        );
+        assert!(
+            (rock_full - spl_to_linear(TIRE_SURFACE_MAX_SPL_DB)).abs() < 1e-4,
+            "rock full slip should stay at TIRE_SURFACE_MAX_SPL_DB: {rock_full}"
+        );
+        assert!(asph_full > rock_full);
     }
 }

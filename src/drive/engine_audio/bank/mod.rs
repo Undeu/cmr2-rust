@@ -13,7 +13,7 @@ use super::{
         BACKFIRE_OVERRUN_PEAK_SPL_DB, DEFAULT_NOMINAL_RMS, ENGINE_FRONT_SPL_DB,
         EXHAUST_DAMAGE_MAX_BOOST_DB, EXHAUST_REAR_SPL_DB, LAUNCH_POP_PEAK_SPL_DB,
         LIMITER_CRACK_PEAK_SPL_DB, SHIFT_POP_PEAK_SPL_DB, TRANSMISSION_WHINE_SPL_DB,
-        TURBO_SPOOL_SPL_DB, db_to_linear, nominal_spl_scale, spl_to_linear,
+        TURBO_CHATTER_SPL_DB, TURBO_SPOOL_SPL_DB, db_to_linear, nominal_spl_scale, spl_to_linear,
     },
     ramp, smoothstep,
     spatial::CarSound,
@@ -325,7 +325,7 @@ impl EngineMixer {
         let mut whine = SampleLoop::load(entries, "whine.wav", 0)?;
         whine.pcm.normalize_rms(DEFAULT_NOMINAL_RMS, 18.0);
         let mut chatter = Pcm::load(entries, "chatter.wav")?;
-        chatter.normalize_peak(1.0, 24.0);
+        chatter.normalize_active_rms(DEFAULT_NOMINAL_RMS, 24.0);
         let mut backfire = [
             Pcm::load(entries, "det1.wav")?,
             det2,
@@ -572,6 +572,11 @@ impl EngineMixer {
                 + self.limiter_sample(sample_rate)
                 + self.launch_sample(sample_rate)
         };
+        let chatter = if paused {
+            0.0
+        } else {
+            self.chatter_sample(sample_rate)
+        };
         let gain = self.fade_in;
 
         if self.config.mode == BankMode::Multitrack {
@@ -619,6 +624,7 @@ impl EngineMixer {
                         * self.firing
                         * (1.0 + 0.25 * self.exhaust_damage * int_w)
                         + turbo_sample
+                        + chatter
                         + transmission),
                 exhaust: gain
                     * exhaust_damage_gain
@@ -636,6 +642,7 @@ impl EngineMixer {
                 turbo_scale,
                 exhaust_damage_gain,
                 transmission,
+                chatter,
                 pops,
             );
         }
@@ -648,6 +655,7 @@ impl EngineMixer {
                 rear_scale,
                 exhaust_damage_gain,
                 transmission,
+                chatter,
                 pops,
             );
         }
@@ -659,6 +667,7 @@ impl EngineMixer {
             rear_scale,
             exhaust_damage_gain,
             transmission,
+            chatter,
             pops,
         )
     }
@@ -673,6 +682,7 @@ impl EngineMixer {
         turbo_scale: f32,
         exhaust_damage_gain: f32,
         transmission: f32,
+        chatter: f32,
         pops: f32,
     ) -> CarSound {
         let idle_ref = self.config.idle_rpm.unwrap_or(self.engine_idle_rpm);
@@ -747,6 +757,7 @@ impl EngineMixer {
                 * (front * front_scale * self.firing
                     + idle_sample * idle_front_scale
                     + turbo_sample
+                    + chatter
                     + transmission),
             exhaust: gain
                 * exhaust_damage_gain
@@ -767,6 +778,7 @@ impl EngineMixer {
         rear_scale: f32,
         exhaust_damage_gain: f32,
         transmission: f32,
+        chatter: f32,
         pops: f32,
     ) -> CarSound {
         let slow_rpm = self.config.slow_rpm.unwrap_or(2_800.0);
@@ -858,6 +870,7 @@ impl EngineMixer {
             engine: gain
                 * (front * front_scale * self.firing
                     + idle_sample * idle_front_scale
+                    + chatter
                     + transmission),
             exhaust: gain
                 * exhaust_damage_gain
@@ -875,6 +888,7 @@ impl EngineMixer {
         rear_scale: f32,
         exhaust_damage_gain: f32,
         transmission: f32,
+        chatter: f32,
         pops: f32,
     ) -> CarSound {
         // Adapt the PC game's pitch and load layers to the vehicle's own RPM range.
@@ -903,6 +917,7 @@ impl EngineMixer {
             engine: gain
                 * (front * front_scale * self.firing
                     + idle_sample * idle_front_scale
+                    + chatter
                     + transmission),
             exhaust: gain
                 * exhaust_damage_gain
@@ -931,27 +946,31 @@ impl EngineMixer {
         } else {
             self.detonation_pitch
         };
-        let pop = if self.detonation_env > 0.0 {
+        if self.detonation_env > 0.0 {
             let s = pcm.at(self.detonation_cursor) * gain * self.detonation_env;
             self.detonation_cursor =
                 (self.detonation_cursor + step * pitch).min(pcm.samples.len() as f32);
             s
         } else {
             0.0
-        };
+        }
+    }
+
+    pub(super) fn chatter_sample(&mut self, sample_rate: f32) -> f32 {
         if self.chatter_command & 1 != 0 {
             self.chatter_env = 1.0;
         } else {
-            self.chatter_env = (self.chatter_env - 1.0 / (0.022 * sample_rate)).max(0.0);
+            self.chatter_env = (self.chatter_env - 1.0 / (0.080 * sample_rate)).max(0.0);
         }
-        let chatter = if self.chatter_env > 0.0 {
+        if self.chatter_env > 0.0 {
+            let step = self.chatter.rate / sample_rate;
             let s = self.chatter.at(self.chatter_cursor) * self.chatter_env;
-            self.chatter_cursor = (self.chatter_cursor + step).min(self.chatter.samples.len() as f32);
-            s
+            self.chatter_cursor =
+                (self.chatter_cursor + step).min(self.chatter.samples.len() as f32);
+            nominal_spl_scale(TURBO_CHATTER_SPL_DB) * s
         } else {
             0.0
-        };
-        pop + spl_to_linear(106.0) * chatter
+        }
     }
 
     pub(super) fn limiter_sample(&mut self, sample_rate: f32) -> f32 {
