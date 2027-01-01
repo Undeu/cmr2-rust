@@ -854,7 +854,11 @@ impl<'a> RaceOverlay<'a> {
                 - i32::from(is_key_pressed(self.keys[9]) || pad.pressed(self.pad_buttons[4])))
             .clamp(-1, 1);
         }
-        RaceInput::Run
+        if pad.pressed(self.pad_buttons[7]) {
+            RaceInput::Restart
+        } else {
+            RaceInput::Run
+        }
     }
 
     pub fn begin_replay(&mut self, result: &RaceResult) {

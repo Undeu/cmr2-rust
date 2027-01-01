@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub use sdl3::gamepad::Button;
 
-pub const PAD_BIND_BUTTONS: [Button; 13] = BUTTONS;
+pub const PAD_BIND_BUTTONS: [Button; 14] = BUTTONS;
 
 pub fn button_name(button: Button) -> &'static str {
     match button {
@@ -27,6 +27,7 @@ pub fn button_name(button: Button) -> &'static str {
         Button::DPadUp => "DPadUp",
         Button::DPadDown => "DPadDown",
         Button::Back => "Back",
+        Button::Touchpad => "Touchpad",
         _ => "Unknown",
     }
 }
@@ -113,7 +114,7 @@ const MENU_AXES: [(Button, Axis, i16); 4] = [
     (Button::DPadUp, Axis::LeftY, -1),
     (Button::DPadDown, Axis::LeftY, 1),
 ];
-const BUTTONS: [Button; 13] = [
+const BUTTONS: [Button; 14] = [
     Button::South,
     Button::East,
     Button::West,
@@ -127,6 +128,7 @@ const BUTTONS: [Button; 13] = [
     Button::DPadUp,
     Button::DPadDown,
     Button::Back,
+    Button::Touchpad,
 ];
 
 fn bit(button: Button) -> u32 {

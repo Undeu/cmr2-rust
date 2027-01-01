@@ -478,7 +478,7 @@ pub const COCKPIT_HEAD_MOTION_LEVELS: [u32; 3] = [0, 50, 100];
 pub const RUMBLE_LEVELS: [u32; 3] = [0, 50, 100];
 pub const FFB_GAIN_LEVELS: [u32; 5] = [0, 25, 50, 75, 100];
 
-pub const PAD_BIND_COUNT: usize = 7;
+pub const PAD_BIND_COUNT: usize = 8;
 pub const DEFAULT_PAD_BUTTONS: [crate::gamepad::Button; PAD_BIND_COUNT] = [
     crate::gamepad::Button::West,          // 0: Handbrake
     crate::gamepad::Button::Back,          // 1: Camera
@@ -487,6 +487,7 @@ pub const DEFAULT_PAD_BUTTONS: [crate::gamepad::Button; PAD_BIND_COUNT] = [
     crate::gamepad::Button::LeftShoulder,  // 4: Shift down
     crate::gamepad::Button::Start,         // 5: Pause
     crate::gamepad::Button::North,         // 6: Reset car (hold)
+    crate::gamepad::Button::Touchpad,      // 7: Restart stage
 ];
 const PAD_BIND_LABELS_FR: [&str; PAD_BIND_COUNT] = [
     "Frein à main",
@@ -496,6 +497,7 @@ const PAD_BIND_LABELS_FR: [&str; PAD_BIND_COUNT] = [
     "Vitesse -",
     "Pause",
     "Remise en piste",
+    "Recommencer (départ)",
 ];
 const PAD_BIND_LABELS_EN: [&str; PAD_BIND_COUNT] = [
     "Handbrake",
@@ -505,6 +507,7 @@ const PAD_BIND_LABELS_EN: [&str; PAD_BIND_COUNT] = [
     "Shift Down",
     "Pause",
     "Reset Car",
+    "Restart Stage",
 ];
 
 fn default_cockpit_fov() -> usize {
