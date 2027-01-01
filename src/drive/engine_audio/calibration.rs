@@ -33,8 +33,8 @@ pub(super) const EXHAUST_DAMAGE_MAX_BOOST_DB: f32 = 5.5;
 /// Sifflement de transmission (~97 dB SPL à 1 m).
 pub(super) const TRANSMISSION_WHINE_SPL_DB: f32 = 97.0;
 
-/// Charge / sifflement du turbo (~101 dB SPL à 1 m).
-pub(super) const TURBO_SPOOL_SPL_DB: f32 = 101.0;
+/// Charge / sifflement du turbo (~95 dB SPL à 1 m).
+pub(super) const TURBO_SPOOL_SPL_DB: f32 = 95.0;
 
 /// Décharge / flutter turbo (dump valve, stututu) en RMS actif (~104 dB SPL à 1 m).
 pub(super) const TURBO_CHATTER_SPL_DB: f32 = 104.0;
