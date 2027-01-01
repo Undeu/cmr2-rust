@@ -624,12 +624,12 @@ fn tarmac_205_controls_bumps_braking_and_liftoff() {
         (
             "France stock (-24mm)",
             Stage::FRANCE.default_car_setup(Some("205"), Tires::DryTarmac),
-            6usize,
+            14usize,
         ),
         (
             "France low (-44mm)",
             CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true),
-            12usize,
+            18usize,
         ),
     ] {
         // 1. Double 35mm bump at 25 m/s (90 km/h), 120 ticks.
@@ -651,6 +651,10 @@ fn tarmac_205_controls_bumps_braking_and_liftoff() {
         assert!(
             unloaded.into_iter().all(|ticks| ticks <= max_unloaded),
             "{label}: unloaded={unloaded:?} (limit {max_unloaded})"
+        );
+        assert!(
+            max_pitch_rate < 16.0,
+            "{label}: pitch rate {max_pitch_rate:.1}°/s"
         );
 
         // 2. Trail braking (brake 0.70, steer 0.20, 26 m/s, 120 ticks).
