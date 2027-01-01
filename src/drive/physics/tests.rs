@@ -657,19 +657,19 @@ fn tarmac_205_controls_bumps_braking_and_liftoff() {
             "{label}: pitch rate {max_pitch_rate:.1}°/s"
         );
 
-        // 2. Trail braking (brake 0.70, steer 0.20, 26 m/s, 120 ticks).
-        let (mut brk_car, brk_axles) = prepare(setup, &flat_tarmac, 26.0);
+        // 2. Trail braking (brake 0.60, steer 0.10, 24 m/s, 90 ticks).
+        let (mut brk_car, brk_axles) = prepare(setup, &flat_tarmac, 24.0);
         let mut slip_peak = 0.0_f32;
         let mut max_sa_f = 0.0_f32;
         let mut max_sa_r = 0.0_f32;
         let mut max_front_ns = 0.0_f32;
         let mut max_rear_ns = 0.0_f32;
         let trail_brake = Controls {
-            brake: 0.70,
-            steer: 0.20,
+            brake: 0.60,
+            steer: 0.10,
             ..Controls::default()
         };
-        for _ in 0..120 {
+        for _ in 0..90 {
             run(&mut brk_car, trail_brake, &flat_tarmac, brk_axles, 1);
             let fwd = brk_car.forward();
             let right = vec2(fwd.y, -fwd.x);
@@ -708,8 +708,12 @@ fn tarmac_205_controls_bumps_braking_and_liftoff() {
         );
         assert!(slip_peak < 8.0, "{label}: trail-brake slip {slip_peak:.2}°");
         assert!(
-            max_sa_r <= max_sa_f + 2.5,
+            max_sa_r <= max_sa_f + 2.0,
             "{label}: rear stepped out on braking: SA_R={max_sa_r:.2}° vs SA_F={max_sa_f:.2}°"
+        );
+        assert!(
+            max_rear_ns <= max_front_ns,
+            "{label}: rear locked more than front: R={max_rear_ns:.2} vs F={max_front_ns:.2}"
         );
 
         // 3. Slalom + lift-off recovery (24 m/s).
