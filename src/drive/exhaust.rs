@@ -1,10 +1,6 @@
 use std::f32::consts::PI;
 
-use super::{
-    engine::{AntiLagMode, REDLINE_RPM, ResolvedAntiLag},
-    physics::STEP,
-    powertrain::Powertrain,
-};
+use super::{engine::ResolvedAntiLag, physics::STEP, powertrain::Powertrain};
 
 const DEFAULT_RNG_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
@@ -555,6 +551,7 @@ impl Exhaust {
         shifting: bool,
         turbo: bool,
     ) -> ExhaustStep {
+        use super::engine::{AntiLagMode, REDLINE_RPM};
         let als = if turbo {
             AntiLagMode::ThrottleKick.defaults()
         } else {
