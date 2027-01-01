@@ -832,7 +832,11 @@ mod tests {
     #[test]
     fn manifests_in_repo_and_206_export_validate() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for dir in [root.join("cars/mini"), root.join("cars/stratos")] {
+        for dir in [
+            root.join("cars/205"),
+            root.join("cars/mini"),
+            root.join("cars/stratos"),
+        ] {
             read_manifest(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         }
         let export_206 = default_package();
@@ -1125,6 +1129,7 @@ mod tests {
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for car_path in [
+            root.join("cars/205/car.json"),
             root.join("cars/mini/car.json"),
             root.join("cars/stratos/car.json"),
             root.join("cars/impreza/car.json"),
@@ -1139,6 +1144,7 @@ mod tests {
         }
 
         for susp_path in [
+            root.join("cars/205/suspension.json"),
             root.join("cars/mini/suspension.json"),
             root.join("cars/stratos/suspension.json"),
             root.join("cars/impreza/suspension.json"),
@@ -1187,6 +1193,21 @@ mod tests {
             validate_against_schema(&suspension_schema, &suspension_schema, &missing_req, "bad_susp")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn peugeot_205_selects_gravel_and_tarmac_transmissions_and_split() {
+        let p205: Vehicle =
+            serde_json::from_str(include_str!("../../cars/205/car.json")).unwrap();
+        p205.validate().unwrap();
+
+        let gravel_pt = p205.powertrain(CarSetup::default());
+        assert!((gravel_pt.spec().final_drive - 4.65).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[0] - 0.34).abs() < 1e-6);
+
+        let tarmac_pt = p205.powertrain(CarSetup::france());
+        assert!((tarmac_pt.spec().final_drive - 4.30).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[0] - 0.34).abs() < 1e-6);
     }
 
     #[test]

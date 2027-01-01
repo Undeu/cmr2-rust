@@ -253,7 +253,8 @@ impl Profile {
         }
         if self.front.inverted_arm.is_some()
             || self.front.trailing_arm.is_some()
-            || self.rear.upper_arm.is_some()
+            || (self.rear.upper_arm.is_some()
+                && (self.rear.inverted_arm.is_some() || self.rear.trailing_arm.is_some()))
             || (self.rear.trailing_arm.is_some() && self.rear.inverted_arm.is_some())
         {
             return Err("type de guidage incompatible avec cet essieu".into());
@@ -373,6 +374,9 @@ mod tests {
             pivots_mm: [[-350.0, 100.0, -100.0], [-350.0, 100.0, 100.0]],
             damper_arm_mm: [-150.0, -50.0, 0.0],
             damper_on_upper_arm: false,
+        });
+        p.rear.inverted_arm = Some(InvertedArmData {
+            damper_upright_mm: [-70.0, 55.0, -4.0],
         });
         assert!(p.validate().is_err());
 

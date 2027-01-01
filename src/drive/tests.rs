@@ -14,6 +14,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         ("stratos", DriveLayout::Rwd),
         ("mini", DriveLayout::Fwd),
         ("impreza", DriveLayout::Awd),
+        ("205", DriveLayout::Awd),
     ] {
         let package = vehicle::Package::load(&game, id)?;
         let (geometry, _) = package.model()?;
@@ -22,6 +23,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         let [front_track, rear_track, wheelbase] = match id {
             "stratos" => [1.430, 1.460, 2.180],
             "mini" => [1.242, 1.203, 2.035],
+            "205" => [1.440, 1.450, 2.540],
             _ => [1.478, 1.478, 2.520],
         };
         let [fl, fr, rl, rr] = axles.wheels.map(|wheel| wheel.hub);
@@ -48,10 +50,11 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         assert!((neutral.static_ride_height() - axles.static_ride_height() - 0.005).abs() < 1e-6);
         let powertrain = package.vehicle.powertrain(setup);
         let [power, brake] = powertrain.front_setup_shares();
-        let expected_power = match layout {
-            DriveLayout::Rwd => 0.0,
-            DriveLayout::Fwd => 1.0,
-            DriveLayout::Awd => 0.5,
+        let expected_power = match (id, layout) {
+            ("205", _) => 0.34,
+            (_, DriveLayout::Rwd) => 0.0,
+            (_, DriveLayout::Fwd) => 1.0,
+            (_, DriveLayout::Awd) => 0.5,
         };
         assert_eq!(power, expected_power);
         assert!(

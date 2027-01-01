@@ -99,6 +99,8 @@ impl Default for ShiftProfile {
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct CentreDifferentialSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub front_torque_share: Option<f32>,
     pub max_lock_nm: f32,
     pub base_pressure: f32,
     pub throttle_gain: f32,
@@ -109,6 +111,7 @@ pub(super) struct CentreDifferentialSpec {
 impl Default for CentreDifferentialSpec {
     fn default() -> Self {
         Self {
+            front_torque_share: None,
             max_lock_nm: 165.0,
             base_pressure: 0.08,
             throttle_gain: 0.68,
@@ -208,7 +211,10 @@ impl TransmissionSpec {
             }
         }
         if let Some(centre) = self.centre_differential
-            && (!nonnegative(centre.max_lock_nm)
+            && (centre
+                .front_torque_share
+                .is_some_and(|share| !share.is_finite() || !(0.05..=0.95).contains(&share))
+                || !nonnegative(centre.max_lock_nm)
                 || !nonnegative(centre.base_pressure)
                 || !nonnegative(centre.throttle_gain)
                 || !(0.0..=1.0).contains(&centre.brake_release))
@@ -316,7 +322,13 @@ impl Powertrain {
             handbrake_torque_nm: handbrake_torque_nm.unwrap_or(HANDBRAKE_TORQUE),
             wheel_inertia,
             final_drive_scale: setup.final_drive_scale(),
-            front_power_share: setup.front_power_percent() as f32 / 100.0,
+            front_power_share: {
+                let base_front = spec
+                    .centre_differential
+                    .and_then(|c| c.front_torque_share)
+                    .unwrap_or(0.50);
+                setup.power_share(base_front)
+            },
             brake_shares: [front_brake, front_brake, rear_brake, rear_brake],
             brake_scale: setup.brake_scale(),
             shift_remaining: 0.0,

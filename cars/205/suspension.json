@@ -1,0 +1,203 @@
+{
+  "basis": "Peugeot 205 Turbo 16 Evolution 2 (Group B, FIA B-262). Mid-rear AWD with double wishbone front and rear suspension and anti-roll bars; hardpoints and rates are estimated, not factory measurements.",
+  "coordinates": "Offsets in mm from the neutral positive-X hub. X outward, Y up, Z forward. Mirror X on the opposite corner.",
+  "front": {
+    "bump_mm": 150.0,
+    "droop_mm": 120.0,
+    "spring_n_per_mm": 42.0,
+    "compression_n_s_per_m": 2800.0,
+    "rebound_n_s_per_m": 3900.0,
+    "camber_deg": -1.5,
+    "toe_in_deg": 0.0,
+    "ball_mm": [
+      -74,
+      -96,
+      6
+    ],
+    "top_mount_mm": [
+      -210,
+      250,
+      4
+    ],
+    "arm_pivots_mm": [
+      [
+        -405,
+        -104,
+        -110
+      ],
+      [
+        -401,
+        -96,
+        195
+      ]
+    ],
+    "link_upright_mm": [
+      -96,
+      -46,
+      -146
+    ],
+    "link_inboard_mm": [
+      -396,
+      -54,
+      -131
+    ],
+    "rack_half_stroke_mm": 74.0,
+    "anti_roll": {
+      "outer_diameter_mm": 14.5,
+      "inner_diameter_mm": 0,
+      "shear_modulus_gpa": 79,
+      "bearing_mm": [
+        -285,
+        20,
+        170
+      ],
+      "lever_axis_mm": [
+        -232,
+        20,
+        170
+      ],
+      "lever_tip_mm": [
+        -232,
+        20,
+        26
+      ],
+      "drop_link_arm_mm": [
+        -232,
+        -95,
+        26
+      ]
+    },
+    "upper_arm": {
+      "ball_mm": [
+        -112,
+        134,
+        -16
+      ],
+      "pivots_mm": [
+        [
+          -378,
+          108,
+          -116
+        ],
+        [
+          -372,
+          116,
+          104
+        ]
+      ],
+      "damper_arm_mm": [
+        -148,
+        -96,
+        3
+      ],
+      "damper_on_upper_arm": false
+    }
+  },
+  "rear": {
+    "bump_mm": 155.0,
+    "droop_mm": 120.0,
+    "spring_n_per_mm": 52.0,
+    "compression_n_s_per_m": 3400.0,
+    "rebound_n_s_per_m": 4700.0,
+    "camber_deg": -1.7,
+    "toe_in_deg": 0.20,
+    "ball_mm": [
+      -76,
+      -98,
+      4
+    ],
+    "top_mount_mm": [
+      -214,
+      258,
+      4
+    ],
+    "arm_pivots_mm": [
+      [
+        -410,
+        -106,
+        -115
+      ],
+      [
+        -410,
+        -100,
+        185
+      ]
+    ],
+    "link_upright_mm": [
+      -98,
+      -48,
+      -150
+    ],
+    "link_inboard_mm": [
+      -404,
+      -55,
+      -136
+    ],
+    "rack_half_stroke_mm": 0,
+    "anti_roll": {
+      "outer_diameter_mm": 14.0,
+      "inner_diameter_mm": 0,
+      "shear_modulus_gpa": 79,
+      "bearing_mm": [
+        -285,
+        24,
+        -172
+      ],
+      "lever_axis_mm": [
+        -234,
+        24,
+        -172
+      ],
+      "lever_tip_mm": [
+        -234,
+        24,
+        -28
+      ],
+      "drop_link_arm_mm": [
+        -234,
+        -98,
+        -28
+      ]
+    },
+    "upper_arm": {
+      "ball_mm": [
+        -114,
+        136,
+        -12
+      ],
+      "pivots_mm": [
+        [
+          -382,
+          112,
+          -116
+        ],
+        [
+          -382,
+          118,
+          104
+        ]
+      ],
+      "damper_arm_mm": [
+        -150,
+        -98,
+        3
+      ],
+      "damper_on_upper_arm": false
+    }
+  },
+  "steering": {
+    "response_per_s": 18.5,
+    "linear_input_share": 0.66
+  },
+  "damper": {
+    "compression_knee_mps": 0.65,
+    "rebound_knee_mps": 1.50,
+    "hydraulic_window_mm": 88.0,
+    "hydraulic_n_s_per_m": 26000.0,
+    "hydraulic_knee_mps": 3.2,
+    "bump_rubber_window_mm": 24.0,
+    "bump_rubber_n_per_mm2": 3.0,
+    "top_out_window_mm": 20.0,
+    "top_out_n_per_mm2": 3.8
+  }
+}

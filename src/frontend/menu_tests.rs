@@ -37,6 +37,7 @@ use super::*;
             (5, None),
             (9, Some("mini")),
             (11, Some("stratos")),
+            (12, Some("205")),
         ] {
             let mut selection = Selection {
                 car,
@@ -1074,7 +1075,7 @@ use super::*;
 
     #[test]
     fn all_cars_and_rallies_center_every_slider_and_round_trip_extremes() {
-        let cars = [None, Some("stratos"), Some("impreza"), Some("mini")];
+        let cars = [None, Some("stratos"), Some("impreza"), Some("mini"), Some("205")];
         let rallies = [
             DriveStage::FINLAND,
             DriveStage::GREECE,

@@ -1930,7 +1930,11 @@ mod tests {
 #[ignore = "requiert les données de l’installation PC"]
 fn installed_sdk_exhaust_masks_remove_the_transparent_corners() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
-    for (id, texture, face_count) in [("mini", "amcdbodf.dds", 1), ("stratos", "alsdbodf.dds", 2)] {
+    for (id, texture, face_count) in [
+        ("205", "ap5dbodf.dds", 1),
+        ("mini", "amcdbodf.dds", 1),
+        ("stratos", "alsdbodf.dds", 2),
+    ] {
         let package = Package::load(&game, id)?;
         let (geometry, source) = package.model()?;
         let mask = TextureMask::load(source.textures[texture])?;

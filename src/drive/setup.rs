@@ -219,6 +219,11 @@ impl CarSetup {
         self
     }
 
+    pub(super) fn power_share(self, base: f32) -> f32 {
+        (base + (self.front_power_percent() - Self::default().front_power_percent()) as f32 / 100.0)
+            .clamp(0.10, 0.90)
+    }
+
     pub(super) fn brake_share(self, base: f32) -> f32 {
         (base + (self.front_brake_percent() - Self::default().front_brake_percent()) as f32 / 100.0)
             .clamp(0.0, 1.0)

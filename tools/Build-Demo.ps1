@@ -88,6 +88,7 @@ if (!(Test-Path -LiteralPath (Join-Path $sdk206 'car.json') -PathType Leaf)) {
 }
 
 $sdkCars = [ordered]@{
+    '205'     = Join-Path $project 'cars/205'
     '206'     = $sdk206
     'impreza' = Join-Path $project 'cars/impreza'
     'mini'    = Join-Path $project 'cars/mini'

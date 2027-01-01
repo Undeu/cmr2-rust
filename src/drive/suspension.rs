@@ -1830,6 +1830,68 @@ mod tests {
     }
 
     #[test]
+    fn peugeot_205_closes_both_trains_with_symmetry_and_ackermann() {
+        let p205: super::super::vehicle::Vehicle =
+            serde_json::from_str(include_str!("../../cars/205/car.json")).unwrap();
+        let profile = include_str!("../../cars/205/suspension.json");
+        let centers = p205.wheel_centers_m.unwrap().map(Vec3::from_array);
+        let [front_radius, rear_radius] = p205.chassis.wheel_radius_m;
+        let mut axles = Axles::new(centers, [front_radius, front_radius, rear_radius, rear_radius])
+            .with_vehicle_and_profile(p205.chassis, p205.tarmac_suspension, profile)
+            .unwrap();
+        axles.apply_suspension_setup(CarSetup::with_tires(p205.tires));
+        let [front, _, rear, _] = axles.wheels;
+        for (axle, strut) in [(0, front), (1, rear)] {
+            let other = axles.wheels[axle * 2 + 1];
+            let mut min_camber = f32::INFINITY;
+            let mut max_camber = f32::NEG_INFINITY;
+            let mut max_abs_toe = 0.0_f32;
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!(
+                    (left.camber_deg - right.camber_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric camber"
+                );
+                assert!(
+                    (left.steer_deg + right.steer_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric toe"
+                );
+                let bar = axles.anti_roll([travel; 4])[axle].twist;
+                assert!(bar.abs() < 1e-5, "axle {axle} step {step}: non-zero bar {bar}");
+                min_camber = min_camber.min(left.camber_deg);
+                max_camber = max_camber.max(left.camber_deg);
+                max_abs_toe = max_abs_toe.max(left.toe_in_deg.abs());
+            }
+            let neutral = strut.alignment(Wheel::default(), 0.0);
+            let bump = strut.alignment(Wheel { travel: strut.setup.bump, ..Default::default() }, 0.0);
+            println!(
+                "205 axle {axle}: neutral camber={:.2}°, bump camber={:.2}°, range=[{min_camber:.2}, {max_camber:.2}]°, motion_ratio={:.3}, max|toe|={max_abs_toe:.2}°",
+                neutral.camber_deg, bump.camber_deg, neutral.motion_ratio
+            );
+            assert!(bump.camber_deg < neutral.camber_deg, "axle {axle} should gain negative camber in bump");
+        }
+        let lock = [0, 1].map(|i| {
+            axles.wheels[i]
+                .alignment(Wheel::default(), STEERING_LOCK)
+                .steer_deg
+        });
+        println!(
+            "205: full lock {lock:?} deg, Ackermann {:?}",
+            axles.ackermann_percent(lock)
+        );
+        assert!(lock[0].abs().min(lock[1].abs()) > 20.0);
+        assert!(lock[0] > lock[1]);
+    }
+
+    #[test]
     fn impreza_closes_both_trains_with_symmetry_and_ackermann() {
         let impreza: super::super::vehicle::Vehicle =
             serde_json::from_str(include_str!("../../cars/impreza/car.json")).unwrap();

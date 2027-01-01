@@ -240,7 +240,7 @@ pub(super) fn preview_parts_206<'a>(
     let data = decode(&game.join("Game/Cars").join(name))?;
     let model = car::export_preview_206(&data)?;
     let materials = car_materials(&model, archive)?;
-    let parts = car_parts(&model.obj, &materials, true, kind)
+    let parts = car_parts(&model.obj, &materials, true, kind, None)
         .map_err(|error| format!("{name} : {error}"))?;
     Ok((parts, materials))
 }
@@ -259,7 +259,7 @@ pub(in crate::drive) fn load_race_206<'a>(
     if variant == 0 {
         return Ok((car_geometry(&model.obj, &materials)?, materials));
     }
-    let base = car_parts(&model.obj, &materials, true, complete)?;
+    let base = car_parts(&model.obj, &materials, true, complete, None)?;
     let (name, kind) = MODELS_206[variant];
     let (wheels, wheel_materials) = preview_parts_206(game, archive, name, kind)?;
     materials.textures.extend(wheel_materials.textures);
@@ -272,13 +272,13 @@ pub(in crate::drive) fn alternate_wheels(obj: &[u8], mtl: &[u8]) -> Result<CarPa
         mtl: mtl.to_vec(),
         textures: Default::default(),
     };
-    car_parts(obj, &materials, true, CarPartsKind::WheelsOnly)
+    car_parts(obj, &materials, true, CarPartsKind::WheelsOnly, None)
 }
 
 pub(in crate::drive) fn alternate_wheels_from_parsed(
     model: &crate::car::ParsedCarModel,
 ) -> Result<CarParts> {
-    car_parts_from_parsed(model, CarPartsKind::WheelsOnly)
+    car_parts_from_parsed(model, CarPartsKind::WheelsOnly, None)
 }
 
 fn alpha_for_material(name: Option<&str>) -> Alpha {
@@ -366,9 +366,22 @@ fn finalize_car_parts(
     })
 }
 
+pub(super) fn resolve_panel_id(
+    name: &str,
+    panels: Option<&crate::drive::panels::PanelsSpec>,
+) -> Option<PanelId> {
+    if let Some(spec) = panels.filter(|s| !s.nodes.is_empty()) {
+        spec.resolve_model_name(name)
+            .or_else(|| PanelId::from_model_name(name))
+    } else {
+        PanelId::from_model_name(name).or_else(|| PanelId::from_206_model_name(name))
+    }
+}
+
 pub(super) fn car_parts_from_parsed(
     model: &crate::car::ParsedCarModel,
     kind: CarPartsKind,
+    panels: Option<&crate::drive::panels::PanelsSpec>,
 ) -> Result<CarParts> {
     let mut minimum = [Vec3::splat(f32::INFINITY); 4];
     let mut maximum = [Vec3::splat(f32::NEG_INFINITY); 4];
@@ -393,8 +406,7 @@ pub(super) fn car_parts_from_parsed(
             }
             vertices.push(Vertex::lit(position, uv, tint, normal));
         }
-        let panel_id = PanelId::from_model_name(&sub.name)
-            .or_else(|| PanelId::from_206_model_name(&sub.name));
+        let panel_id = resolve_panel_id(&sub.name, panels);
         let strut_role = StrutRole::from_model_name(&sub.name);
         parts.push(PartGeometry {
             vertices,
@@ -421,6 +433,7 @@ pub(super) fn car_parts(
     source: &CarMaterials<'_>,
     legacy_axes: bool,
     kind: CarPartsKind,
+    panels: Option<&crate::drive::panels::PanelsSpec>,
 ) -> Result<CarParts> {
     let (models, materials) =
         tobj::load_obj_buf(&mut Cursor::new(obj), &tobj::GPU_LOAD_OPTIONS, |_| {
@@ -482,8 +495,7 @@ pub(super) fn car_parts(
             .into_iter()
             .map(u16::try_from)
             .collect::<std::result::Result<_, _>>()?;
-        let panel_id = PanelId::from_model_name(&model.name)
-            .or_else(|| PanelId::from_206_model_name(&model.name));
+        let panel_id = resolve_panel_id(&model.name, panels);
         let strut_role = StrutRole::from_model_name(&model.name);
         parts.push(PartGeometry {
             vertices,
@@ -536,6 +548,7 @@ pub(in crate::drive) fn car_geometry_for(
         source,
         package.is_none_or(|package| package.vehicle.legacy_axes()),
         CarPartsKind::Complete,
+        package.and_then(|package| package.vehicle.panels.as_ref()),
     )?;
     build_car_geometry(parts, source, package, wheels)
 }
@@ -546,7 +559,11 @@ pub(in crate::drive) fn car_geometry_from_parsed(
     package: Option<&Package>,
     wheels: Option<CarParts>,
 ) -> Result<CarGeometry> {
-    let parts = car_parts_from_parsed(model, CarPartsKind::Complete)?;
+    let parts = car_parts_from_parsed(
+        model,
+        CarPartsKind::Complete,
+        package.and_then(|package| package.vehicle.panels.as_ref()),
+    )?;
     build_car_geometry(parts, source, package, wheels)
 }
 
@@ -979,9 +996,19 @@ pub(super) fn build_car_geometry(
             }
         }
     }
+    let architecture = if let Some(package) = package {
+        let mid_axle_z = 0.5 * (axles.axle_z[0] + axles.axle_z[1]);
+        VehicleArchitecture::from_layout_and_cg(
+            package.vehicle.drive_layout(),
+            axles.center_of_mass.z,
+            mid_axle_z,
+        )
+    } else {
+        VehicleArchitecture::FrontEngineAwd
+    };
     Ok(CarGeometry {
         axles,
-        architecture: VehicleArchitecture::FrontEngineAwd,
+        architecture,
         collider: CarCollider::new(collision_parts),
         damage: package.and_then(|package| package.vehicle.damage.clone()),
         panels: package.and_then(|package| package.vehicle.panels.clone()),
@@ -1452,7 +1479,7 @@ mod direct_c3d_tests {
             &["ap2dbodf"],
         );
         let parsed = crate::car::parse_car_model(&buf, [1, 2, 3, 4], &[], false, None)?;
-        let direct = car_parts_from_parsed(&parsed, CarPartsKind::Complete)?;
+        let direct = car_parts_from_parsed(&parsed, CarPartsKind::Complete, None)?;
 
         let exported =
             crate::car::export_model(&buf, "test.mtl", [1, 2, 3, 4], &[], false, None)?;
@@ -1460,7 +1487,7 @@ mod direct_c3d_tests {
             mtl: b"newmtl ap2dbodf\nKd 1 1 1\nmap_Kd ap2dbodf.dds\n".to_vec(),
             textures: Default::default(),
         };
-        let via_obj = car_parts(&exported.obj, &materials, true, CarPartsKind::Complete)?;
+        let via_obj = car_parts(&exported.obj, &materials, true, CarPartsKind::Complete, None)?;
 
         assert_eq!(direct.meshes.len(), via_obj.meshes.len());
         for i in 0..4 {

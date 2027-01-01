@@ -405,6 +405,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "front_torque_share": { "type": ["number", "null"], "minimum": 0.05, "maximum": 0.95 },
         "max_lock_nm": { "type": "number", "minimum": 0 },
         "base_pressure": { "type": "number", "minimum": 0, "maximum": 1 },
         "throttle_gain": { "type": "number", "minimum": 0 },

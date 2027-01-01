@@ -1,0 +1,215 @@
+{
+  "version": 1,
+  "name": "Peugeot 205 Turbo 16 Evo 2",
+  "model": {
+    "type": "installed",
+    "stem": "205a1",
+    "wheels": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "hidden_nodes": [
+      13
+    ]
+  },
+  "wheel_centers_m": [
+    [0.720, -0.358, 1.240],
+    [-0.720, -0.358, 1.240],
+    [0.725, -0.358, -1.300],
+    [-0.725, -0.358, -1.300]
+  ],
+  "body_offset_m": 0.09,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "installed_sound": "205",
+  "installed_exhaust": "205",
+  "exhaust_m": [-0.026, -0.432, -1.893],
+  "cockpit_filter": {
+    "skip_nodes": [
+      5,
+      2,
+      3
+    ],
+    "skip_textures": [
+      "bltmir"
+    ],
+    "node_clip_rules": [
+      {
+        "node": 1,
+        "max_z": 1.05
+      },
+      {
+        "node": 4,
+        "abs_x_and_max_y": [
+          0.58,
+          0.40
+        ],
+        "min_y": 0.45
+      }
+    ]
+  },
+  "panels": {
+    "nodes": [
+      {
+        "node": "carrosserie_09",
+        "panel": "hood"
+      },
+      {
+        "node": "carrosserie_12",
+        "panel": "rear_wing"
+      }
+    ]
+  },
+  "chassis": {
+    "mass_kg": 910,
+    "front_weight_share": 0.43,
+    "unsprung_kg": [
+      30,
+      33
+    ],
+    "center_height_m": 0.41,
+    "inertia_kg_m2": [
+      1080,
+      1280,
+      390
+    ],
+    "wheel_radius_m": [
+      0.315,
+      0.315
+    ],
+    "wheel_inertia_kg_m2": [
+      1.05,
+      1.12
+    ],
+    "aero_n_at_150_kmh": [
+      220,
+      420
+    ],
+    "drag_area_m2": 0.86,
+    "steering_compliance_scale": 0.72
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 112.0,
+      "droop_mm": 60.0,
+      "spring_n_per_mm": 60.0,
+      "compression_n_s_per_m": 3700.0,
+      "rebound_n_s_per_m": 5400.0,
+      "bar_diameter_mm": 16.0,
+      "camber_offset_deg": 1.2,
+      "toe_in_offset_deg": -0.05,
+      "damper": {
+        "compression_knee_mps": 0.30,
+        "rebound_knee_mps": 0.75,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 20000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.5,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.5
+      }
+    },
+    {
+      "bump_mm": 115.0,
+      "droop_mm": 60.0,
+      "spring_n_per_mm": 72.0,
+      "compression_n_s_per_m": 4300.0,
+      "rebound_n_s_per_m": 6200.0,
+      "bar_diameter_mm": 15.2,
+      "camber_offset_deg": 1.0,
+      "toe_in_offset_deg": 0.10,
+      "damper": {
+        "compression_knee_mps": 0.38,
+        "rebound_knee_mps": 0.85,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 24000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.2,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.5
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1300,
+    "redline_rpm": 8500,
+    "inertia_kg_m2": 0.16,
+    "turbo": true,
+    "turbo_spool_s": 0.34,
+    "turbo_decay_s": 0.30,
+    "anti_lag": {
+      "mode": "recirc_bypass"
+    },
+    "torque_nm": [
+      [0, 0],
+      [1300, 105],
+      [2200, 145],
+      [3200, 215],
+      [4200, 355],
+      [5000, 475],
+      [5700, 510],
+      [6700, 492],
+      [7600, 458],
+      [8500, 385]
+    ]
+  },
+  "transmission": {
+    "layout": "awd",
+    "gears": [
+      2.92,
+      2.06,
+      1.56,
+      1.24,
+      1.00,
+      0.0
+    ],
+    "gear_count": 5,
+    "reverse_ratio": -3.10,
+    "primary_ratio": 1.0,
+    "final_drive": 4.65,
+    "clutch_capacity_nm": 780,
+    "differential": [
+      [24, 0.24, 0.05],
+      [46, 0.34, 0.10]
+    ],
+    "shift_profile": {
+      "shift_time_s": 0.14,
+      "reengage_time_s": 0.05,
+      "auto_shift_points": [
+        [0.0, 0.45, 0.30],
+        [0.2, 0.56, 0.38],
+        [0.5, 0.72, 0.52],
+        [1.0, 0.94, 0.65]
+      ]
+    },
+    "centre_differential": {
+      "front_torque_share": 0.34,
+      "max_lock_nm": 195.0,
+      "base_pressure": 0.16,
+      "throttle_gain": 0.48,
+      "brake_release": 0.50,
+      "handbrake_disconnect": false
+    }
+  },
+  "tarmac_transmission": {
+    "final_drive": 4.30
+  },
+  "tarmac_front_differential": [
+    22.0,
+    0.28,
+    0.04
+  ],
+  "tarmac_rear_differential": [
+    50.0,
+    0.38,
+    0.10
+  ],
+  "brake_torque_nm": 2900,
+  "front_brake_share": 0.58,
+  "handbrake_torque_nm": 1650,
+  "underbody_clearance_m": 0.19
+}

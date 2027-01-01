@@ -1205,6 +1205,7 @@ impl Selection {
             "strts" => Some("stratos"),
             "mini" => Some("mini"),
             "sub" => Some("impreza"),
+            "205" => Some("205"),
             _ => None,
         }
     }
@@ -1349,7 +1350,7 @@ pub fn rows(page: Page, text: &Strings, settings: &Settings, select: &Selection)
             .map(|i| row(0xc5 + i, Some(Players(i + 1))))
             .collect(),
         P::Class => vec![row(0xe8, Some(Class(0))), row(0xe9, Some(Class(1)))],
-        P::Cars if cfg!(feature = "demo") => [4, 5, 9, 11]
+        P::Cars if cfg!(feature = "demo") => [4, 5, 9, 11, 12]
             .into_iter()
             .map(|index| row(CARS[index].2[0], Some(Car(index))))
             .collect(),

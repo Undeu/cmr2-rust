@@ -60,7 +60,7 @@ pub(in crate::drive::engine_audio) fn synthetic_bank(config: BankConfig) -> Engi
 #[ignore = "requiert les données de l’installation PC"]
 fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
-    for car in ["206", "mini", "stratos", "subaru"] {
+    for car in ["205", "206", "mini", "stratos", "subaru"] {
         let mut mixer = AudioSource::Installed(car).load(&game)?;
         if matches!(car, "206" | "subaru") {
             assert!(
