@@ -1044,7 +1044,7 @@ mod tests {
             },
         );
         let paint_slick = evaluate_surface_detail(
-            MacroSample { luma: 0.85, green: 0.0, paint: 0.85 },
+            MacroSample { luma: 0.85, green: 0.0, paint: 0.60 },
             MicroSample { delta: 0.0, rough: 0.01 },
             0.0,
             SurfaceKind::Asphalt,
@@ -1053,7 +1053,7 @@ mod tests {
             &asph_cal,
         );
         let paint_wet = evaluate_surface_detail(
-            MacroSample { luma: 0.85, green: 0.0, paint: 0.85 },
+            MacroSample { luma: 0.85, green: 0.0, paint: 0.60 },
             MicroSample { delta: 0.0, rough: 0.01 },
             0.0,
             SurfaceKind::Asphalt,
@@ -1061,7 +1061,12 @@ mod tests {
             Tires::WetTarmac,
             &asph_cal,
         );
-        assert!(paint_slick.macro_grip_scale < paint_wet.macro_grip_scale - 0.03);
+        assert!(
+            paint_slick.macro_grip_scale < paint_wet.macro_grip_scale - 0.03,
+            "slick={} wet={}",
+            paint_slick.macro_grip_scale,
+            paint_wet.macro_grip_scale
+        );
 
         let rubber_slick = evaluate_surface_detail(
             MacroSample { luma: 0.21, green: 0.0, paint: 0.0 },

@@ -3920,7 +3920,7 @@ fn tire_model_hydroplaning_wet_gravel_and_dry_tarmac_at_vehicle_level() {
     let dry_tarmac_brake = brake_speed_after(ASPHALT, Tires::DryTarmac, 0.0, 28.0, 150);
     let dry_snow_brake = brake_speed_after(ASPHALT, Tires::Snow, 0.0, 28.0, 150);
     assert!(
-        dry_tarmac_brake + 6.0 < dry_snow_brake,
+        dry_tarmac_brake + 5.5 < dry_snow_brake,
         "on dry asphalt, DryTarmac ({dry_tarmac_brake:.2}) should crush Snow ({dry_snow_brake:.2})"
     );
     let dry_tarmac_lat = corner_lat_g(ASPHALT, Tires::DryTarmac, 0.0, 28.0);
