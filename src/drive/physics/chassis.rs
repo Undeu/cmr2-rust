@@ -1,7 +1,7 @@
 use glam::*;
 
 use super::{
-    Car, CockpitInputs, Controls, Impacts, STEP, SuspensionContact, TireContact,
+    Car, CockpitInputs, Controls, Impacts, STEP, StagingAnchor, SuspensionContact, TireContact,
     scenery_response::CONTACT_CLEARANCE,
 };
 use crate::drive::{
@@ -21,6 +21,27 @@ use crate::drive::{
 pub(super) const AIR_DENSITY_KG_M3: f32 = 1.225;
 // Reference speed for aero_n_at_150_kmh (520 N total at 150 km/h on the 206 WRC).
 pub(super) const DOWNFORCE_REFERENCE_SPEED: f32 = 150.0 / 3.6;
+
+#[derive(Clone, Copy)]
+enum StepMode {
+    Driving,
+    Staged {
+        anchor: StagingAnchor,
+        relax_tire_scrub: bool,
+    },
+}
+
+fn constrain_world_yaw(body_rotation: Quat, inertia: Vec3, body_vec: Vec3) -> Vec3 {
+    let u_body = body_rotation.conjugate() * Vec3::Y;
+    let inv_i_u = u_body / inertia;
+    let denom = u_body.dot(inv_i_u);
+    if denom > 1e-12 {
+        let lambda = -u_body.dot(body_vec) / denom;
+        body_vec + inv_i_u * lambda
+    } else {
+        body_vec
+    }
+}
 
 struct WheelStep {
     suspension: SuspensionForce,
@@ -436,8 +457,226 @@ impl Car {
         collider: &CarCollider,
         axles: Axles,
     ) -> bool {
+        self.step_internal(StepMode::Driving, controls, terrain, obstacles, collider, axles)
+    }
+
+    pub fn step_staged(
+        &mut self,
+        anchor: StagingAnchor,
+        controls: Controls,
+        terrain: &Terrain,
+        obstacles: NearbyObstacles<'_>,
+        collider: &CarCollider,
+        axles: Axles,
+    ) -> bool {
+        self.step_internal(
+            StepMode::Staged {
+                anchor,
+                relax_tire_scrub: false,
+            },
+            controls,
+            terrain,
+            obstacles,
+            collider,
+            axles,
+        )
+    }
+
+    pub fn settle_at_spawn(
+        &mut self,
+        terrain: &Terrain,
+        obstacles: NearbyObstacles<'_>,
+        collider: &CarCollider,
+        axles: Axles,
+    ) {
+        const MAX_SETTLE_STEPS: usize = 240;
+        const MIN_SETTLE_STEPS: usize = 24;
+        const CALM_STEPS_REQUIRED: usize = 12;
+        const FINISH_STAGED_STEPS: usize = 8;
+
+        let backup = *self;
+        let anchor = StagingAnchor {
+            position_xz: self.position.xz(),
+            heading: self.heading,
+        };
+        let reference_y = self.position.y - axles.static_ride_height_for(self.tires);
+        let Some(center_ground) = terrain
+            .ground(anchor.position_xz, reference_y)
+            .or_else(|| terrain.ground(anchor.position_xz, self.position.y))
+        else {
+            return;
+        };
+
+        let yaw_rot = Quat::from_rotation_y(anchor.heading);
+        let local_hubs: [Vec3; 4] = std::array::from_fn(|i| {
+            let strut = axles.wheels[i];
+            strut.hub
+                + strut.pose(strut.static_travel, self.steering).offset
+                + self.wheel_damage_offset_physics(i)
+        });
+        let wheel_grounds: [Option<Ground>; 4] = std::array::from_fn(|i| {
+            let world_xz = anchor.position_xz + (yaw_rot * local_hubs[i]).xz();
+            let g = terrain.ground(world_xz, center_ground.height);
+            self.last_ground_normal[i] = g.map_or(center_ground.normal, |hit| hit.normal);
+            g
+        });
+
+        let (pitch, roll) = if let [Some(g0), Some(g1), Some(g2), Some(g3)] = wheel_grounds {
+            let y_front = 0.5 * (g0.height + g1.height);
+            let y_rear = 0.5 * (g2.height + g3.height);
+            let dz = 0.5 * ((local_hubs[0].z + local_hubs[1].z) - (local_hubs[2].z + local_hubs[3].z));
+            let y_left = 0.5 * (g0.height + g2.height);
+            let y_right = 0.5 * (g1.height + g3.height);
+            let dx = 0.5 * ((local_hubs[0].x + local_hubs[2].x) - (local_hubs[1].x + local_hubs[3].x));
+            let p = if dz.abs() > 0.2 {
+                -(y_front - y_rear).atan2(dz).clamp(-0.6, 0.6)
+            } else {
+                let normal = yaw_rot.conjugate() * center_ground.normal;
+                normal.z.atan2(normal.y)
+            };
+            let r = if dx.abs() > 0.2 {
+                (y_left - y_right).atan2(dx).clamp(-0.6, 0.6)
+            } else {
+                let normal = yaw_rot.conjugate() * center_ground.normal;
+                -normal.x.asin()
+            };
+            (p, r)
+        } else {
+            let normal = yaw_rot.conjugate() * center_ground.normal;
+            (normal.z.atan2(normal.y), -normal.x.asin())
+        };
+
+        self.pitch = pitch;
+        self.roll = roll;
+        let rot = self.rotation();
+        let mut start_y = f32::NEG_INFINITY;
+        for i in 0..4 {
+            if let Some(g) = wheel_grounds[i] {
+                let radius = axles.wheels[i].static_radius_for(self.tires);
+                let required = g.height + radius / g.normal.y.max(0.5) - (rot * local_hubs[i]).y;
+                start_y = start_y.max(required);
+            }
+        }
+        if !start_y.is_finite() {
+            start_y = center_ground.height + axles.static_ride_height_for(self.tires);
+        }
+        for local_ub in axles.underbody {
+            let world_ub_xz = anchor.position_xz + (rot * local_ub).xz();
+            if let Some(g) = terrain.ground(world_ub_xz, center_ground.height) {
+                let required = g.height + 0.02 - (rot * local_ub).y;
+                start_y = start_y.max(required);
+            }
+        }
+
+        self.position = vec3(anchor.position_xz.x, start_y, anchor.position_xz.y);
+        self.heading = anchor.heading;
+        self.velocity = Vec3::ZERO;
+        self.angular_speed = Vec3::ZERO;
+        for (wheel, strut) in self.wheels.iter_mut().zip(axles.wheels) {
+            wheel.travel = strut.static_travel;
+            wheel.speed = 0.0;
+            wheel.spin_rate = 0.0;
+            wheel.contact_deflection = Vec2::ZERO;
+            wheel.lateral_shear_m = 0.0;
+            wheel.relaxed_slip = Vec2::ZERO;
+            wheel.normalized_slip = 0.0;
+            wheel.last_tire_force = Vec2::ZERO;
+        }
+        self.last_tangential_q = [0.0; 4];
+        self.surface = center_ground.surface;
+        self.update_wheel_poses(axles);
+
+        let mut calm_ticks = 0usize;
+        for tick in 0..MAX_SETTLE_STEPS {
+            self.step_internal(
+                StepMode::Staged {
+                    anchor,
+                    relax_tire_scrub: true,
+                },
+                Controls::default(),
+                terrain,
+                obstacles,
+                collider,
+                axles,
+            );
+            let calm = self.velocity.y.abs() < 5e-4
+                && self.angular_speed.length() < 5e-4
+                && self.wheels.iter().all(|w| w.speed.abs() < 5e-4);
+            if calm {
+                calm_ticks += 1;
+            } else {
+                calm_ticks = 0;
+            }
+            if tick + 1 >= MIN_SETTLE_STEPS && calm_ticks >= CALM_STEPS_REQUIRED {
+                break;
+            }
+        }
+
+        for _ in 0..FINISH_STAGED_STEPS {
+            self.step_internal(
+                StepMode::Staged {
+                    anchor,
+                    relax_tire_scrub: false,
+                },
+                Controls::default(),
+                terrain,
+                obstacles,
+                collider,
+                axles,
+            );
+        }
+
+        if !self.position.is_finite()
+            || !self.pitch.is_finite()
+            || !self.roll.is_finite()
+            || self.wheels.iter().any(|w| !w.travel.is_finite())
+        {
+            *self = backup;
+            return;
+        }
+
+        self.velocity = Vec3::ZERO;
+        self.angular_speed = Vec3::ZERO;
+        for wheel in &mut self.wheels {
+            wheel.speed = 0.0;
+            wheel.spin_rate = 0.0;
+        }
+        self.impacts = Impacts::default();
+        self.tire_contacts = [TireContact::default(); 4];
+        self.update_wheel_poses(axles);
+    }
+
+    fn step_internal(
+        &mut self,
+        mode: StepMode,
+        controls: Controls,
+        terrain: &Terrain,
+        obstacles: NearbyObstacles<'_>,
+        collider: &CarCollider,
+        axles: Axles,
+    ) -> bool {
+        let inertia = Vec3::from_array(axles.chassis.inertia_kg_m2);
+        let (staged_anchor, relax_tire_scrub) = match mode {
+            StepMode::Driving => (None, false),
+            StepMode::Staged {
+                anchor,
+                relax_tire_scrub,
+            } => {
+                self.position.x = anchor.position_xz.x;
+                self.position.z = anchor.position_xz.y;
+                self.heading = anchor.heading;
+                self.velocity.x = 0.0;
+                self.velocity.z = 0.0;
+                self.angular_speed =
+                    constrain_world_yaw(self.rotation(), inertia, self.angular_speed);
+                for wheel in &mut self.wheels {
+                    wheel.spin_rate = 0.0;
+                }
+                (Some(anchor), relax_tire_scrub)
+            }
+        };
         let previous = *self;
-        if controls.lock_wheels {
+        if controls.lock_wheels && staged_anchor.is_none() {
             for wheel in &mut self.wheels {
                 wheel.spin_rate = 0.0;
             }
@@ -452,11 +691,17 @@ impl Car {
         let forward = self.forward();
         let speed = self.velocity.xz().dot(forward);
         let ground_speed = self.horizontal_speed();
-        self.update_steering(
-            controls,
-            ground_speed,
-            axles.chassis.steering_compliance_scale.unwrap_or(1.0),
-        );
+        if !relax_tire_scrub {
+            self.update_steering(
+                controls,
+                if staged_anchor.is_some() {
+                    0.0
+                } else {
+                    ground_speed
+                },
+                axles.chassis.steering_compliance_scale.unwrap_or(1.0),
+            );
+        }
         let velocity = self.velocity;
         let omega = body_rotation * self.angular_speed;
         let center = self.position + body_rotation * axles.center_of_mass;
@@ -474,40 +719,44 @@ impl Car {
         let chassis = axles.chassis;
         let mut force = -Vec3::Y * chassis.sprung_mass() * GRAVITY;
         let mut torque = Vec3::ZERO;
-        // Project the chassis down axis perpendicular to the airflow in still air,
-        // scaled by the forward airflow component squared so downforce vanishes in
-        // reverse and at 90° drift (and decays as cos²(beta) with sideslip angle).
-        let body_forward = body_rotation * Vec3::Z;
-        let v_fwd = velocity.dot(body_forward).max(0.0);
-        let v_sq = velocity.length_squared();
-        let downforce = if v_fwd > 0.0 && v_sq > 1e-8 {
-            let perp_dir = (velocity * velocity.dot(up) - up * v_sq) / v_sq;
-            perp_dir * (v_fwd * v_fwd / DOWNFORCE_REFERENCE_SPEED.powi(2))
-        } else {
-            Vec3::ZERO
-        };
-        let aero_scales = [self.damage.aero_front_scale, self.damage.aero_rear_scale];
-        let aero_forces = [
-            downforce * (chassis.aero_n_at_150_kmh[0] * aero_scales[0]),
-            downforce * (chassis.aero_n_at_150_kmh[1] * aero_scales[1]),
-        ];
-        self.aero_loads = aero_forces.map(Vec3::length);
-        for (z, aero_force) in axles.axle_z.into_iter().zip(aero_forces) {
-            let arm = body_rotation * Vec3::Z * (z - axles.center_of_mass.z);
-            force += aero_force;
-            torque += arm.cross(aero_force);
-        }
+        if staged_anchor.is_none() {
+            // Project the chassis down axis perpendicular to the airflow in still air,
+            // scaled by the forward airflow component squared so downforce vanishes in
+            // reverse and at 90° drift (and decays as cos²(beta) with sideslip angle).
+            let body_forward = body_rotation * Vec3::Z;
+            let v_fwd = velocity.dot(body_forward).max(0.0);
+            let v_sq = velocity.length_squared();
+            let downforce = if v_fwd > 0.0 && v_sq > 1e-8 {
+                let perp_dir = (velocity * velocity.dot(up) - up * v_sq) / v_sq;
+                perp_dir * (v_fwd * v_fwd / DOWNFORCE_REFERENCE_SPEED.powi(2))
+            } else {
+                Vec3::ZERO
+            };
+            let aero_scales = [self.damage.aero_front_scale, self.damage.aero_rear_scale];
+            let aero_forces = [
+                downforce * (chassis.aero_n_at_150_kmh[0] * aero_scales[0]),
+                downforce * (chassis.aero_n_at_150_kmh[1] * aero_scales[1]),
+            ];
+            self.aero_loads = aero_forces.map(Vec3::length);
+            for (z, aero_force) in axles.axle_z.into_iter().zip(aero_forces) {
+                let arm = body_rotation * Vec3::Z * (z - axles.center_of_mass.z);
+                force += aero_force;
+                torque += arm.cross(aero_force);
+            }
 
-        // Quadratic aerodynamic drag applied at the center of mass (base Cd*A + damage extra).
-        let speed_mag = velocity.length();
-        let drag_coeff = 0.5 * AIR_DENSITY_KG_M3 * chassis.drag_area_m2()
-            + 0.35 * self.damage.aero_drag_extra.max(0.0);
-        if drag_coeff > 0.0 && speed_mag > 0.0 {
-            force -= velocity * (speed_mag * drag_coeff);
+            // Quadratic aerodynamic drag applied at the center of mass (base Cd*A + damage extra).
+            let speed_mag = velocity.length();
+            let drag_coeff = 0.5 * AIR_DENSITY_KG_M3 * chassis.drag_area_m2()
+                + 0.35 * self.damage.aero_drag_extra.max(0.0);
+            if drag_coeff > 0.0 && speed_mag > 0.0 {
+                force -= velocity * (speed_mag * drag_coeff);
+            }
+        } else {
+            self.aero_loads = [0.0; 2];
         }
 
         let damper_in_play = self.update_damage_slop();
-        let slow_normal_filter = self.horizontal_speed() < 1.5;
+        let slow_normal_filter = !relax_tire_scrub && self.horizontal_speed() < 1.5;
         let mut next_ground_normals = self.last_ground_normal;
         let wheel_steps: [WheelStep; 4] = std::array::from_fn(|i| {
             let strut = axles.wheels[i];
@@ -712,6 +961,11 @@ impl Car {
         self.last_ground_normal = next_ground_normals;
         let mut wheels = self.wheels;
         for (i, wheel) in wheels.iter_mut().enumerate() {
+            if relax_tire_scrub {
+                wheel.contact_deflection = Vec2::ZERO;
+                wheel.lateral_shear_m = 0.0;
+                continue;
+            }
             let previous = self.suspension_contacts[i];
             if let Some(ground) = previous.ground {
                 let forward = previous.patch_forward;
@@ -725,47 +979,75 @@ impl Car {
                 );
             }
         }
-        let prev_gear = self.powertrain.selected_gear;
-        let rotation_steps = self.powertrain.step(
-            controls,
-            speed,
-            ground_speed,
-            wheels.map(|wheel| wheel.spin_rate),
-            &self.damage,
-            |i, rotation| {
-                if let Some(patch) = wheel_steps[i].patch {
-                    let mut wheel = wheels[i];
-                    patch.solve_footprint_wet(
-                        &mut wheel,
-                        rotation,
-                        &wheel_steps[i].footprint,
-                        self.tires,
-                        self.surface_wetness,
-                    );
-                    wheel.spin_rate
+        let rotation_steps = match mode {
+            StepMode::Driving => {
+                let prev_gear = self.powertrain.selected_gear;
+                let rotation_steps = self.powertrain.step(
+                    controls,
+                    speed,
+                    ground_speed,
+                    wheels.map(|wheel| wheel.spin_rate),
+                    &self.damage,
+                    |i, rotation| {
+                        if let Some(patch) = wheel_steps[i].patch {
+                            let mut wheel = wheels[i];
+                            patch.solve_footprint_wet(
+                                &mut wheel,
+                                rotation,
+                                &wheel_steps[i].footprint,
+                                self.tires,
+                                self.surface_wetness,
+                            );
+                            wheel.spin_rate
+                        } else {
+                            rotation.spin_rate(0.0, 0.0)
+                        }
+                    },
+                );
+                let pedal_alpha = 1.0 - (-STEP / 0.035).exp();
+                self.cockpit.throttle +=
+                    (controls.accelerate.clamp(0.0, 1.0) - self.cockpit.throttle) * pedal_alpha;
+                self.cockpit.brake +=
+                    (controls.brake.clamp(0.0, 1.0) - self.cockpit.brake) * pedal_alpha;
+                let clutch_target = (1.0 - self.powertrain.clutch).clamp(0.0, 1.0);
+                self.cockpit.clutch += (clutch_target - self.cockpit.clutch) * pedal_alpha;
+                let hb_alpha = 1.0 - (-STEP / 0.050).exp();
+                self.cockpit.handbrake +=
+                    (f32::from(controls.handbrake) - self.cockpit.handbrake) * hb_alpha;
+                let new_gear = self.powertrain.selected_gear;
+                if new_gear != prev_gear {
+                    self.cockpit.shifter = if new_gear > prev_gear { -1.0 } else { 1.0 };
                 } else {
-                    rotation.spin_rate(0.0, 0.0)
+                    self.cockpit.shifter *= (-STEP / 0.13).exp();
+                    if self.cockpit.shifter.abs() < 1e-3 {
+                        self.cockpit.shifter = 0.0;
+                    }
                 }
-            },
-        );
-        let pedal_alpha = 1.0 - (-STEP / 0.035).exp();
-        self.cockpit.throttle +=
-            (controls.accelerate.clamp(0.0, 1.0) - self.cockpit.throttle) * pedal_alpha;
-        self.cockpit.brake += (controls.brake.clamp(0.0, 1.0) - self.cockpit.brake) * pedal_alpha;
-        let clutch_target = (1.0 - self.powertrain.clutch).clamp(0.0, 1.0);
-        self.cockpit.clutch += (clutch_target - self.cockpit.clutch) * pedal_alpha;
-        let hb_alpha = 1.0 - (-STEP / 0.050).exp();
-        self.cockpit.handbrake +=
-            (f32::from(controls.handbrake) - self.cockpit.handbrake) * hb_alpha;
-        let new_gear = self.powertrain.selected_gear;
-        if new_gear != prev_gear {
-            self.cockpit.shifter = if new_gear > prev_gear { -1.0 } else { 1.0 };
-        } else {
-            self.cockpit.shifter *= (-STEP / 0.13).exp();
-            if self.cockpit.shifter.abs() < 1e-3 {
-                self.cockpit.shifter = 0.0;
+                rotation_steps
             }
-        }
+            StepMode::Staged {
+                relax_tire_scrub, ..
+            } => {
+                if !relax_tire_scrub {
+                    let pedal_alpha = 1.0 - (-STEP / 0.035).exp();
+                    self.cockpit.throttle +=
+                        (controls.accelerate.clamp(0.0, 1.0) - self.cockpit.throttle) * pedal_alpha;
+                    self.cockpit.brake +=
+                        (controls.brake.clamp(0.0, 1.0) - self.cockpit.brake) * pedal_alpha;
+                    let clutch_target = (1.0 - self.powertrain.clutch).clamp(0.0, 1.0);
+                    self.cockpit.clutch += (clutch_target - self.cockpit.clutch) * pedal_alpha;
+                    let hb_alpha = 1.0 - (-STEP / 0.050).exp();
+                    self.cockpit.handbrake +=
+                        (f32::from(controls.handbrake) - self.cockpit.handbrake) * hb_alpha;
+                    self.cockpit.shifter *= (-STEP / 0.13).exp();
+                    if self.cockpit.shifter.abs() < 1e-3 {
+                        self.cockpit.shifter = 0.0;
+                    }
+                    self.powertrain.set_service_brake_pedal(controls.brake);
+                }
+                [tire::WheelRotation::locked(); 4]
+            }
+        };
 
         let mut over_terrain = ground_under_body.is_some();
         let mut strongest_load = 0.0;
@@ -882,8 +1164,10 @@ impl Car {
                 centripetal: omega.cross(omega.cross(hub_arm)),
             });
         }
-        self.powertrain
-            .finish(self.wheels.map(|wheel| wheel.spin_rate), &self.damage);
+        if staged_anchor.is_none() {
+            self.powertrain
+                .finish(self.wheels.map(|wheel| wheel.spin_rate), &self.damage);
+        }
 
         // Skid plate and underbody support when the car runs out of wheel travel.
         self.underbody_loads = [0.0; 3];
@@ -920,9 +1204,12 @@ impl Car {
         // and the 4 relative wheel coordinates, including anchor entrainment acceleration.
         let force_ext = force;
         let torque_ext = torque;
-        let inertia = Vec3::from_array(chassis.inertia_kg_m2);
         let gyro_torque = self.angular_speed.cross(inertia * self.angular_speed);
-        let mut acceleration = force_ext / chassis.mass_kg;
+        let mut acceleration = if staged_anchor.is_some() {
+            vec3(0.0, force_ext.y / chassis.mass_kg, 0.0)
+        } else {
+            force_ext / chassis.mass_kg
+        };
         let mut world_alpha = Vec3::ZERO;
         let mut wheel_results = [(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); 4];
         for _ in 0..8 {
@@ -954,10 +1241,18 @@ impl Car {
                     .cross((acceleration + c.j_hub * wheel_accel) * strut.setup.unsprung_mass);
                 wheel_results[i] = (next_travel, next_speed, hydraulic_force, stop_force);
             }
-            let next_acc = (force_ext + wheel_reaction_force) / chassis.mass_kg;
+            let mut next_acc = (force_ext + wheel_reaction_force) / chassis.mass_kg;
             let total_torque = torque_ext + wheel_reaction_torque;
             let body_torque = body_rotation.conjugate() * total_torque;
-            let next_alpha = body_rotation * ((body_torque - gyro_torque) / inertia);
+            let raw_body_alpha = (body_torque - gyro_torque) / inertia;
+            let body_alpha = if staged_anchor.is_some() {
+                next_acc.x = 0.0;
+                next_acc.z = 0.0;
+                constrain_world_yaw(body_rotation, inertia, raw_body_alpha)
+            } else {
+                raw_body_alpha
+            };
+            let next_alpha = body_rotation * body_alpha;
             let converged = (next_acc - acceleration).length_squared() < 1e-10
                 && (next_alpha - world_alpha).length_squared() < 1e-10;
             acceleration = next_acc;
@@ -1005,22 +1300,37 @@ impl Car {
             self.suspension_contacts[1].alignment.steer_deg,
         ]);
         self.velocity += acceleration * STEP;
-        let inertia = Vec3::from_array(chassis.inertia_kg_m2);
         let body_torque = body_rotation.conjugate() * torque;
-        let angular_acceleration =
-            |spin: Vec3| (body_torque - spin.cross(inertia * spin)) / inertia;
-        let mid_spin = self.angular_speed + angular_acceleration(self.angular_speed) * (0.5 * STEP);
+        let angular_acceleration = |spin: Vec3| {
+            let raw = (body_torque - spin.cross(inertia * spin)) / inertia;
+            if staged_anchor.is_some() {
+                constrain_world_yaw(body_rotation, inertia, raw)
+            } else {
+                raw
+            }
+        };
+        let mut mid_spin =
+            self.angular_speed + angular_acceleration(self.angular_speed) * (0.5 * STEP);
         self.angular_speed += angular_acceleration(mid_spin) * STEP;
+        if staged_anchor.is_some() {
+            mid_spin = constrain_world_yaw(body_rotation, inertia, mid_spin);
+            self.angular_speed = constrain_world_yaw(body_rotation, inertia, self.angular_speed);
+        }
         // Angular speed is expressed in the body frame. Compose the rotation
         // there so a contact torque still acts in the right direction upside down.
         let pre_rotation = body_rotation * Quat::from_scaled_axis(mid_spin * STEP);
         let pre_shift = body_rotation * axles.center_of_mass - pre_rotation * axles.center_of_mass;
         self.scenery_hits = 0;
+        let mut linear_travel = self.velocity * STEP + pre_shift;
+        if staged_anchor.is_some() {
+            linear_travel.x = 0.0;
+            linear_travel.z = 0.0;
+        }
         let first_hit_fraction = self.move_against_obstacles(
             obstacles,
             collider,
             previous.pose(),
-            self.velocity * STEP + pre_shift,
+            linear_travel,
             axles,
         );
         self.update_wheel_poses(axles);
@@ -1117,6 +1427,17 @@ impl Car {
             ) {
                 self.position = lifted;
             }
+        }
+        if let Some(anchor) = staged_anchor {
+            self.position.x = anchor.position_xz.x;
+            self.position.z = anchor.position_xz.y;
+            self.heading = anchor.heading;
+            self.velocity.x = 0.0;
+            self.velocity.z = 0.0;
+            self.angular_speed = constrain_world_yaw(self.rotation(), inertia, self.angular_speed);
+            self.update_wheel_poses(axles);
+            self.impacts = Impacts::default();
+            self.tire_contacts = [TireContact::default(); 4];
         }
         over_terrain || self.body_contact.penetration > 0.0
     }

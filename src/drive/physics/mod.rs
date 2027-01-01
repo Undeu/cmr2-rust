@@ -20,6 +20,12 @@ use super::{
 pub(super) const STEP: f32 = 1.0 / 120.0;
 pub(super) const CHASSIS_INERTIA: Vec3 = vec3(1450.0, MASS * 1.48, 530.0); // kg·m², estimated
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StagingAnchor {
+    pub position_xz: Vec2,
+    pub heading: f32,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Controls {
     pub accelerate: f32,

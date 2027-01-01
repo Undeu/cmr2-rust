@@ -119,8 +119,6 @@ async fn drive(
             Err(error) => eprintln!("Profil de pneu refusé : {error}"),
         }
     }
-    let mut car = spawn;
-    let previous_car = spawn;
     let diff = match race.difficulty {
         0 => damage::Difficulty::Novice,
         1 => damage::Difficulty::Intermediate,
@@ -165,7 +163,21 @@ async fn drive(
         installed_stage,
     );
     spawn.surface_wetness = particles.wetness().clamp(0.0, 1.0);
-    car.surface_wetness = spawn.surface_wetness;
+    {
+        let mut initial_fx = damage.effects();
+        initial_fx.aero_front_scale *= scene.shell().front_aero_scale();
+        initial_fx.aero_rear_scale *= scene.panels().rear_aero_scale();
+        spawn.damage = initial_fx;
+    }
+    let initial_billboard = billboard_basis(camera_target(&spawn), chase_camera(&spawn, &terrain));
+    spawn.settle_at_spawn(
+        &terrain,
+        obstacles.at(initial_billboard),
+        &scene.collider,
+        scene.axles,
+    );
+    let mut car = spawn;
+    let previous_car = spawn;
     if let Some(exhaust_pos) = scene.exhaust_position {
         particles.set_exhaust_pose(exhaust_pos, scene.exhaust_direction);
     }

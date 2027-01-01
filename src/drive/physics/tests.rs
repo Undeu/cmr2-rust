@@ -3603,3 +3603,233 @@ fn stuck_belly_on_guardrail_depenetrates_upward_not_sideways() {
         "la sortie ne doit pas téléporter latéralement : {delta:?}"
     );
 }
+
+fn terrain_from_height_fn(surface: u16, height: impl Fn(f32, f32) -> f32) -> Terrain {
+    let min = -6.0_f32;
+    let max = 6.0_f32;
+    let cells = 24usize;
+    let step = (max - min) / cells as f32;
+    let mut vertices = Vec::with_capacity((cells + 1) * (cells + 1));
+    for iz in 0..=cells {
+        let z = min + iz as f32 * step;
+        for ix in 0..=cells {
+            let x = min + ix as f32 * step;
+            vertices.push(vec3(x, height(x, z), z));
+        }
+    }
+    let mut tris = Vec::with_capacity(cells * cells * 2);
+    let stride = cells + 1;
+    for iz in 0..cells {
+        for ix in 0..cells {
+            let i00 = iz * stride + ix;
+            let i10 = i00 + 1;
+            let i01 = i00 + stride;
+            let i11 = i01 + 1;
+            tris.push([i00, i01, i10]);
+            tris.push([i10, i01, i11]);
+        }
+    }
+    Terrain::from_geometry(vertices, [(surface, tris)])
+}
+
+#[test]
+fn settle_at_spawn_seats_all_four_wheels_on_flat_sloped_banked_and_crested_terrain() {
+    let obstacles = Obstacles::default();
+    let nearby = obstacles.at(BillboardBasis::new(Vec3::Z));
+    let collider = CarCollider::single(Vec::new());
+    let default_axles = Axles::new(
+        [
+            vec3(0.76, -0.323, 1.16),
+            vec3(-0.76, -0.323, 1.16),
+            vec3(0.76, -0.323, -1.29),
+            vec3(-0.76, -0.323, -1.29),
+        ],
+        [0.327; 4],
+    );
+
+    // 1. Flat terrain: exact static ride height, 4 loaded wheels, zero drift/velocity/impacts.
+    let (flat, mut car, axles) = setup(0.0);
+    let expected_y = axles.static_ride_height_for(car.tires);
+    let start_xz = car.position.xz();
+    let start_heading = car.heading;
+    car.settle_at_spawn(&flat, nearby, &collider, axles);
+    assert!((car.position.y - expected_y).abs() < 0.003, "y={} expected={expected_y}", car.position.y);
+    assert!(car.position.xz().distance(start_xz) < 1e-6);
+    assert!((car.heading - start_heading).abs() < 1e-6);
+    assert_eq!(car.velocity, Vec3::ZERO);
+    assert_eq!(car.angular_speed, Vec3::ZERO);
+    assert_eq!(car.impacts.ground.energy_j, 0.0);
+    assert!(car.suspension_contacts.iter().all(|c| c.tire_load > 1_500.0));
+
+    // 2. Steep longitudinal slopes (uphill and downhill ~14 deg) and lateral bank (~12 deg).
+    let pitch_slope = 14.0_f32.to_radians().tan();
+    let bank_slope = 12.0_f32.to_radians().tan();
+    for (label, terrain, expected_pitch, expected_roll) in [
+        (
+            "uphill 14°",
+            terrain_from_height_fn(13, |_, z| pitch_slope * z),
+            -14.0_f32.to_radians(),
+            0.0_f32,
+        ),
+        (
+            "downhill 14°",
+            terrain_from_height_fn(13, |_, z| -pitch_slope * z),
+            14.0_f32.to_radians(),
+            0.0_f32,
+        ),
+        (
+            "banked 12°",
+            terrain_from_height_fn(13, |x, _| bank_slope * x),
+            0.0_f32,
+            12.0_f32.to_radians(),
+        ),
+    ] {
+        let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+        let mut c = Car::at_start(Vec3::ZERO, 0.0, g, default_axles);
+        c.settle_at_spawn(&terrain, nearby, &collider, default_axles);
+        assert!(c.position.xz().length() < 1e-6, "{label}: xz drifted {:?}", c.position.xz());
+        assert!(c.heading.abs() < 1e-6, "{label}: heading drifted {}", c.heading);
+        assert_eq!(c.velocity, Vec3::ZERO);
+        assert_eq!(c.angular_speed, Vec3::ZERO);
+        assert_eq!(c.impacts.ground.energy_j, 0.0);
+        assert!(
+            (c.pitch - expected_pitch).abs() < 0.03,
+            "{label}: pitch={} expected={expected_pitch}",
+            c.pitch
+        );
+        assert!(
+            (c.roll - expected_roll).abs() < 0.03,
+            "{label}: roll={} expected={expected_roll}",
+            c.roll
+        );
+        assert!(
+            c.suspension_contacts.iter().all(|s| s.tire_load > 1_000.0),
+            "{label}: loads={:?}",
+            c.suspension_contacts.map(|s| s.tire_load)
+        );
+    }
+
+    // 3. Non-planar terrain: crest + asymmetric +10 cm bump under front-left wheel.
+    let bumpy = terrain_from_height_fn(13, |x, z| {
+        let crest = -0.025 * z * z;
+        let dx = x - 0.76;
+        let dz = z - 1.16;
+        let fl_bump = 0.10 * (-(dx * dx + dz * dz) / 0.18).exp();
+        crest + fl_bump
+    });
+    let g = bumpy.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut c = Car::at_start(Vec3::ZERO, 0.0, g, default_axles);
+    c.settle_at_spawn(&bumpy, nearby, &collider, default_axles);
+    assert!(c.position.xz().length() < 1e-6);
+    assert!(c.heading.abs() < 1e-6);
+    assert_eq!(c.impacts.ground.energy_j, 0.0);
+    assert!(
+        c.suspension_contacts.iter().all(|s| s.tire_load > 500.0),
+        "bumpy crest loads={:?}",
+        c.suspension_contacts.map(|s| s.tire_load)
+    );
+    assert!(
+        c.pitch < 0.0 && c.roll > 0.0,
+        "FL bump should raise nose & left side: pitch={} roll={}",
+        c.pitch,
+        c.roll
+    );
+
+    // 4. Steep icy slope (15 deg where tan(15°) > mu): staged constraint holds XZ & heading exactly.
+    let ice_slope = 15.0_f32.to_radians().tan();
+    let ice = terrain_from_height_fn(crate::drive::terrain::ICE, |_, z| -ice_slope * z);
+    let g = ice.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut iced = Car::at_start(Vec3::ZERO, 0.35, g, default_axles);
+    iced.settle_at_spawn(&ice, nearby, &collider, default_axles);
+    let anchor = super::StagingAnchor {
+        position_xz: iced.position.xz(),
+        heading: iced.heading,
+    };
+    for _ in 0..240 {
+        assert!(iced.step_staged(anchor, Controls::default(), &ice, nearby, &collider, default_axles));
+    }
+    assert!(iced.position.xz().distance(anchor.position_xz) < 1e-6);
+    assert!((iced.heading - anchor.heading).abs() < 1e-6);
+    assert_eq!(iced.velocity.x, 0.0);
+    assert_eq!(iced.velocity.z, 0.0);
+}
+
+#[test]
+fn staged_countdown_transition_to_driving_has_no_vertical_drop_or_bounce() {
+    let obstacles = Obstacles::default();
+    let nearby = obstacles.at(BillboardBasis::new(Vec3::Z));
+    let collider = CarCollider::single(Vec::new());
+    let axles = Axles::new(
+        [
+            vec3(0.76, -0.323, 1.16),
+            vec3(-0.76, -0.323, 1.16),
+            vec3(0.76, -0.323, -1.29),
+            vec3(-0.76, -0.323, -1.29),
+        ],
+        [0.327; 4],
+    );
+    let terrain = terrain_from_height_fn(13, |x, z| 0.10 * z + 0.08 * x - 0.015 * z * z);
+    let g = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+    let mut car = Car::at_start(Vec3::ZERO, 0.0, g, axles);
+    car.settle_at_spawn(&terrain, nearby, &collider, axles);
+    let anchor = super::StagingAnchor {
+        position_xz: car.position.xz(),
+        heading: car.heading,
+    };
+    let settled_y = car.position.y;
+    let staging_ctrl = Controls {
+        accelerate: 1.0,
+        steer: 0.65,
+        ..Controls::default()
+    };
+    for _ in 0..240 {
+        car.powertrain.stage_start(staging_ctrl.accelerate);
+        assert!(car.step_staged(anchor, staging_ctrl, &terrain, nearby, &collider, axles));
+    }
+    assert!(car.steering.abs() > 0.25, "steering should respond while staged: {}", car.steering);
+    assert!(car.cockpit.throttle > 0.95, "throttle pedal should animate while staged: {}", car.cockpit.throttle);
+    assert!(car.position.xz().distance(anchor.position_xz) < 1e-6);
+    assert!((car.heading - anchor.heading).abs() < 1e-6);
+    assert!((car.position.y - settled_y).abs() < 0.01);
+
+    // Transition to driving at GO: no vertical slam or bounce.
+    car.powertrain.release_start();
+    let mut max_y_jump = 0.0_f32;
+    let mut max_ground_energy = 0.0_f32;
+    for _ in 0..60 {
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        max_y_jump = max_y_jump.max((car.position.y - settled_y).abs());
+        max_ground_energy = max_ground_energy.max(car.impacts.ground.energy_j);
+    }
+    assert_eq!(max_ground_energy, 0.0, "unexpected ground impact at GO: {max_ground_energy}");
+    assert!(max_y_jump < 0.05, "unexpected vertical jump/drop after GO: {max_y_jump}");
+}
+
+#[test]
+fn staged_physics_adapts_live_to_ride_height_change() {
+    let obstacles = Obstacles::default();
+    let nearby = obstacles.at(BillboardBasis::new(Vec3::Z));
+    let collider = CarCollider::single(Vec::new());
+    let (terrain, mut car, mut axles) = setup(0.0);
+    car.settle_at_spawn(&terrain, nearby, &collider, axles);
+    let anchor = super::StagingAnchor {
+        position_xz: car.position.xz(),
+        heading: car.heading,
+    };
+    let base_y = car.position.y;
+    let mut raised = CarSetup::default();
+    raised.set_position(Adjustment::Suspension, -2);
+    axles.tune_suspension(raised);
+    let expected_delta = axles.ride_height_offset;
+    assert!(expected_delta.abs() > 0.01);
+    for _ in 0..240 {
+        assert!(car.step_staged(anchor, Controls::default(), &terrain, nearby, &collider, axles));
+    }
+    assert!(car.position.xz().distance(anchor.position_xz) < 1e-6);
+    assert!((car.heading - anchor.heading).abs() < 1e-6);
+    assert!(
+        ((car.position.y - base_y) - expected_delta).abs() < 0.008,
+        "dy={} expected={expected_delta}",
+        car.position.y - base_y
+    );
+}

@@ -181,21 +181,42 @@ pub(super) fn step_race_physics(
         input.steer = pad.steer;
         input.steering_assist = pad.steering_assist;
     }
+    #[cfg(not(feature = "demo"))]
+    let map_review_active = session.dev.map_review.is_some();
+    #[cfg(feature = "demo")]
+    let map_review_active = false;
     let mut particle_time = Duration::ZERO;
     let mut staging_time = 0.0;
-    if !paused && !reset {
+    let mut physics_steps = 0;
+    if !paused && !reset && !map_review_active {
         let countdown = race.countdown();
         if countdown != Some(0.0) {
+            let anchor = physics::StagingAnchor {
+                position_xz: session.sim.spawn.position.xz(),
+                heading: session.sim.spawn.heading,
+            };
             staging_time = frame_time.min(countdown.unwrap_or(frame_time));
             session.sim.elapsed += staging_time;
             while session.sim.elapsed >= STEP {
                 session.sim.elapsed -= STEP;
+                physics_steps += 1;
+                session.sim.previous_car = session.sim.car;
+                session.sim.car.surface_wetness =
+                    session.audio_fx.particles.wetness().clamp(0.0, 1.0);
                 let already_at_launch_rpm = session
                     .sim
                     .car
                     .powertrain
                     .holding_launch_rpm(input.accelerate);
                 session.sim.car.powertrain.stage_start(input.accelerate);
+                session.sim.car.step_staged(
+                    anchor,
+                    input,
+                    &session.terrain,
+                    session.obstacles.at(session.camera.billboard),
+                    &session.scene.collider,
+                    session.scene.axles,
+                );
                 let launch_flash = session.audio_fx.exhaust.update_launch(
                     session
                         .sim
@@ -233,17 +254,16 @@ pub(super) fn step_race_physics(
             race.tick(real_frame_time);
             if remaining > 0.0 && race.countdown() == Some(0.0) {
                 session.sim.elapsed = 0.0;
+                session.sim.previous_car = session.sim.car;
+                if session.replay.route.is_some() {
+                    session.replay.replay = Some(Replay::new(session.sim.car));
+                }
                 session.audio_fx.exhaust.update_launch(false);
                 session.sim.car.powertrain.release_start();
             }
         }
     }
-    #[cfg(not(feature = "demo"))]
-    let map_review_active = session.dev.map_review.is_some();
-    #[cfg(feature = "demo")]
-    let map_review_active = false;
     let driving = !paused && !reset && !map_review_active && race.countdown() == Some(0.0);
-    let mut physics_steps = 0;
     let mut impacts = physics::Impacts::default();
     if driving {
         let dt = frame_time - staging_time;
@@ -536,6 +556,12 @@ pub(super) fn step_race_physics(
                         session.sim.car.powertrain.clutch = 0.0;
                         session.sim.car.powertrain.selected_gear = 1;
                         session.sim.car.impacts = physics::Impacts::default();
+                        session.sim.car.settle_at_spawn(
+                            &session.terrain,
+                            session.obstacles.at(session.camera.billboard),
+                            &session.scene.collider,
+                            session.scene.axles,
+                        );
                         session.sim.previous_car = session.sim.car;
                         route.align_after_recovery(pose.gate_index);
                         if let Some(audio) = session.audio_fx.audio.as_ref() {
@@ -834,6 +860,12 @@ pub(super) fn render_race_frame(
                 session.scene.axles,
                 session.sim.setup,
                 session.sim.spawn.powertrain,
+            );
+            render_car.settle_at_spawn(
+                &session.terrain,
+                session.obstacles.at(session.camera.billboard),
+                &session.scene.collider,
+                session.scene.axles,
             );
         }
     }

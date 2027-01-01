@@ -260,6 +260,26 @@ impl DriveSession {
         }
         self.sim.damage.set_damage_spec(self.scene.damage_spec());
         self.scene.sync_panel_collider();
+        {
+            let mut reset_fx = self.sim.damage.effects();
+            reset_fx.aero_front_scale *= self.scene.shell().front_aero_scale();
+            reset_fx.aero_rear_scale *= self.scene.panels().rear_aero_scale();
+            self.sim.spawn.damage = reset_fx;
+        }
+        self.sim.spawn.surface_wetness = self.audio_fx.particles.wetness().clamp(0.0, 1.0);
+        let reset_billboard = billboard_basis(
+            camera_target(&self.sim.spawn),
+            chase_camera(&self.sim.spawn, &self.terrain),
+        );
+        self.sim.spawn.settle_at_spawn(
+            &self.terrain,
+            self.obstacles.at(reset_billboard),
+            &self.scene.collider,
+            self.scene.axles,
+        );
+        self.sim.car = self.sim.spawn;
+        self.sim.previous_car = self.sim.spawn;
+        self.camera.eye = chase_camera(&self.sim.car, &self.terrain);
         self.scene.reset_mirrors();
         self.scene.reset_motion_history();
         crate::gfx::reset_gpu_particles();

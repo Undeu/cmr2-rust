@@ -2955,3 +2955,101 @@ fn italy_1_guardrail_belly_and_stratos_low_impact_regressions() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn spawn_settle_and_staged_start_work_on_installed_stages() -> Result<()> {
+    let game = crate::game_dir()?;
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    for stage in [
+        Stage::FINLAND,
+        Stage::GREECE,
+        Stage::FRANCE,
+        Stage::SWEDEN,
+        Stage::AUSTRALIA,
+        Stage::KENYA,
+        Stage::ITALY,
+        Stage::UK,
+    ] {
+        let data = DriveData::load_installed(&game, true, stage)?;
+        let setup = stage.default_206_setup();
+        let (geometry, _) = package.model_for_tires(setup.tires)?;
+        let mut axles = geometry.axles;
+        axles.apply_suspension_setup(setup);
+        let mut car = Car::at_start_with_setup(
+            data.position,
+            data.heading,
+            data.ground,
+            axles,
+            setup,
+            package.vehicle.powertrain(setup),
+        );
+        let nearby = data.obstacles.at(billboard_basis(
+            camera_target(&car),
+            chase_camera(&car, &data.terrain),
+        ));
+        car.settle_at_spawn(&data.terrain, nearby, &geometry.collider, axles);
+        let anchor = physics::StagingAnchor {
+            position_xz: car.position.xz(),
+            heading: car.heading,
+        };
+        let settled_y = car.position.y;
+        assert!(
+            !nearby.overlaps(&geometry.collider, car.pose()),
+            "{} : chevauchement d'obstacle après settle_at_spawn",
+            stage.name()
+        );
+        assert_eq!(car.velocity, Vec3::ZERO, "{}", stage.name());
+        assert_eq!(car.angular_speed, Vec3::ZERO, "{}", stage.name());
+        assert_eq!(car.impacts.ground.energy_j, 0.0, "{}", stage.name());
+        assert!(
+            car.suspension_contacts.iter().all(|c| c.tire_load > 500.0),
+            "{} : charges pneus au spawn = {:?}",
+            stage.name(),
+            car.suspension_contacts.map(|c| c.tire_load)
+        );
+
+        for _ in 0..120 {
+            assert!(car.step_staged(
+                anchor,
+                Controls::default(),
+                &data.terrain,
+                nearby,
+                &geometry.collider,
+                axles
+            ));
+        }
+        assert!(
+            car.position.xz().distance(anchor.position_xz) < 1e-6,
+            "{} : dérive XZ pendant step_staged",
+            stage.name()
+        );
+        assert!(
+            (car.heading - anchor.heading).abs() < 1e-6,
+            "{} : dérive lacet pendant step_staged",
+            stage.name()
+        );
+        assert!(
+            (car.position.y - settled_y).abs() < 0.01,
+            "{} : saut vertical pendant step_staged ({} vs {})",
+            stage.name(),
+            car.position.y,
+            settled_y
+        );
+
+        for _ in 0..30 {
+            assert!(car.step(
+                Controls::default(),
+                &data.terrain,
+                nearby,
+                &geometry.collider,
+                axles
+            ));
+            assert_eq!(
+                car.impacts.ground.energy_j, 0.0,
+                "{} : choc sol inattendu au GO",
+                stage.name()
+            );
+        }
+    }
+    Ok(())
+}
