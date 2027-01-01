@@ -567,7 +567,7 @@ impl LiveTuningSnapshot {
                 auto_shift_points: self.auto_shift_points,
             }),
             centre_differential: Some(CentreDifferentialSpec {
-                front_torque_share: Some(self.front_power_share),
+                front_torque_share: Some(self.front_power_share_pct * 0.01),
                 max_lock_nm: self.centre_max_lock_nm,
                 base_pressure: self.centre_base_pressure,
                 throttle_gain: self.centre_throttle_gain,
