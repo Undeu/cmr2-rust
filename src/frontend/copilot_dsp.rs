@@ -322,9 +322,9 @@ where
         if this.input_sr != this.output_sr {
             // Prime window[7..16] with the first SINC_HALF_TAPS + 1 input frames;
             // window[0..7] stay zero-padded for offsets -7..-1.
-            for slot in &mut this.window[(SINC_HALF_TAPS - 1)..SINC_TAPS] {
+            for k in (SINC_HALF_TAPS - 1)..SINC_TAPS {
                 if let Some(sample) = this.pull_input_mono() {
-                    *slot = sample;
+                    this.window[k] = sample;
                     this.consumed_input_frames += 1;
                 } else {
                     this.total_input_frames = Some(this.consumed_input_frames);
@@ -1015,7 +1015,7 @@ mod tests {
         let suppression_db = 10.0 * (fund_power / image_power.max(1e-24)).log10();
         assert!(
             suppression_db > 40.0,
-            "expected >40 dB imaging suppression above 5.5 kHz, got {suppression_db:.1f} dB"
+            "expected >40 dB imaging suppression above 5.5 kHz, got {suppression_db:.1} dB"
         );
     }
 

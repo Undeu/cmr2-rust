@@ -24,12 +24,20 @@ use super::assets::draw_sprite;
 use super::copilot_dsp::CopilotHeadsetSource;
 use crate::{Result, u32_at};
 
-struct PrimedSource<S: Source> {
+struct PrimedSource<S>
+where
+    S: Source,
+    S::Item: rodio::Sample,
+{
     first: Option<S::Item>,
     inner: S,
 }
 
-impl<S: Source> PrimedSource<S> {
+impl<S> PrimedSource<S>
+where
+    S: Source,
+    S::Item: rodio::Sample,
+{
     fn new(mut inner: S) -> Self {
         // Pull once so SourcesQueueOutput advances past rodio's placeholder Empty
         // (1 ch, 48 kHz) before UniformSourceIterator inspects the format.
@@ -38,7 +46,11 @@ impl<S: Source> PrimedSource<S> {
     }
 }
 
-impl<S: Source> Iterator for PrimedSource<S> {
+impl<S> Iterator for PrimedSource<S>
+where
+    S: Source,
+    S::Item: rodio::Sample,
+{
     type Item = S::Item;
 
     #[inline]
@@ -54,7 +66,11 @@ impl<S: Source> Iterator for PrimedSource<S> {
     }
 }
 
-impl<S: Source> Source for PrimedSource<S> {
+impl<S> Source for PrimedSource<S>
+where
+    S: Source,
+    S::Item: rodio::Sample,
+{
     #[inline]
     fn current_frame_len(&self) -> Option<usize> {
         let extra = usize::from(self.first.is_some());
