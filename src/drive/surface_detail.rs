@@ -55,11 +55,6 @@ pub(super) struct SurfaceDetail {
     pub plowing_scale: f32,
     pub stud_scale: f32,
     pub lateral_micro_bias: f32,
-    pub macro_luma: f32,
-    pub micro_delta: f32,
-    pub roughness: f32,
-    pub paint_score: f32,
-    pub green_score: f32,
     pub tag: SurfaceDetailTag,
     pub matched: bool,
 }
@@ -73,11 +68,6 @@ impl SurfaceDetail {
         plowing_scale: 1.0,
         stud_scale: 1.0,
         lateral_micro_bias: 0.0,
-        macro_luma: 0.0,
-        micro_delta: 0.0,
-        roughness: 0.0,
-        paint_score: 0.0,
-        green_score: 0.0,
         tag: SurfaceDetailTag::Neutral,
         matched: false,
     };
@@ -116,7 +106,6 @@ struct DetailTexel {
     paint: u8,
     micro_delta: i8,
     micro_rough: u8,
-    macro_sat: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -124,7 +113,6 @@ pub(super) struct MacroSample {
     pub luma: f32,
     pub green: f32,
     pub paint: f32,
-    pub sat: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -282,7 +270,6 @@ impl TextureDetailMap {
         let radius = (gw.max(gh) / 14).clamp(2, 9);
         let macro_luma = separable_wrap_blur_2pass(&luma, gw, gh, radius);
         let macro_green = separable_wrap_blur_2pass(&green, gw, gh, radius);
-        let macro_sat = separable_wrap_blur_2pass(&sat, gw, gh, radius);
 
         let full: Vec<DetailTexel> = (0..count)
             .map(|i| DetailTexel {
@@ -291,7 +278,6 @@ impl TextureDetailMap {
                 paint: quantize_u8(paint[i]),
                 micro_delta: quantize_i8(micro_delta[i] / MICRO_DELTA_RANGE),
                 micro_rough: quantize_u8(micro_rough[i] / MICRO_ROUGH_RANGE),
-                macro_sat: quantize_u8(macro_sat[i]),
             })
             .collect();
 
@@ -310,7 +296,6 @@ impl TextureDetailMap {
                 let mut sum_p = 0.0_f32;
                 let mut sum_md = 0.0_f32;
                 let mut sum_mr = 0.0_f32;
-                let mut sum_ms = 0.0_f32;
                 let mut n = 0.0_f32;
                 for y in y0..y1 {
                     let row = y * gw;
@@ -321,7 +306,6 @@ impl TextureDetailMap {
                         sum_p += f32::from(t.paint);
                         sum_md += f32::from(t.micro_delta);
                         sum_mr += f32::from(t.micro_rough);
-                        sum_ms += f32::from(t.macro_sat);
                         n += 1.0;
                     }
                 }
@@ -331,7 +315,6 @@ impl TextureDetailMap {
                     paint: (sum_p / n).round().clamp(0.0, 255.0) as u8,
                     micro_delta: (sum_md / n).round().clamp(-127.0, 127.0) as i8,
                     micro_rough: (sum_mr / n).round().clamp(0.0, 255.0) as u8,
-                    macro_sat: (sum_ms / n).round().clamp(0.0, 255.0) as u8,
                 });
             }
         }
@@ -361,7 +344,6 @@ impl TextureDetailMap {
             luma: bilerp_u8(|t| t.macro_luma),
             green: bilerp_u8(|t| t.macro_green),
             paint: bilerp_u8(|t| t.paint),
-            sat: bilerp_u8(|t| t.macro_sat),
         }
     }
 
@@ -626,7 +608,7 @@ pub(super) fn evaluate_surface_detail(
     let z_rough = ((micro_s.rough - ref_stats.rough_mean) / ref_stats.rough_std).clamp(-2.0, 2.0);
 
     let mut macro_grip = 1.0_f32;
-    let mut micro_grip = 1.0_f32;
+    let micro_grip: f32;
     let mut rolling_scale = 1.0_f32;
     let mut plowing_scale = 1.0_f32;
     let mut stud_scale = 1.0_f32;
@@ -777,11 +759,6 @@ pub(super) fn evaluate_surface_detail(
         plowing_scale,
         stud_scale,
         lateral_micro_bias: lateral_micro_bias.clamp(-0.25, 0.25),
-        macro_luma: macro_s.luma,
-        micro_delta: micro_s.delta,
-        roughness: micro_s.rough,
-        paint_score: macro_s.paint,
-        green_score: macro_s.green,
         tag,
         matched: true,
     }
@@ -936,7 +913,7 @@ mod tests {
             },
         );
         let paint_dry = evaluate_surface_detail(
-            MacroSample { luma: 0.85, green: 0.0, paint: 0.9, sat: 0.02 },
+            MacroSample { luma: 0.85, green: 0.0, paint: 0.9 },
             MicroSample { delta: 0.0, rough: 0.01 },
             0.0,
             SurfaceKind::Asphalt,
@@ -945,7 +922,7 @@ mod tests {
             &cal,
         );
         let paint_wet = evaluate_surface_detail(
-            MacroSample { luma: 0.85, green: 0.0, paint: 0.9, sat: 0.02 },
+            MacroSample { luma: 0.85, green: 0.0, paint: 0.9 },
             MicroSample { delta: 0.0, rough: 0.01 },
             0.0,
             SurfaceKind::Asphalt,
@@ -957,7 +934,7 @@ mod tests {
         assert!(paint_wet.macro_grip_scale < paint_dry.macro_grip_scale - 0.08);
 
         let rubber_dry = evaluate_surface_detail(
-            MacroSample { luma: 0.21, green: 0.0, paint: 0.0, sat: 0.03 },
+            MacroSample { luma: 0.21, green: 0.0, paint: 0.0 },
             MicroSample { delta: 0.0, rough: 0.03 },
             0.0,
             SurfaceKind::Asphalt,
@@ -966,7 +943,7 @@ mod tests {
             &cal,
         );
         let rubber_wet = evaluate_surface_detail(
-            MacroSample { luma: 0.21, green: 0.0, paint: 0.0, sat: 0.03 },
+            MacroSample { luma: 0.21, green: 0.0, paint: 0.0 },
             MicroSample { delta: 0.0, rough: 0.03 },
             0.0,
             SurfaceKind::Asphalt,
@@ -992,7 +969,7 @@ mod tests {
             },
         );
         let glazed = evaluate_surface_detail(
-            MacroSample { luma: 0.54, green: 0.0, paint: 0.0, sat: 0.04 },
+            MacroSample { luma: 0.54, green: 0.0, paint: 0.0 },
             MicroSample { delta: 0.0, rough: 0.015 },
             0.0,
             SurfaceKind::PackedSnow,
@@ -1009,7 +986,7 @@ mod tests {
     fn green_edge_drops_grip_and_tags_verge() {
         let cal = SurfaceCalibration::default();
         let edge = evaluate_surface_detail(
-            MacroSample { luma: 0.34, green: 0.42, paint: 0.0, sat: 0.35 },
+            MacroSample { luma: 0.34, green: 0.42, paint: 0.0 },
             MicroSample { delta: 0.0, rough: 0.04 },
             0.0,
             SurfaceKind::Gravel,
