@@ -47,6 +47,8 @@ DRIVE_PHYSIQUE = {
     "src/drive/suspension_profile.rs",
     "src/drive/tarmac_hard.rs",
     "src/drive/terrain.rs",
+    "src/drive/grip_overlay.rs",
+    "src/drive/surface_detail.rs",
     "src/drive/tire.rs",
     "src/drive/vehicle.rs",
 }
