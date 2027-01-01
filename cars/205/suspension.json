@@ -4,7 +4,7 @@
   "front": {
     "bump_mm": 150.0,
     "droop_mm": 120.0,
-    "spring_n_per_mm": 36.0,
+    "spring_n_per_mm": 37.0,
     "compression_n_s_per_m": 3800.0,
     "rebound_n_s_per_m": 4600.0,
     "camber_deg": -1.2,
@@ -43,7 +43,7 @@
     ],
     "rack_half_stroke_mm": 74.0,
     "anti_roll": {
-      "outer_diameter_mm": 15.2,
+      "outer_diameter_mm": 16.5,
       "inner_diameter_mm": 0,
       "shear_modulus_gpa": 79,
       "bearing_mm": [
@@ -96,11 +96,11 @@
   "rear": {
     "bump_mm": 155.0,
     "droop_mm": 120.0,
-    "spring_n_per_mm": 40.0,
+    "spring_n_per_mm": 39.0,
     "compression_n_s_per_m": 4100.0,
     "rebound_n_s_per_m": 5000.0,
-    "camber_deg": -1.6,
-    "toe_in_deg": 0.35,
+    "camber_deg": -1.8,
+    "toe_in_deg": 0.42,
     "ball_mm": [
       -76,
       -106,
@@ -135,7 +135,7 @@
     ],
     "rack_half_stroke_mm": 0,
     "anti_roll": {
-      "outer_diameter_mm": 10.8,
+      "outer_diameter_mm": 9.6,
       "inner_diameter_mm": 0,
       "shear_modulus_gpa": 79,
       "bearing_mm": [

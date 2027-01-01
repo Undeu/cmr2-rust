@@ -119,8 +119,8 @@
       "compression_n_s_per_m": 4800.0,
       "rebound_n_s_per_m": 5800.0,
       "bar_diameter_mm": 11.2,
-      "camber_offset_deg": -0.40,
-      "toe_in_offset_deg": 0.15,
+      "camber_offset_deg": -0.20,
+      "toe_in_offset_deg": 0.08,
       "damper": {
         "compression_knee_mps": 0.75,
         "rebound_knee_mps": 1.15,

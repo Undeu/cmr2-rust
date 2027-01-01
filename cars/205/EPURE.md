@@ -16,12 +16,12 @@ Réglage par défaut sur gravier (`Finlande`, `Grèce`, `Australie`, `Kenya`), n
 | Réglage | Avant | Arrière |
 |---|---:|---:|
 | Course compression / détente (mm) | 150 / 120 | 155 / 120 |
-| Ressort au combiné (N/mm) | 36,0 | 40,0 |
+| Ressort au combiné (N/mm) | 37,0 | 39,0 |
 | Compression (N·s/m) | 3 800 | 4 100 |
 | Détente (N·s/m) | 4 600 | 5 000 |
-| Diamètre de barre (mm) | 15,2 | 10,8 |
-| Carrossage statique (°) | −1,20 | −1,60 |
-| Pince statique par roue (°) | +0,05 | +0,35 |
+| Diamètre de barre (mm) | 16,5 | 9,6 |
+| Carrossage statique (°) | −1,20 | −1,80 |
+| Pince statique par roue (°) | +0,05 | +0,42 |
 
 Fenêtre hydraulique terre : `86 mm` (`24 000 N·s/m`, genou `3,2 m/s`), genoux amortisseur `0,90 / 1,55 m/s`, butée compression `24 mm` (`2,8 N/mm²`), butée détente `20 mm` (`3,6 N/mm²`).
 
@@ -36,13 +36,13 @@ Activé automatiquement par `Stage::default_car_setup` (`tarmac_suspension: true
 | Compression (N·s/m) | 4 600 / 4 968 | 4 800 / 5 184 |
 | Détente (N·s/m) | 5 500 / 5 940 | 5 800 / 6 264 |
 | Diamètre de barre (mm) | 19,2 | 11,2 |
-| Cale carrossage asphalte `camber_offset_deg` (°) | −0,20 | −0,40 |
+| Cale carrossage asphalte `camber_offset_deg` (°) | −0,20 | −0,20 |
 | Carrossage statique total à `−24 mm` (°) | −2,07 | −2,63 |
 | Pince statique totale à `−24 mm` (°) | +0,09 | +0,49 |
 
 Fenêtre hydraulique asphalte : `34 mm` (`18 000 N·s/m`) AV et `36 mm` (`20 000 N·s/m`) AR (genou `2,5 m/s`), genoux amortisseur `0,70 / 1,10 m/s` AV et `0,75 / 1,15 m/s` AR, butée compression `20 mm` (`2,8` AV / `2,6` AR N/mm²), butée détente `16 mm` (`3,0 N/mm²`).
 
-Note de signe : dans `src/drive/suspension.rs`, `s.camber` stocke le carrossage négatif en positif et `apply_tarmac_setup` soustrait `camber_offset_deg` ; une valeur négative (`−0,20°` / `−0,40°`) ajoute donc du carrossage négatif.
+Note de signe : dans `src/drive/suspension.rs`, `s.camber` stocke le carrossage négatif en positif et `apply_tarmac_setup` soustrait `camber_offset_deg` ; une valeur négative (`−0,20°` / `−0,20°`) ajoute donc du carrossage négatif. Cale pince arrière `toe_in_offset_deg = +0,08°` pour conserver `+0,49°` total sur asphalte.
 
 ## Moteur et transmission
 
