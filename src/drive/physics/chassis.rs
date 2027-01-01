@@ -11,9 +11,10 @@ use crate::drive::{
     footprint::{Footprint, Profile},
     obstacles::{CarCollider, CarPose, NearbyObstacles},
     powertrain::Powertrain,
+    surface_detail::SurfaceDetail,
     suspension::{Axles, GRAVITY, SuspensionForce, Wheel, WheelPose},
     tarmac_hard,
-    terrain::{Ground, Terrain},
+    terrain::{Ground, SurfaceKind, Terrain},
     tire::{self, TireForces},
 };
 
@@ -60,6 +61,7 @@ struct WheelStep {
     left: Vec3,
     patch: Option<tire::Patch>,
     footprint: Footprint,
+    surface_detail: SurfaceDetail,
 }
 
 struct WheelCoupling {
@@ -77,6 +79,7 @@ struct WheelCoupling {
     normal_speed: f32,
     tire: TireForces,
     footprint: Footprint,
+    surface_detail: SurfaceDetail,
     q_ext: f32,
     centripetal: Vec3,
 }
@@ -802,6 +805,7 @@ impl Car {
                 left: Vec3::ZERO,
                 patch: None,
                 footprint: Footprint::default(),
+                surface_detail: SurfaceDetail::NEUTRAL,
             };
             if let Some(ground) = ground {
                 // Average the terrain normal across the tire patch radius so straddling
@@ -930,6 +934,25 @@ impl Car {
                     let patch_velocity = velocity
                         + omega.cross(step.arm)
                         + (j_hub + omega_q.cross(step.arm - step.hub_arm)) * wheel.speed;
+                    let (detail_center, detail_along, detail_across) = if step.footprint.length_m > 0.0 {
+                        (
+                            center + step.arm,
+                            step.forward * (0.5 * step.footprint.length_m),
+                            step.left * (0.5 * step.footprint.width_m),
+                        )
+                    } else {
+                        (center + step.arm, step.forward * 0.08, step.left * 0.08)
+                    };
+                    let surface_detail = terrain.sample_surface_detail(
+                        detail_center,
+                        detail_along,
+                        detail_across,
+                        patch_velocity,
+                        SurfaceKind::from_id(ground.surface),
+                        self.surface_wetness,
+                        self.tires,
+                    );
+                    step.surface_detail = surface_detail;
                     let speed = vec2(
                         patch_velocity.dot(step.forward),
                         patch_velocity.dot(step.left),
@@ -940,6 +963,7 @@ impl Car {
                             self.tires,
                             self.surface_wetness,
                         )
+                        .with_modulation(surface_detail.modulation())
                         .scaled_grip(self.damage.tire_grip_scale),
                         speed,
                         chassis_response: vec2(
@@ -1072,6 +1096,7 @@ impl Car {
                 left,
                 patch,
                 footprint,
+                surface_detail,
             } = step;
             over_terrain |= ground.is_some();
             let mut tire_force = Vec3::ZERO;
@@ -1098,8 +1123,14 @@ impl Car {
                 if i < 2 {
                     let (pivot, axis) = strut.steering_axis(wheel.travel, self.steering);
                     let lever = arm - body_rotation * (pivot - axles.center_of_mass);
+                    let micro_speed_gain = (patch.speed.length() / 10.0).clamp(0.0, 1.0);
+                    let micro_load_gain = (load / 3500.0).clamp(0.0, 1.5);
                     self.steering_road_torque += (body_rotation * axis)
-                        .dot(lever.cross(tire_force) + normal * tire.aligning_moment);
+                        .dot(lever.cross(tire_force) + normal * tire.aligning_moment)
+                        + surface_detail.lateral_micro_bias
+                            * 7.5
+                            * micro_speed_gain
+                            * micro_load_gain;
                 }
                 audio = TireContact {
                     slip_speed: tire.slip_speed,
@@ -1160,6 +1191,7 @@ impl Car {
                 normal_speed,
                 tire,
                 footprint,
+                surface_detail,
                 q_ext,
                 centripetal: omega.cross(omega.cross(hub_arm)),
             });
@@ -1293,6 +1325,7 @@ impl Car {
                 stop_force: bump_stop_force - c.suspension.top_out + stop_force,
                 tire: c.tire,
                 footprint: c.footprint,
+                surface_detail: c.surface_detail,
             };
         }
         self.ackermann_percent = axles.ackermann_percent([

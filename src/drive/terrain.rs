@@ -271,6 +271,41 @@ impl Terrain {
         self.road_cables = cables;
     }
 
+    pub fn init_ground_colors(
+        &mut self,
+        materials: &[super::stage_model::GroundMaterial],
+    ) -> Result<()> {
+        let mut colors = super::ground_color::GroundColors::new(materials)?;
+        colors.calibrate_surface_references(|pt| {
+            self.ground(pt.xz(), pt.y)
+                .map(|g| SurfaceKind::from_id(g.surface))
+        });
+        self.ground_colors = colors;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_surface_detail(
+        &self,
+        patch_center: Vec3,
+        along: Vec3,
+        across: Vec3,
+        world_velocity: Vec3,
+        surface_kind: SurfaceKind,
+        wetness: f32,
+        tires: super::Tires,
+    ) -> super::surface_detail::SurfaceDetail {
+        self.ground_colors.sample_surface_detail(
+            patch_center,
+            along,
+            across,
+            world_velocity,
+            surface_kind,
+            wetness,
+            tires,
+        )
+    }
+
     pub fn add_face(&mut self, vertices: [Vec3; 3], surface: u16) {
         let start = self.vertices.len();
         self.vertices.extend(vertices);

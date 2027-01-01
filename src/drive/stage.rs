@@ -11,7 +11,7 @@ use crate::frontend::{RaceOverlay, RaceResult};
 use crate::gamepad::Gamepads;
 use crate::{Result, archive, collision_mesh, decode};
 use super::{
-    DEFAULT_CAR, championship_calendar, damage, drive, frame_log, ground_color, map_sdk,
+    DEFAULT_CAR, championship_calendar, damage, drive, frame_log, map_sdk,
     obstacles, panels, physics, route, scene, setup, stage_model, terrain, vehicle,
 };
 use obstacles::Obstacles;
@@ -583,7 +583,7 @@ impl DriveData {
         let sound = package.audio();
         let mut stage = self.stage;
         let mut terrain = self.terrain;
-        terrain.ground_colors = ground_color::GroundColors::new(&stage.ground)?;
+        terrain.init_ground_colors(&stage.ground)?;
         let props = std::mem::take(&mut stage.props);
         let cockpit_stem = package.vehicle.cockpit_stem();
         let body_y_offset = package.vehicle.body_visual_y_offset();

@@ -69,6 +69,9 @@ pub(super) fn step_race_physics(
     profile_path: Option<&Path>,
     tire_profile_path: Option<&PathBuf>,
 ) -> PhysicsStepOutput {
+    if is_key_pressed(KeyCode::F2) {
+        session.dev.grip_overlay.cycle();
+    }
     if is_key_pressed(KeyCode::F5) {
         session.dev.damage_overlay = !session.dev.damage_overlay;
     }
@@ -924,6 +927,7 @@ pub(super) fn render_race_frame(
         &mut session.sim.previous_car,
         &mut render_car,
         &mut session.sim.live_tuning,
+        &mut session.dev.grip_overlay,
         &mut review::ReviewFrameCamera {
             camera_eye: &mut camera_eye,
             target: &mut target,
@@ -1114,7 +1118,14 @@ pub(super) fn render_race_frame(
                 development::draw_frametime_graph(&session.dev.frametime_history);
             }
         }
+        if session.dev.grip_overlay.is_active() && matches!(signal, RaceInput::Run) {
+            session
+                .dev
+                .grip_overlay
+                .draw(&camera, &render_car, &session.terrain);
+        }
         if session.dev.damage_overlay
+            && !session.dev.grip_overlay.is_active()
             && matches!(signal, RaceInput::Run)
             && session.replay.finish.is_none()
             && !session.sim.live_tuning.is_open()

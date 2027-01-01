@@ -154,6 +154,7 @@ pub(super) struct SuspensionContact {
     pub stop_force: f32,
     pub tire: TireForces,
     pub footprint: Footprint,
+    pub surface_detail: super::surface_detail::SurfaceDetail,
 }
 
 #[derive(Clone, Copy, Default)]

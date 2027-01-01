@@ -311,10 +311,33 @@ pub(super) const fn surface_properties(kind: SurfaceKind) -> SurfaceProperties {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SurfaceModulation {
+    pub grip_scale: f32,
+    pub rolling_resistance_scale: f32,
+    pub plowing_scale: f32,
+    pub stud_scale: f32,
+}
+
+impl SurfaceModulation {
+    pub const NEUTRAL: Self = Self {
+        grip_scale: 1.0,
+        rolling_resistance_scale: 1.0,
+        plowing_scale: 1.0,
+        stud_scale: 1.0,
+    };
+}
+
+impl Default for SurfaceModulation {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Surface {
     grip: f32,
-    grip_scale: f32,
+    modulation: SurfaceModulation,
     plowing: f32,
     tread_shear: f32,
     grass: bool,
@@ -437,7 +460,7 @@ impl Surface {
         };
         Self {
             grip: props.base_grip * tread * wet_scale,
-            grip_scale: 1.0,
+            modulation: SurfaceModulation::NEUTRAL,
             dry_asphalt_curve: props.dry_asphalt_eligible && tires == Tires::DryTarmac && w < 0.05,
             plowing: props.plowing,
             tread_shear,
@@ -457,7 +480,20 @@ impl Surface {
     pub fn scaled_grip(mut self, scale: f32) -> Self {
         self.grip *= scale;
         self.stud_peak *= scale;
-        self.grip_scale *= scale;
+        self.modulation.grip_scale *= scale;
+        self
+    }
+
+    pub fn with_modulation(mut self, m: SurfaceModulation) -> Self {
+        self.grip *= m.grip_scale;
+        self.stud_peak *= m.grip_scale * m.stud_scale;
+        self.plowing *= m.plowing_scale;
+        self.tread_shear *= m.plowing_scale;
+        self.rolling_resistance_scale *= m.rolling_resistance_scale;
+        self.modulation.grip_scale *= m.grip_scale;
+        self.modulation.rolling_resistance_scale *= m.rolling_resistance_scale;
+        self.modulation.plowing_scale *= m.plowing_scale;
+        self.modulation.stud_scale *= m.stud_scale;
         self
     }
 
@@ -654,10 +690,10 @@ impl Patch {
         if footprint.length_m == 0.0 {
             return self.solve(wheel, rotation);
         }
-        let grip_scale = self.surface.grip_scale;
+        let modulation = self.surface.modulation;
         let shares = footprint.surfaces.as_slice();
         if let [(id, _)] = shares {
-            self.surface = Surface::from_id_wet(*id, tires, wetness).scaled_grip(grip_scale);
+            self.surface = Surface::from_id_wet(*id, tires, wetness).with_modulation(modulation);
         }
         if shares.len() <= 1 {
             return self.solve(wheel, rotation);
@@ -665,7 +701,7 @@ impl Patch {
         let mut surfaces = [(self.surface, 0.0); MAX_SURFACES];
         for (surface, &(id, weight)) in surfaces.iter_mut().zip(shares) {
             *surface = (
-                Surface::from_id_wet(id, tires, wetness).scaled_grip(grip_scale),
+                Surface::from_id_wet(id, tires, wetness).with_modulation(modulation),
                 weight,
             );
         }

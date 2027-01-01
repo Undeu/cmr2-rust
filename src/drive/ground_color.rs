@@ -8,7 +8,16 @@ use crate::gfx::{Color, Image};
 #[cfg(test)]
 use crate::gfx::{BLUE, RED};
 
-use super::stage_model::GroundMaterial;
+use super::{
+    Tires,
+    physics::STEP,
+    stage_model::GroundMaterial,
+    surface_detail::{
+        CalibrationBuilder, MicroSample, SurfaceCalibration, SurfaceDetail, TextureDetailMap,
+        evaluate_surface_detail,
+    },
+    terrain::SurfaceKind,
+};
 
 const CELL_SIZE: f32 = 16.0;
 const MIP_MAX_DIM: usize = 32;
@@ -152,6 +161,8 @@ struct GroundFace {
 #[derive(Default)]
 pub(super) struct GroundColors {
     textures: Vec<DownsampledTexture>,
+    details: Vec<Option<TextureDetailMap>>,
+    calibration: SurfaceCalibration,
     faces: Vec<GroundFace>,
     cells: HashMap<IVec2, Vec<usize>>,
 }
@@ -225,8 +236,10 @@ impl GroundColors {
             let Some(tex) = DownsampledTexture::from_rgba(width, height, &pixels) else {
                 continue;
             };
+            let detail = TextureDetailMap::from_rgba(width, height, &pixels);
             let tex_idx = result.textures.len();
             result.textures.push(tex);
+            result.details.push(detail);
             for triangle in material.vertices.chunks_exact(3) {
                 result.insert_face(
                     std::array::from_fn(|i| triangle[i].position),
@@ -261,7 +274,133 @@ impl GroundColors {
     fn insert(&mut self, points: [Vec3; 3], color: Color) {
         let tex_idx = self.textures.len();
         self.textures.push(DownsampledTexture::from_solid_color(color));
+        self.details.push(None);
         self.insert_face(points, [Vec2::ZERO; 3], tex_idx);
+    }
+
+    pub fn calibrate_surface_references(&mut self, surface_at: impl Fn(Vec3) -> Option<SurfaceKind>) {
+        let mut builder = CalibrationBuilder::default();
+        for face in &self.faces {
+            let Some(Some(detail)) = self.details.get(face.tex_idx) else {
+                continue;
+            };
+            let [a, b, c] = face.positions;
+            let cross = (b - a).cross(c - a);
+            let double_area = cross.length();
+            if double_area < 2e-4 || (cross.y / double_area).abs() <= 0.7 {
+                continue;
+            }
+            let centroid = (a + b + c) / 3.0;
+            let Some(kind) = surface_at(centroid) else {
+                continue;
+            };
+            let uv = (face.uvs[0] + face.uvs[1] + face.uvs[2]) / 3.0;
+            let macro_s = detail.sample_macro(uv);
+            let micro_s = detail.sample_micro(uv, 0.5);
+            builder.add(kind, macro_s.luma, micro_s.rough, double_area * 0.5);
+        }
+        self.calibration = builder.build();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_surface_detail(
+        &self,
+        patch_center: Vec3,
+        along: Vec3,
+        across: Vec3,
+        world_velocity: Vec3,
+        surface_kind: SurfaceKind,
+        wetness: f32,
+        tires: Tires,
+    ) -> SurfaceDetail {
+        let Some(indices) = self.cells.get(&cell(patch_center.xz())) else {
+            return SurfaceDetail::NEUTRAL;
+        };
+        let mut best: Option<(usize, Vec2, Vec2, Vec2, Vec2)> = None;
+        let mut gap = VERTICAL_GAP_MAX_M;
+        let pt_xz = patch_center.xz();
+        let step_xz = world_velocity.xz() * STEP;
+        for &index in indices {
+            let face = &self.faces[index];
+            let [a, b, c] = face.positions;
+            let ab = b - a;
+            let ac = c - a;
+            let area = ab.xz().perp_dot(ac.xz());
+            if area.abs() < 0.000001 {
+                continue;
+            }
+            let relative = pt_xz - a.xz();
+            let u = relative.perp_dot(ac.xz()) / area;
+            let v = ab.xz().perp_dot(relative) / area;
+            if u < -0.00001 || v < -0.00001 || u + v > 1.00001 {
+                continue;
+            }
+            let distance = (a.y + u * ab.y + v * ac.y - patch_center.y).abs();
+            if distance < gap {
+                gap = distance;
+                let w0 = (1.0 - u - v).clamp(0.0, 1.0);
+                let uv_c = face.uvs[0] * w0
+                    + face.uvs[1] * u.clamp(0.0, 1.0)
+                    + face.uvs[2] * v.clamp(0.0, 1.0);
+                let duv_b = face.uvs[1] - face.uvs[0];
+                let duv_c = face.uvs[2] - face.uvs[0];
+                let ab_xz = ab.xz();
+                let ac_xz = ac.xz();
+                let proj = |d: Vec2| {
+                    let du = d.perp_dot(ac_xz) / area;
+                    let dv = ab_xz.perp_dot(d) / area;
+                    let v = duv_b * du + duv_c * dv;
+                    if v.length_squared() > 0.25 * 0.25 {
+                        v.normalize_or_zero() * 0.25
+                    } else {
+                        v
+                    }
+                };
+                best = Some((
+                    face.tex_idx,
+                    uv_c,
+                    proj(along.xz()),
+                    proj(across.xz()),
+                    proj(step_xz),
+                ));
+            }
+        }
+        let Some((tex_idx, uv_c, duv_along, duv_across, duv_step)) = best else {
+            return SurfaceDetail::NEUTRAL;
+        };
+        let Some(Some(detail)) = self.details.get(tex_idx) else {
+            return SurfaceDetail::NEUTRAL;
+        };
+
+        let step_texels = (duv_step * detail.dims()).length();
+        let mip_blend = ((step_texels - 1.2) / 3.0).clamp(0.0, 1.0);
+
+        let mut macro_s = detail.sample_macro(uv_c);
+        let p_left = detail.sample_macro(uv_c + duv_across * 0.5).paint;
+        let p_right = detail.sample_macro(uv_c - duv_across * 0.5).paint;
+        macro_s.paint = macro_s.paint.max(p_left).max(p_right);
+
+        let c0 = detail.sample_micro(uv_c, mip_blend);
+        let sweep = duv_along + duv_step * 0.5;
+        let f_pos = detail.sample_micro(uv_c + sweep, mip_blend);
+        let f_neg = detail.sample_micro(uv_c - sweep, mip_blend);
+        let l_pos = detail.sample_micro(uv_c + duv_across, mip_blend);
+        let l_neg = detail.sample_micro(uv_c - duv_across, mip_blend);
+        let micro_s = MicroSample {
+            delta: 0.36 * c0.delta + 0.16 * (f_pos.delta + f_neg.delta + l_pos.delta + l_neg.delta),
+            rough: 0.36 * c0.rough + 0.16 * (f_pos.rough + f_neg.rough + l_pos.rough + l_neg.rough),
+        };
+        let lateral_micro_bias = (l_pos.delta - l_neg.delta) * (1.0 - 0.5 * mip_blend);
+
+        evaluate_surface_detail(
+            macro_s,
+            micro_s,
+            lateral_micro_bias,
+            surface_kind,
+            wetness,
+            tires,
+            &self.calibration,
+        )
     }
 
     pub fn at(&self, point: Vec3) -> Option<Color> {

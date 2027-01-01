@@ -13,6 +13,7 @@ mod engine_audio;
 mod exhaust;
 mod footprint;
 mod frame_log;
+mod grip_overlay;
 mod ground_color;
 mod live_tuning;
 pub(crate) mod map_sdk;
@@ -32,6 +33,7 @@ mod scene;
 mod setup;
 mod smoke_atlas;
 mod stage_model;
+mod surface_detail;
 mod suspension;
 mod suspension_profile;
 mod tarmac_hard;
@@ -405,6 +407,7 @@ async fn drive(
                 && std::env::var_os("CMR2_DEV_GEOMETRY").is_some(),
             frametime_history: development::FrametimeHistory::default(),
             damage_overlay: true,
+            grip_overlay: grip_overlay::GripOverlayState::default(),
             harnesses,
             #[cfg(not(feature = "demo"))]
             map_review,

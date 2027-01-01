@@ -6,8 +6,8 @@ use glam::Vec3Swizzles;
 
 use super::{
     PersistentCarState, Stage, camera, damage, development, effects, engine_audio, exhaust,
-    frame_log, live_tuning, map_sdk, obstacles, physics, props, replay, review, route, scene,
-    setup, terrain,
+    frame_log, grip_overlay, live_tuning, map_sdk, obstacles, physics, props, replay, review,
+    route, scene, setup, terrain,
 };
 use engine_audio::{CarAudio, EngineAudio};
 use exhaust::Exhaust;
@@ -189,6 +189,7 @@ pub(super) struct DevState {
     pub(super) development_mode: bool,
     pub(super) frametime_history: development::FrametimeHistory,
     pub(super) damage_overlay: bool,
+    pub(super) grip_overlay: grip_overlay::GripOverlayState,
     pub(super) harnesses: review::ReviewHarnesses,
     #[cfg(not(feature = "demo"))]
     pub(super) map_review: Option<map_sdk::MapReview>,

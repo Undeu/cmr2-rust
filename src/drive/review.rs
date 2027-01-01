@@ -4,8 +4,8 @@ use std::time::Instant;
 use crate::gfx::*;
 
 use super::{
-    Stage, atmosphere, camera, effects, live_tuning, obstacles, physics, props::Prop, scene::Scene,
-    suspension, terrain::Terrain,
+    Stage, atmosphere, camera, effects, grip_overlay, live_tuning, obstacles, physics,
+    props::Prop, scene::Scene, suspension, terrain::Terrain,
 };
 
 #[cfg(not(feature = "demo"))]
@@ -79,6 +79,10 @@ pub(super) struct ReviewHarnesses {
     setup_dir: Option<PathBuf>,
     #[cfg(not(feature = "demo"))]
     setup_step: u32,
+    #[cfg(not(feature = "demo"))]
+    grip_dir: Option<PathBuf>,
+    #[cfg(not(feature = "demo"))]
+    grip_step: u32,
     perf_bench_frames: Option<u32>,
     perf_bench_idx: u32,
     perf_frame_ms: Vec<f64>,
@@ -188,6 +192,15 @@ impl ReviewHarnesses {
             }
             dir
         };
+        #[cfg(not(feature = "demo"))]
+        let grip_dir = {
+            let dir = std::env::var_os("CMR2_GRIP_REVIEW").map(PathBuf::from);
+            if let Some(d) = &dir {
+                let _ = std::fs::create_dir_all(d);
+                request_new_screen_size(1280.0, 720.0);
+            }
+            dir
+        };
         let perf_bench_cam = std::env::var("CMR2_BENCH_CAMERA")
             .ok()
             .map(|s| s.trim().to_ascii_lowercase());
@@ -254,6 +267,10 @@ impl ReviewHarnesses {
             setup_dir,
             #[cfg(not(feature = "demo"))]
             setup_step: 0,
+            #[cfg(not(feature = "demo"))]
+            grip_dir,
+            #[cfg(not(feature = "demo"))]
+            grip_step: 0,
             perf_bench_frames,
             perf_bench_idx: 0,
             perf_frame_ms: Vec::new(),
@@ -278,6 +295,7 @@ impl ReviewHarnesses {
                 || self.lights_dir.is_some()
                 || self.retro_dir.is_some()
                 || self.setup_dir.is_some()
+                || self.grip_dir.is_some()
         }
         #[cfg(feature = "demo")]
         {
@@ -347,11 +365,59 @@ impl ReviewHarnesses {
         previous_car: &mut physics::Car,
         render_car: &mut physics::Car,
         live_tuning: &mut live_tuning::LiveTuningState,
+        grip_overlay: &mut grip_overlay::GripOverlayState,
         cam: &mut ReviewFrameCamera<'_>,
     ) -> ReviewFrameOverrides {
         #[allow(unused_mut)]
         let mut overrides = ReviewFrameOverrides::default();
-        let _ = &live_tuning;
+        let _ = (&live_tuning, &grip_overlay);
+        #[cfg(not(feature = "demo"))]
+        if self.grip_dir.is_some() {
+            // Roll forward cleanly for a few ticks on the first shot so the micro sparklines
+            // show genuine texture variation instead of flat 1.000 lines.
+            if self.grip_step == 0 {
+                let fwd_ctrl = physics::Controls {
+                    accelerate: 0.55,
+                    ..physics::Controls::default()
+                };
+                grip_overlay.mode = grip_overlay::GripOverlayMode::Total;
+                for _ in 0..90 {
+                    let _ = car.step(
+                        fwd_ctrl,
+                        terrain,
+                        obstacles.at(obstacles::BillboardBasis::new(Vec3::Z)),
+                        &scene.collider,
+                        scene.axles,
+                    );
+                    grip_overlay.push_sample(car);
+                }
+                *previous_car = *car;
+            }
+            let shot = self.grip_step / 2;
+            grip_overlay.mode = match shot {
+                0 => grip_overlay::GripOverlayMode::Total,
+                1 => grip_overlay::GripOverlayMode::Macro,
+                _ => grip_overlay::GripOverlayMode::Micro,
+            };
+            *render_car = *car;
+            let fwd = car.forward();
+            let fwd3 = vec3(fwd.x, 0.0, fwd.y);
+            let dist_back = if shot >= 2 { 5.4 } else { 7.6 };
+            let height = if shot >= 2 { 4.2 } else { 5.1 };
+            let look_ahead = if shot >= 2 { 3.8 } else { 6.5 };
+            let mut eye = car.position - fwd3 * dist_back + Vec3::Y * height;
+            if let Some(g) = terrain.ground(eye.xz(), car.position.y) {
+                eye.y = eye.y.max(g.height + 1.5);
+            }
+            *cam.camera_eye = eye;
+            *cam.target = car.position + fwd3 * look_ahead + Vec3::Y * 0.2;
+            *cam.up = Vec3::Y;
+            *cam.fovy = 52.0_f32.to_radians();
+            *cam.z_near = 0.2;
+            *cam.view_forward = (*cam.target - *cam.camera_eye).normalize_or_zero();
+            *cam.cockpit_view = false;
+            *cam.mirrors_enabled = false;
+        }
         #[cfg(not(feature = "demo"))]
         if self.setup_dir.is_some() {
             let shot = self.setup_step / 2;
@@ -1491,6 +1557,24 @@ impl ReviewHarnesses {
                 }
             }
             self.retro_step += 1;
+            return false;
+        }
+        #[cfg(not(feature = "demo"))]
+        if let Some(dir) = &self.grip_dir {
+            if self.grip_step % 2 == 1 {
+                let shot = self.grip_step / 2;
+                let name = match shot {
+                    0 => "01-total.png",
+                    1 => "02-macro.png",
+                    _ => "03-micro.png",
+                };
+                get_screen_data().export_png(&dir.join(name).to_string_lossy());
+                eprintln!("[GRIP_REVIEW] captured {name} (shot={shot})");
+                if shot >= 2 {
+                    return true;
+                }
+            }
+            self.grip_step += 1;
             return false;
         }
         #[cfg(not(feature = "demo"))]
