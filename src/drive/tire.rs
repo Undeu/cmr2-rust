@@ -39,6 +39,10 @@ fn stud_bite(slip_speed: f32) -> f32 {
     rise * decay
 }
 
+fn default_rolling_resistance_scale() -> f32 {
+    1.0
+}
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub(super) struct SurfaceProperties {
     #[allow(dead_code)]

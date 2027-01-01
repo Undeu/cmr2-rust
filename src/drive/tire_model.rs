@@ -699,7 +699,7 @@ pub(super) fn resolve_interaction(
     let dry_asphalt_curve = surf.dry_asphalt_eligible && tires == Tires::DryTarmac && w < 0.05;
 
     // Resolve SCTM compound curve, tread stiffness, relaxation, braking gain, and rolling drag.
-    let mut compound = CompoundParams::BASE;
+    let compound;
     let mut lateral_stiffness_scale = BASE_LATERAL_STIFFNESS_SCALE * spec.tread_stiffness_scale;
     let mut relaxation_scale = 1.0_f32;
     let mut rolling_resistance_scale = surf.rolling_resistance_scale;
