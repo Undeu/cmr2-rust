@@ -1,13 +1,13 @@
-# Peugeot 205 Turbo 16 Evo 2 · Épure des suspensions
+# Peugeot 205 Turbo 16 Evo 1 · Épure des suspensions
 
-Le profil représente une Peugeot 205 Turbo 16 Évolution 2 (Groupe B, homologation FIA B-262) en configuration terre et kit asphalte. Le modèle 3D, le cockpit, les feux/échappement et la banque sonore proviennent de l’installation PC de Colin McRae Rally 2.0 (`205a1N.c3d`, `205a5.c3d`, `205.cin`, `Sounds/Car/205.bfl`).
+Le profil représente une Peugeot 205 Turbo 16 Évolution 1 (Groupe B, homologation FIA B-262, spécification 1985, livrée Shell n° 2 `716 EXC 75` du châssis C11 au Monte-Carlo 1985) en configuration terre et kit asphalte. Le modèle 3D, le cockpit, les feux/échappement et la banque sonore proviennent de l’installation PC de Colin McRae Rally 2.0 (`205a1N.c3d`, `205a5.c3d`, `205.cin`, `Sounds/Car/205.bfl`).
 
 ## Architecture et cotes
 
 - **Double triangulation avant et arrière.** Contrairement aux WRC MacPherson, la 205 T16 utilise une double triangulation (`upper_arm`) aux quatre coins avec combinés ressort-amortisseur repris sur le triangle inférieur (`damper_on_upper_arm: false`), barres antiroulis AV/AR, biellettes de direction à l’avant et biellette de pince fixe à l’arrière. Les ancrages dans `suspension.json` sont des estimations, pas des relevés d’usine.
 - **Nœuds C3D et ouvrants.** Roues `[1, 2, 3, 4]` (AVG, AVD, ARG, ARD). Le nœud 13 (`ap5ligbr`, 18 triangles d’overlays lumineux) est masqué. Mapping explicite dans `car.json` (`panels.nodes`) : `carrosserie_09` → `hood`, `carrosserie_12` → `rear_wing` (évite de classer à tort les petits éléments `carrosserie_10` et `carrosserie_11` en pare-chocs arrière et hayon).
 - **Fond plat et échappement.** Les 8 faces `ap5glodf` du plancher sur le nœud 8 sont remplacées dans `src/car/quirks.rs` (`trim_205_undertray`) par un fond plat à 14 sections avec échancrures de roues et UV dans la bande opaque sombre (`u ∈ [0,43 ; 0,57]`, `raw_v ∈ [0,32 ; 0,68]`). La face 98 du nœud 5 (`ap5dbodf`) utilise la découpe alpha pour la sortie d’échappement centrale.
-- **Dimensions au neutre.** Empattement 2 540 mm, voies AV 1 440 mm / AR 1 450 mm, rayons de roue 315 mm, masse 910 kg (43 % AV / 57 % AR — moteur central arrière), hauteur du centre de gravité suspendu 410 mm, `body_offset_m = 0,09`.
+- **Dimensions au neutre.** Empattement 2 540 mm, voies AV 1 440 mm / AR 1 450 mm, rayons de roue 315 mm, masse 940 kg (45 % AV / 55 % AR — moteur central arrière), hauteur du centre de gravité suspendu 420 mm, appui aérodynamique `35 / 95 N` à 150 km/h (`SCx = 0,68 m²`), `body_offset_m = 0,09`.
 
 ## Réglage terre · cran central
 
@@ -16,10 +16,10 @@ Réglage par défaut sur gravier (`Finlande`, `Grèce`, `Australie`, `Kenya`), n
 | Réglage | Avant | Arrière |
 |---|---:|---:|
 | Course compression / détente (mm) | 150 / 120 | 155 / 120 |
-| Ressort au combiné (N/mm) | 39,0 | 55,0 |
-| Compression (N·s/m) | 3 800 | 5 000 |
-| Détente (N·s/m) | 5 300 | 7 000 |
-| Diamètre de barre (mm) | 13,8 | 13,0 |
+| Ressort au combiné (N/mm) | 42,0 | 55,0 |
+| Compression (N·s/m) | 4 000 | 5 000 |
+| Détente (N·s/m) | 5 600 | 7 000 |
+| Diamètre de barre (mm) | 14,0 | 13,0 |
 | Carrossage statique (°) | −1,40 | −1,50 |
 | Pince statique par roue (°) | 0,00 | +0,25 |
 
@@ -32,10 +32,10 @@ Activé automatiquement par `Stage::default_car_setup` (`tarmac_suspension: true
 | Réglage (base / effectif à `−44 mm`) | Avant | Arrière |
 |---|---:|---:|
 | Course compression / détente (mm) | 116 / 42 | 118 / 44 |
-| Ressort au combiné (N/mm) | 60,0 / 75,0 | 88,0 / 110,0 |
-| Compression (N·s/m) | 5 100 / 5 702 | 6 800 / 7 602 |
-| Détente (N·s/m) | 7 200 / 8 050 | 9 600 / 10 733 |
-| Diamètre de barre (mm) | 16,8 | 14,2 |
+| Ressort au combiné (N/mm) | 64,0 / 80,0 | 88,0 / 110,0 |
+| Compression (N·s/m) | 5 400 / 6 037 | 6 800 / 7 602 |
+| Détente (N·s/m) | 7 600 / 8 497 | 9 600 / 10 733 |
+| Diamètre de barre (mm) | 17,0 | 14,2 |
 | Cale carrossage asphalte `camber_offset_deg` (°) | −0,35 | −0,15 |
 | Carrossage statique total à `−44 mm` (°) | −3,05 | −2,98 |
 | Pince statique totale à `−44 mm` (°) | −0,09 | +0,26 |
@@ -46,10 +46,10 @@ Note de signe : dans `src/drive/suspension.rs`, `s.camber` stocke le carrossage 
 
 ## Moteur et transmission
 
-- **Moteur.** XU8T 4 cylindres en ligne 1,8 L DOHC 16v turbo Groupe B Évo 2 (~495 ch à 7 600 tr/min, couple maximal 510 N·m à 5 700 tr/min, ralenti 1 300 tr/min, rupteur 8 500 tr/min, `turbo_spool_s = 0,34`, `turbo_decay_s = 0,30`, anti-lag `recirc_bypass`).
-- **Transmission terre.** Intégrale permanente centrale-arrière (`awd`, **34 % AV / 66 % AR**, `max_lock_nm: 210`, `base_pressure: 0,18`, `throttle_gain: 0,52`, `brake_release: 0,45`, sans débrayage au frein à main). Boîte 5 rapports `2,85 / 2,02 / 1,54 / 1,22 / 0,98`, rapport final `5,10` (~202 km/h à 8 500 tr/min en Finlande), différentiels AV `[20, 0.22, 0.04]` / AR `[42, 0.32, 0.09]`.
-- **Transmission asphalte.** Intégrale permanente (**36 % AV / 64 % AR** via `tarmac_centre_differential`, `max_lock_nm: 145`, `base_pressure: 0,10`, `throttle_gain: 0,38`, `brake_release: 0,70`). Boîte courte 5 rapports `2,62 / 1,92 / 1,50 / 1,21 / 0,99`, rapport final `5,35` (~181 km/h en France à `gearing = −20`, ~172 km/h en Italie à `gearing = −25`), différentiels AV `[16, 0.26, 0.03]` / AR `[44, 0.36, 0.12]`.
-- **Freinage.** `brake_torque_nm = 2 700`, répartition AV `55 %` (terre) / `61 %` (asphalte via `tarmac_front_brake_share`), frein à main `1 650 N·m`.
+- **Moteur.** XU8T 4 cylindres en ligne 1,8 L DOHC 16v turbo KKK K26 + DPV Groupe B Évo 1 (~366 ch à 7 600 tr/min, couple maximal 450 N·m à 5 300 tr/min, ralenti 1 250 tr/min, rupteur 8 200 tr/min, `turbo_spool_s = 0,30`, `turbo_decay_s = 0,28`, anti-lag `recirc_bypass`).
+- **Transmission terre.** Intégrale permanente centrale-arrière (`awd`, **34 % AV / 66 % AR**, `max_lock_nm: 210`, `base_pressure: 0,18`, `throttle_gain: 0,52`, `brake_release: 0,45`, sans débrayage au frein à main). Boîte 5 rapports `2,85 / 2,02 / 1,54 / 1,22 / 0,98`, rapport final `5,10` (~195 km/h à 8 200 tr/min au neutre), différentiels AV `[20, 0.22, 0.04]` / AR `[42, 0.32, 0.09]`, embrayage `680 N·m`.
+- **Transmission asphalte.** Intégrale permanente (**36 % AV / 64 % AR** via `tarmac_centre_differential`, `max_lock_nm: 145`, `base_pressure: 0,10`, `throttle_gain: 0,38`, `brake_release: 0,70`). Boîte courte 5 rapports `2,62 / 1,92 / 1,50 / 1,21 / 0,99`, rapport final `5,35` (~174 km/h en France à `gearing = −20`, ~166 km/h en Italie à `gearing = −25`), différentiels AV `[16, 0.26, 0.03]` / AR `[44, 0.36, 0.12]`.
+- **Freinage.** `brake_torque_nm = 2 500`, répartition AV `55 %` (terre) / `61 %` (asphalte via `tarmac_front_brake_share`), frein à main `1 650 N·m`.
 
 ## Résultats de la cinématique
 

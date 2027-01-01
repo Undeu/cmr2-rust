@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "name": "Peugeot 205 Turbo 16 Evo 2",
+  "name": "Peugeot 205 Turbo 16 Evo 1",
   "model": {
     "type": "installed",
     "stem": "205a1",
@@ -63,17 +63,17 @@
     ]
   },
   "chassis": {
-    "mass_kg": 910,
-    "front_weight_share": 0.43,
+    "mass_kg": 940,
+    "front_weight_share": 0.45,
     "unsprung_kg": [
       30,
       33
     ],
-    "center_height_m": 0.41,
+    "center_height_m": 0.42,
     "inertia_kg_m2": [
-      1080,
-      1280,
-      390
+      1135,
+      1335,
+      405
     ],
     "wheel_radius_m": [
       0.315,
@@ -84,20 +84,20 @@
       1.12
     ],
     "aero_n_at_150_kmh": [
-      220,
-      420
+      35,
+      95
     ],
-    "drag_area_m2": 0.86,
+    "drag_area_m2": 0.68,
     "steering_compliance_scale": 0.72
   },
   "tarmac_suspension": [
     {
       "bump_mm": 116.0,
       "droop_mm": 42.0,
-      "spring_n_per_mm": 60.0,
-      "compression_n_s_per_m": 5100.0,
-      "rebound_n_s_per_m": 7200.0,
-      "bar_diameter_mm": 16.8,
+      "spring_n_per_mm": 64.0,
+      "compression_n_s_per_m": 5400.0,
+      "rebound_n_s_per_m": 7600.0,
+      "bar_diameter_mm": 17.0,
       "camber_offset_deg": -0.35,
       "toe_in_offset_deg": -0.08,
       "damper": {
@@ -135,26 +135,27 @@
     }
   ],
   "engine": {
-    "idle_rpm": 1300,
-    "redline_rpm": 8500,
-    "inertia_kg_m2": 0.16,
+    "idle_rpm": 1250,
+    "redline_rpm": 8200,
+    "inertia_kg_m2": 0.17,
     "turbo": true,
-    "turbo_spool_s": 0.34,
-    "turbo_decay_s": 0.30,
+    "turbo_spool_s": 0.30,
+    "turbo_decay_s": 0.28,
     "anti_lag": {
       "mode": "recirc_bypass"
     },
     "torque_nm": [
       [0, 0],
-      [1300, 105],
-      [2200, 145],
-      [3200, 215],
-      [4200, 355],
-      [5000, 475],
-      [5700, 510],
-      [6700, 492],
-      [7600, 458],
-      [8500, 385]
+      [1250, 110],
+      [2000, 150],
+      [3000, 225],
+      [4000, 355],
+      [4800, 440],
+      [5300, 450],
+      [6200, 405],
+      [7000, 366],
+      [7600, 338],
+      [8200, 290]
     ]
   },
   "transmission": {
@@ -171,7 +172,7 @@
     "reverse_ratio": -3.10,
     "primary_ratio": 1.0,
     "final_drive": 5.10,
-    "clutch_capacity_nm": 780,
+    "clutch_capacity_nm": 680,
     "differential": [
       [20, 0.22, 0.04],
       [42, 0.32, 0.09]
@@ -224,7 +225,7 @@
     "brake_release": 0.70,
     "handbrake_disconnect": false
   },
-  "brake_torque_nm": 2700,
+  "brake_torque_nm": 2500,
   "front_brake_share": 0.55,
   "tarmac_front_brake_share": 0.61,
   "handbrake_torque_nm": 1650,
