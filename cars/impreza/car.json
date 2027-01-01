@@ -146,7 +146,10 @@
     "differential": [
       [20, 0.22, 0.06],
       [38, 0.28, 0.10]
-    ]
+    ],
+    "shift_profile": {
+      "gearbox_type": "paddle_semi_auto"
+    }
   },
   "tarmac_transmission": {
     "gears": [

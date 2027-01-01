@@ -125,7 +125,10 @@
         0,
         0
       ]
-    ]
+    ],
+    "shift_profile": {
+      "gearbox_type": "h_pattern_sync"
+    }
   },
   "brake_torque_nm": 1300,
   "front_brake_share": 0.76,

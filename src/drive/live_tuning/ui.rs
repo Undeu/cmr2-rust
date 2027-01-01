@@ -17,7 +17,7 @@ use crate::drive::{
     Tires,
     engine::AntiLagMode,
     physics::Car,
-    powertrain::DriveLayout,
+    powertrain::{DriveLayout, GearboxType},
     suspension::Axles,
     terrain::Terrain,
 };
@@ -2266,6 +2266,46 @@ pub(super) fn tick_and_draw(
                     }
                 }
                 cy += ph + 8.0 * s;
+
+                draw_section_header(content_x, cy, content_w, "TYPE DE BOÎTE DE VITESSES", accent, s);
+                cy += 22.0 * s;
+                let cur_gb = if state.comparing_stock {
+                    state.stock.gearbox_type
+                } else {
+                    state.working.gearbox_type
+                };
+                let gap = 4.0 * s;
+                let gw = (content_w - gap * 3.0) / 4.0;
+                let gh = 26.0 * s;
+                for (i, &gb) in GearboxType::ALL.iter().enumerate() {
+                    let gx = content_x + i as f32 * (gw + gap);
+                    if draw_pill_button(
+                        gx,
+                        cy,
+                        gw,
+                        gh,
+                        gb.label(),
+                        cur_gb == gb,
+                        accent,
+                        mx,
+                        my,
+                        clicked && in_list,
+                        s,
+                    ) && !state.comparing_stock
+                    {
+                        state.working.apply_gearbox_type_preset(gb);
+                        dirty = true;
+                    }
+                    if in_list && hit(mx, my, gx, cy, gw, gh) {
+                        state.ui.hovered_tooltip = Some(match gb {
+                            GearboxType::HPatternSync => "Boîte H synchronisée classique (Mini) : lever de pied humain, passage doux et progressif, pénalité de traversée de grille.",
+                            GearboxType::HPatternDog => "Boîte H à crabots mécanique (205 T16 / Stratos) : passage ferme et organique sans coupure ECU, traversée de grille marquée.",
+                            GearboxType::SequentialDog => "Séquentielle à crabots WRC (206) : coupure d'allumage flat-shift nette, rétrogradage talon-pointe rapide.",
+                            GearboxType::PaddleSemiAuto => "Palettes électro-hydrauliques WRC (Impreza) : ultra rapide, quasi instantané et très régulier.",
+                        });
+                    }
+                }
+                cy += gh + 8.0 * s;
             }
             TuningTab::EngineTurbo => {
                 draw_section_header(content_x, cy, content_w, "SURALIMENTATION TURBO", accent, s);

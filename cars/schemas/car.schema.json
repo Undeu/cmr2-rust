@@ -397,6 +397,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "gearbox_type": {
+          "type": "string",
+          "enum": ["h_pattern_sync", "h_pattern_dog", "sequential_dog", "paddle_semi_auto"]
+        },
         "shift_time_s": { "type": "number", "exclusiveMinimum": 0 },
         "reengage_time_s": { "type": "number", "minimum": 0 },
         "auto_shift_points": {

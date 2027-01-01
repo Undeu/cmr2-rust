@@ -30,8 +30,7 @@ const SHAFT_DAMPING: f32 = 38.0; // N·m·s/rad
 const CLUTCH_CAPACITY: f32 = 690.0;
 const CLUTCH_AMBIENT: f32 = 26.0;
 const CLUTCH_HEAT_CAPACITY: f32 = 1_800.0; // J/K, lumped plates and adjacent mass
-const SHIFT_TIME: f32 = 14.0 * STEP;
-const SHIFT_REENGAGE: f32 = 6.0 * STEP;
+const MANUAL_SHIFT_BUFFER_S: f32 = 0.14;
 const LAUNCH_RPM: f32 = 4_200.0;
 const LAUNCH_RELEASE_TICKS: u8 = 30;
 const LAUNCH_IDLE_CLUTCH: f32 = 0.07;
@@ -77,22 +76,112 @@ pub(super) enum DriveLayout {
     Fwd,
 }
 
-#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct ShiftProfile {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum GearboxType {
+    HPatternSync,
+    HPatternDog,
+    #[default]
+    SequentialDog,
+    PaddleSemiAuto,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GearboxPreset {
     pub shift_time_s: f32,
     pub reengage_time_s: f32,
+    pub cross_gate_penalty_s: f32,
+    pub timing_jitter: f32,
+    pub flat_shift_cut: bool,
+    pub clutch_engage_rate: f32,
+    pub blip_imperfection: f32,
+    pub blip_strength: f32,
+}
+
+impl GearboxType {
+    pub const ALL: [Self; 4] = [
+        Self::HPatternSync,
+        Self::HPatternDog,
+        Self::SequentialDog,
+        Self::PaddleSemiAuto,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HPatternSync => "Boîte H Synchro",
+            Self::HPatternDog => "Boîte H Crabots",
+            Self::SequentialDog => "Séquentielle",
+            Self::PaddleSemiAuto => "Palettes WRC",
+        }
+    }
+
+    pub fn defaults(self) -> GearboxPreset {
+        match self {
+            Self::HPatternSync => GearboxPreset {
+                shift_time_s: 0.240,
+                reengage_time_s: 0.095,
+                cross_gate_penalty_s: 0.065,
+                timing_jitter: 0.15,
+                flat_shift_cut: false,
+                clutch_engage_rate: 10.0,
+                blip_imperfection: 0.12,
+                blip_strength: 0.65,
+            },
+            Self::HPatternDog => GearboxPreset {
+                shift_time_s: 0.155,
+                reengage_time_s: 0.055,
+                cross_gate_penalty_s: 0.055,
+                timing_jitter: 0.14,
+                flat_shift_cut: false,
+                clutch_engage_rate: 17.5,
+                blip_imperfection: 0.08,
+                blip_strength: 0.85,
+            },
+            Self::SequentialDog => GearboxPreset {
+                shift_time_s: 0.095,
+                reengage_time_s: 0.032,
+                cross_gate_penalty_s: 0.0,
+                timing_jitter: 0.05,
+                flat_shift_cut: true,
+                clutch_engage_rate: 28.0,
+                blip_imperfection: 0.035,
+                blip_strength: 0.95,
+            },
+            Self::PaddleSemiAuto => GearboxPreset {
+                shift_time_s: 0.062,
+                reengage_time_s: 0.022,
+                cross_gate_penalty_s: 0.0,
+                timing_jitter: 0.015,
+                flat_shift_cut: true,
+                clutch_engage_rate: 42.0,
+                blip_imperfection: 0.01,
+                blip_strength: 1.0,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct ShiftProfile {
+    pub gearbox_type: GearboxType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift_time_s: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reengage_time_s: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_shift_points: Option<[(f32, f32, f32); 4]>,
 }
 
-impl Default for ShiftProfile {
-    fn default() -> Self {
-        Self {
-            shift_time_s: SHIFT_TIME,
-            reengage_time_s: SHIFT_REENGAGE,
-            auto_shift_points: None,
-        }
+impl ShiftProfile {
+    pub(super) fn resolved_shift_time_s(&self) -> f32 {
+        self.shift_time_s
+            .unwrap_or_else(|| self.gearbox_type.defaults().shift_time_s)
+    }
+
+    pub(super) fn resolved_reengage_time_s(&self) -> f32 {
+        self.reengage_time_s
+            .unwrap_or_else(|| self.gearbox_type.defaults().reengage_time_s)
     }
 }
 
@@ -187,9 +276,11 @@ impl TransmissionSpec {
             return Err("Rapports, embrayage, arbres ou différentiels invalides".into());
         }
         if let Some(shift) = self.shift_profile {
-            if !positive(shift.shift_time_s)
-                || !nonnegative(shift.reengage_time_s)
-                || shift.reengage_time_s > shift.shift_time_s
+            let shift_time = shift.resolved_shift_time_s();
+            let reengage_time = shift.resolved_reengage_time_s();
+            if !positive(shift_time)
+                || !nonnegative(reengage_time)
+                || reengage_time > shift_time
             {
                 return Err("Temps de passage de boîte invalides".into());
             }
@@ -257,9 +348,15 @@ pub(super) struct Powertrain {
     brake_shares: [f32; 4],
     brake_scale: f32,
     shift_remaining: f32,
+    shift_duration: f32,
     reconnect_remaining: f32,
     neutral_until: f32,
     blip: bool,
+    shift_blip_error: f32,
+    shift_counter: u32,
+    auto_shift_cooldown: f32,
+    auto_last_upshift: bool,
+    pending_manual_shift: Option<(i8, f32)>,
     launch_release_ticks: u8,
     gear_lash_angle: f32,
     service_brake_pedal: f32,
@@ -332,9 +429,15 @@ impl Powertrain {
             brake_shares: [front_brake, front_brake, rear_brake, rear_brake],
             brake_scale: setup.brake_scale(),
             shift_remaining: 0.0,
+            shift_duration: 0.0,
             reconnect_remaining: 0.0,
             neutral_until: 0.0,
             blip: false,
+            shift_blip_error: 1.0,
+            shift_counter: 0,
+            auto_shift_cooldown: 0.0,
+            auto_last_upshift: false,
+            pending_manual_shift: None,
             launch_release_ticks: 0,
             gear_lash_angle: 0.0,
             service_brake_pedal: 0.0,
@@ -507,6 +610,7 @@ impl Powertrain {
         mut wheel_response: impl FnMut(usize, &WheelRotation) -> f32,
     ) -> [WheelRotation; 4] {
         self.shift_remaining = (self.shift_remaining - STEP).max(0.0);
+        self.auto_shift_cooldown = (self.auto_shift_cooldown - STEP).max(0.0);
         let awd = self.spec.layout == DriveLayout::Awd;
         let centre_diff = self.spec.centre_differential.unwrap_or_default();
         if awd && centre_diff.handbrake_disconnect && controls.handbrake {
@@ -538,8 +642,8 @@ impl Powertrain {
             self.shift_to(-1, false, 8.0 * STEP, 4.0 * STEP);
         } else if slow && wants_forward && self.selected_gear < 0 {
             self.shift_to(1, false, 8.0 * STEP, 4.0 * STEP);
-        } else if !self.is_shifting() && self.selected_gear > 0 {
-            self.select_forward_gear(controls, carrier_spin);
+        } else if self.selected_gear > 0 {
+            self.select_forward_gear(controls, carrier_spin, forward_speed);
         }
 
         let reverse = self.selected_gear < 0;
@@ -603,10 +707,18 @@ impl Powertrain {
                     .max(takeoff)
                     .max(launch_bite)
             };
+        let shift_preset = self
+            .spec
+            .shift_profile
+            .unwrap_or_default()
+            .gearbox_type
+            .defaults();
         let clutch_rate = if desired_clutch < self.clutch {
             36.0
         } else if releasing_launch {
             4.0
+        } else if self.is_shifting() && self.gear() != 0 {
+            shift_preset.clutch_engage_rate
         } else {
             15.0
         };
@@ -620,14 +732,37 @@ impl Powertrain {
             self.clutch * self.spec.clutch_capacity_nm * fade * STEP
         };
         let cut = self.is_shifting();
-        let shift_throttle = if self.blip {
-            let target = carrier_spin * self.reduction(self.selected_gear) * RPM_PER_RADIAN;
-            ((target - self.engine.rpm()) / 500.0).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let in_neutral = cut && self.gear() == 0;
         let damaged_throttle = (throttle * damage.power_scale).clamp(0.0, 1.0);
-        let cut_ignition = (cut && !self.blip)
+        let shift_throttle = if self.blip {
+            if in_neutral {
+                let neutral_dur = (self.shift_duration - self.neutral_until).max(STEP);
+                let u = ((self.shift_duration - self.shift_remaining) / neutral_dur).clamp(0.0, 1.0);
+                let base = if shift_preset.flat_shift_cut {
+                    0.55
+                } else {
+                    0.35
+                };
+                let envelope = (base + (1.0 - base) * (std::f32::consts::PI * u).sin())
+                    * shift_preset.blip_strength;
+                let target = carrier_spin
+                    * self.reduction(self.selected_gear)
+                    * RPM_PER_RADIAN
+                    * self.shift_blip_error;
+                (((target - self.engine.rpm()) / 500.0).clamp(0.0, 1.0) * envelope).clamp(0.0, 1.0)
+            } else {
+                damaged_throttle
+            }
+        } else if in_neutral {
+            0.0
+        } else if cut && !shift_preset.flat_shift_cut {
+            let reengage_dur = self.neutral_until.max(STEP);
+            let progress = ((reengage_dur - self.shift_remaining) / reengage_dur).clamp(0.0, 1.0);
+            damaged_throttle * progress
+        } else {
+            damaged_throttle
+        };
+        let cut_ignition = (in_neutral && !self.blip && shift_preset.flat_shift_cut)
             || (throttle > 0.05 && (damage.ignition_cut || damage.power_scale <= 0.0));
         self.engine.step(
             if cut { shift_throttle } else { damaged_throttle },
@@ -834,54 +969,222 @@ impl Powertrain {
         apply_impulse(&mut self.output_spin, weights, change);
     }
 
-    fn select_forward_gear(&mut self, controls: Controls, carrier_spin: f32) {
+    fn select_forward_gear(&mut self, controls: Controls, carrier_spin: f32, forward_speed: f32) {
+        if let Some((_, ttl)) = &mut self.pending_manual_shift {
+            *ttl -= STEP;
+            if *ttl <= 0.0 {
+                self.pending_manual_shift = None;
+            }
+        }
         let gear = self.selected_gear;
-        let target = match controls.shift {
-            Some(direction) => (i32::from(gear) + direction.signum())
-                .clamp(1, i32::from(self.spec.gear_count)) as i8,
-            None if controls.handbrake => gear,
-            None => self.automatic_gear(controls.accelerate, carrier_spin),
+        let manual_req = match controls.shift {
+            Some(direction) => {
+                if direction != 0 {
+                    self.pending_manual_shift =
+                        Some((direction.signum() as i8, MANUAL_SHIFT_BUFFER_S));
+                }
+                self.pending_manual_shift.map(|(dir, _)| dir)
+            }
+            None => {
+                self.pending_manual_shift = None;
+                None
+            }
+        };
+        if self.is_shifting() {
+            return;
+        }
+        let (target, from_auto) = match controls.shift {
+            Some(_) => match manual_req {
+                Some(dir) => (
+                    (i32::from(gear) + i32::from(dir)).clamp(1, i32::from(self.spec.gear_count))
+                        as i8,
+                    false,
+                ),
+                None => (gear, false),
+            },
+            None if controls.handbrake => (gear, false),
+            None => (
+                self.automatic_gear(controls.accelerate, controls.brake, carrier_spin, forward_speed),
+                true,
+            ),
         };
         if target != gear
             && carrier_spin * self.reduction(target) * RPM_PER_RADIAN
                 < self.engine.spec.redline_rpm + 100.0
         {
+            if !from_auto {
+                self.pending_manual_shift = None;
+            }
             let shift = self.spec.shift_profile.unwrap_or_default();
-            self.shift_to(target, target < gear, shift.shift_time_s, shift.reengage_time_s);
+            let preset = shift.gearbox_type.defaults();
+            let (duration, reengage, blip_error) = self.organic_shift_timing(
+                gear,
+                target,
+                controls.accelerate,
+                controls.brake,
+                &shift,
+                &preset,
+            );
+            self.shift_blip_error = blip_error;
+            if from_auto {
+                self.auto_last_upshift = target > gear;
+                self.auto_shift_cooldown = if target > gear {
+                    0.45
+                } else if controls.brake > 0.12 {
+                    0.14
+                } else {
+                    0.30
+                };
+            }
+            self.shift_to(target, target < gear, duration, reengage);
+        } else if !from_auto && target == gear {
+            self.pending_manual_shift = None;
         }
     }
 
-    fn automatic_gear(&self, throttle: f32, carrier_spin: f32) -> i8 {
-        let gear = self.selected_gear;
-        let points = self
-            .spec
-            .shift_profile
-            .and_then(|p| p.auto_shift_points)
-            .unwrap_or(AUTO_SHIFT_POINTS);
-        let (upshift_rpm, downshift_rpm) =
-            automatic_shift_rpm(&points, throttle, self.engine.spec.redline_rpm);
-        if gear < self.spec.gear_count
-            && throttle > 0.0
-            && self.engine.rpm() >= upshift_rpm
-            && self.input_spin * RPM_PER_RADIAN >= upshift_rpm - 300.0
-        {
-            gear + 1
-        } else if gear > 1
-            && carrier_spin * self.reduction(gear - 1) * RPM_PER_RADIAN < downshift_rpm
-        {
-            gear - 1
+    fn organic_shift_timing(
+        &mut self,
+        from: i8,
+        to: i8,
+        throttle: f32,
+        brake: f32,
+        shift: &ShiftProfile,
+        preset: &GearboxPreset,
+    ) -> (f32, f32, f32) {
+        self.shift_counter = self.shift_counter.wrapping_add(1);
+        let j_time = shift_jitter(self.shift_counter, from, to);
+        let j_blip = shift_jitter(self.shift_counter.wrapping_add(0x9e37), from, to);
+        let gate_penalty = if is_cross_gate(from, to) {
+            preset.cross_gate_penalty_s
         } else {
-            gear
+            0.0
+        };
+        let urgency = if preset.flat_shift_cut {
+            1.0
+        } else if throttle > 0.7 || brake > 0.5 {
+            0.92
+        } else if throttle < 0.3 && brake < 0.1 {
+            1.10
+        } else {
+            1.0
+        };
+        let base = shift.resolved_shift_time_s() + gate_penalty;
+        let duration = (base * urgency * (1.0 + j_time * preset.timing_jitter)).max(2.0 * STEP);
+        let reengage = (shift.resolved_reengage_time_s()
+            * (1.0 + 0.5 * j_time * preset.timing_jitter))
+            .clamp(STEP, duration - STEP);
+        let blip_error = 1.0 + j_blip * preset.blip_imperfection;
+        (duration, reengage, blip_error)
+    }
+
+    fn automatic_gear(
+        &self,
+        throttle: f32,
+        brake: f32,
+        carrier_spin: f32,
+        forward_speed: f32,
+    ) -> i8 {
+        let gear = self.selected_gear;
+        let redline = self.engine.spec.redline_rpm;
+        if let Some(points) = self.spec.shift_profile.and_then(|p| p.auto_shift_points) {
+            let (upshift_rpm, downshift_rpm) = automatic_shift_rpm(&points, throttle, redline);
+            return if gear < self.spec.gear_count
+                && throttle > 0.0
+                && self.engine.rpm() >= upshift_rpm
+                && self.input_spin * RPM_PER_RADIAN >= upshift_rpm - 300.0
+            {
+                gear + 1
+            } else if gear > 1
+                && carrier_spin * self.reduction(gear - 1) * RPM_PER_RADIAN < downshift_rpm
+            {
+                gear - 1
+            } else {
+                gear
+            };
         }
+
+        let throttle = throttle.clamp(0.0, 1.0);
+        let brake = brake.clamp(0.0, 1.0);
+        let lower_rpm = if gear > 1 {
+            carrier_spin * self.reduction(gear - 1) * RPM_PER_RADIAN
+        } else {
+            f32::INFINITY
+        };
+
+        // Proactive braking downshift (keeps engine in the power band for corner exit).
+        if brake > 0.12 && gear > 1 && (carrier_spin > 1.5 || forward_speed < 3.0) {
+            let brake_down_rpm = redline * (0.72 + 0.11 * brake);
+            if lower_rpm < brake_down_rpm
+                && (self.auto_shift_cooldown <= 0.0 || !self.auto_last_upshift || brake > 0.35)
+            {
+                return gear - 1;
+            }
+        }
+
+        // Recovery / kickdown / coast downshift.
+        if gear > 1 {
+            let down_frac = if throttle < 0.05 {
+                0.48
+            } else if throttle < 0.75 {
+                let t = (throttle - 0.05) / 0.70;
+                0.55 + t * (0.73 - 0.55)
+            } else {
+                let t = (throttle - 0.75) / 0.25;
+                0.73 + t * (0.80 - 0.73)
+            };
+            if lower_rpm < redline * down_frac
+                && (self.auto_shift_cooldown <= 0.0 || lower_rpm < redline * 0.45)
+            {
+                return gear - 1;
+            }
+        }
+
+        // Rally upshift: hold gears high even at partial throttle.
+        if gear < self.spec.gear_count && throttle > 0.10 && brake < 0.15 {
+            let up_frac = if throttle < 0.40 {
+                let t = (throttle - 0.10) / 0.30;
+                0.78 + t * (0.86 - 0.78)
+            } else {
+                let t = (throttle - 0.40) / 0.60;
+                0.86 + t * (0.945 - 0.86)
+            };
+            let upshift_rpm = redline * up_frac;
+            if self.engine.rpm() >= upshift_rpm
+                && self.input_spin * RPM_PER_RADIAN >= upshift_rpm - 250.0
+                && (self.auto_shift_cooldown <= 0.0 || self.engine.rpm() >= redline * 0.96)
+            {
+                return gear + 1;
+            }
+        }
+
+        gear
     }
 
     fn shift_to(&mut self, target: i8, blip: bool, duration: f32, reengage: f32) {
         self.selected_gear = target;
         self.shift_remaining = duration;
+        self.shift_duration = duration;
         self.neutral_until = reengage;
         self.blip = blip;
         self.clutch = 0.0;
     }
+}
+
+fn is_cross_gate(from: i8, to: i8) -> bool {
+    matches!((from, to), (2, 3) | (3, 2) | (4, 5) | (5, 4)) || (from - to).abs() > 1
+}
+
+fn shift_jitter(counter: u32, from: i8, to: i8) -> f32 {
+    let mut x = counter
+        .wrapping_mul(0x9e37_79b9)
+        .wrapping_add(((from as u32) & 0xff) << 8)
+        .wrapping_add((to as u32) & 0xff);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x as f32 / u32::MAX as f32) * 2.0 - 1.0
 }
 
 fn automatic_shift_rpm(
@@ -971,6 +1274,10 @@ mod tests {
     #[test]
     fn automatic_shift_window_follows_the_throttle_without_hunting() {
         let mut drive = Powertrain::new(CarSetup::default());
+        drive.spec.shift_profile = Some(ShiftProfile {
+            auto_shift_points: Some(AUTO_SHIFT_POINTS),
+            ..ShiftProfile::default()
+        });
         for (throttle, upshift, downshift) in [
             (0.1, 3_250.0, 2_600.0),
             (0.2, 3_500.0, 2_900.0),
@@ -988,17 +1295,29 @@ mod tests {
                 drive.selected_gear = gear;
                 drive.engine.spin = (upshift - 20.0) / RPM_PER_RADIAN;
                 drive.input_spin = drive.engine.spin;
-                assert_eq!(drive.automatic_gear(throttle, before_upshift), gear);
+                assert_eq!(drive.automatic_gear(throttle, 0.0, before_upshift, 10.0), gear);
                 drive.engine.spin = (upshift + 20.0) / RPM_PER_RADIAN;
                 drive.input_spin = drive.engine.spin;
-                assert_eq!(drive.automatic_gear(throttle, after_upshift), gear + 1);
+                assert_eq!(
+                    drive.automatic_gear(throttle, 0.0, after_upshift, 10.0),
+                    gear + 1
+                );
 
                 drive.selected_gear = gear + 1;
                 drive.engine.spin = after_upshift * drive.reduction(gear + 1);
                 drive.input_spin = drive.engine.spin;
-                assert_eq!(drive.automatic_gear(throttle, after_upshift), gear + 1);
-                assert_eq!(drive.automatic_gear(throttle, before_downshift), gear + 1);
-                assert_eq!(drive.automatic_gear(throttle, after_downshift), gear);
+                assert_eq!(
+                    drive.automatic_gear(throttle, 0.0, after_upshift, 10.0),
+                    gear + 1
+                );
+                assert_eq!(
+                    drive.automatic_gear(throttle, 0.0, before_downshift, 10.0),
+                    gear + 1
+                );
+                assert_eq!(
+                    drive.automatic_gear(throttle, 0.0, after_downshift, 10.0),
+                    gear
+                );
             }
         }
     }
@@ -1006,7 +1325,7 @@ mod tests {
     #[test]
     fn automatic_coasting_and_kickdown_respect_manual_and_handbrake_inputs() {
         let mut drive = Powertrain::new(CarSetup::default());
-        let coast_at = 3_500.0 / (drive.reduction(2) * RPM_PER_RADIAN);
+        let coast_at = 4_200.0 / (drive.reduction(2) * RPM_PER_RADIAN);
         drive.selected_gear = 3;
         drive.input_spin = coast_at * drive.reduction(3);
         drive.engine.spin = drive.input_spin;
@@ -1018,7 +1337,7 @@ mod tests {
             accelerate: 0.0,
             ..throttle
         };
-        drive.select_forward_gear(coast, coast_at);
+        drive.select_forward_gear(coast, coast_at, 12.0);
         assert_eq!(drive.selected_gear, 3);
         drive.select_forward_gear(
             Controls {
@@ -1026,19 +1345,208 @@ mod tests {
                 ..throttle
             },
             coast_at,
+            12.0,
         );
         assert_eq!(drive.selected_gear, 3);
-        drive.select_forward_gear(MANUAL_THROTTLE, coast_at);
+        drive.select_forward_gear(MANUAL_THROTTLE, coast_at, 12.0);
         assert_eq!(drive.selected_gear, 3);
-        drive.select_forward_gear(throttle, coast_at);
+        drive.select_forward_gear(throttle, coast_at, 12.0);
         assert_eq!(drive.selected_gear, 2);
         assert!(drive.is_shifting());
 
-        drive.engine.spin = 4_000.0 / RPM_PER_RADIAN;
+        drive.shift_remaining = 0.0;
+        drive.auto_shift_cooldown = 0.0;
+        drive.engine.spin = 4_500.0 / RPM_PER_RADIAN;
         drive.input_spin = drive.engine.spin;
         let fast_coast = drive.input_spin / drive.reduction(2);
-        drive.select_forward_gear(coast, fast_coast);
+        drive.select_forward_gear(coast, fast_coast, 12.0);
         assert_eq!(drive.selected_gear, 2);
+    }
+
+    #[test]
+    fn automatic_downshifts_proactively_under_braking_for_corner_exit() {
+        let mut drive = Powertrain::new(CarSetup::default());
+        drive.selected_gear = 5;
+        let brake_controls = Controls {
+            accelerate: 0.0,
+            brake: 0.8,
+            shift: None,
+            ..MANUAL_THROTTLE
+        };
+        let mut speed_rpm_2 = 3_600.0;
+        for _ in 0..3 {
+            let gear = drive.selected_gear;
+            let carrier_spin = (speed_rpm_2 / (drive.reduction(2) * RPM_PER_RADIAN)).max(5.0);
+            drive.engine.spin = carrier_spin * drive.reduction(gear);
+            drive.input_spin = drive.engine.spin;
+            drive.shift_remaining = 0.0;
+            drive.auto_shift_cooldown = 0.0;
+            drive.select_forward_gear(brake_controls, carrier_spin, carrier_spin * 0.315);
+            assert!(
+                drive.selected_gear < gear,
+                "expected braking downshift from {gear}, got {}",
+                drive.selected_gear
+            );
+            speed_rpm_2 += 400.0;
+        }
+        assert_eq!(drive.selected_gear, 2);
+    }
+
+    #[test]
+    fn automatic_kickdown_gives_strong_reprise_without_hunting() {
+        let mut drive = Powertrain::new(CarSetup::default());
+        let redline = drive.engine.spec.redline_rpm;
+        drive.selected_gear = 4;
+        let target_lower_rpm = redline * 0.72;
+        let carrier_spin = target_lower_rpm / (drive.reduction(3) * RPM_PER_RADIAN);
+        drive.engine.spin = carrier_spin * drive.reduction(4);
+        drive.input_spin = drive.engine.spin;
+
+        let kickdown = Controls {
+            accelerate: 1.0,
+            shift: None,
+            ..MANUAL_THROTTLE
+        };
+        drive.select_forward_gear(kickdown, carrier_spin, 20.0);
+        assert_eq!(drive.selected_gear, 3);
+
+        // Immediately after engaging 3rd, it must not bounce right back to 4th.
+        drive.shift_remaining = 0.0;
+        drive.engine.spin = carrier_spin * drive.reduction(3);
+        drive.input_spin = drive.engine.spin;
+        drive.select_forward_gear(kickdown, carrier_spin, 20.0);
+        assert_eq!(drive.selected_gear, 3);
+    }
+
+    #[test]
+    fn automatic_does_not_upshift_prematurely_at_partial_throttle() {
+        let mut drive = Powertrain::new(CarSetup::default());
+        drive.selected_gear = 2;
+        let carrier_spin = 4_500.0 / (drive.reduction(2) * RPM_PER_RADIAN);
+        drive.engine.spin = 4_500.0 / RPM_PER_RADIAN;
+        drive.input_spin = drive.engine.spin;
+
+        let partial = Controls {
+            accelerate: 0.30,
+            shift: None,
+            ..MANUAL_THROTTLE
+        };
+        drive.select_forward_gear(partial, carrier_spin, 14.0);
+        assert_eq!(drive.selected_gear, 2);
+    }
+
+    #[test]
+    fn gearbox_presets_differ_in_cross_gate_timing_and_ignition_cut() {
+        let make = |gb: GearboxType| {
+            let mut spec = TransmissionSpec::default();
+            spec.shift_profile = Some(ShiftProfile {
+                gearbox_type: gb,
+                ..ShiftProfile::default()
+            });
+            Powertrain::with_specs(
+                CarSetup::default(),
+                EngineSpec::default(),
+                spec,
+                Powertrain::reference_brake_torque(),
+                0.64,
+                None,
+                tarmac_hard::INERTIA,
+            )
+        };
+
+        let mut h_dog = make(GearboxType::HPatternDog);
+        let mut seq = make(GearboxType::SequentialDog);
+        let mut paddle = make(GearboxType::PaddleSemiAuto);
+
+        let carrier_spin = 50.0;
+        // Cross-gate (2 -> 3) is slower than in-gate (1 -> 2) on H-pattern dog box.
+        h_dog.selected_gear = 1;
+        h_dog.select_forward_gear(
+            Controls {
+                shift: Some(1),
+                ..MANUAL_THROTTLE
+            },
+            carrier_spin,
+            15.0,
+        );
+        let in_gate_dur = h_dog.shift_duration;
+        h_dog.shift_remaining = 0.0;
+        h_dog.selected_gear = 2;
+        h_dog.select_forward_gear(
+            Controls {
+                shift: Some(1),
+                ..MANUAL_THROTTLE
+            },
+            carrier_spin,
+            15.0,
+        );
+        let cross_gate_dur = h_dog.shift_duration;
+        assert!(
+            cross_gate_dur > in_gate_dur,
+            "cross_gate {cross_gate_dur:.3}s should exceed in_gate {in_gate_dur:.3}s"
+        );
+
+        // H-pattern lifts throttle without electronic flat-shift ignition cut.
+        let mut h_cut = make(GearboxType::HPatternDog);
+        h_cut.set_rolling([40.0; 4]);
+        drums(
+            &mut h_cut,
+            Controls {
+                shift: Some(1),
+                ..MANUAL_THROTTLE
+            },
+            [40.0; 4],
+        );
+        assert_eq!(h_cut.gear(), 0);
+        assert!(h_cut.engine.combustion == 0.0);
+
+        // Sequential & paddle are progressively faster and have no cross-gate penalty.
+        seq.selected_gear = 2;
+        seq.select_forward_gear(
+            Controls {
+                shift: Some(1),
+                ..MANUAL_THROTTLE
+            },
+            carrier_spin,
+            15.0,
+        );
+        paddle.selected_gear = 2;
+        paddle.select_forward_gear(
+            Controls {
+                shift: Some(1),
+                ..MANUAL_THROTTLE
+            },
+            carrier_spin,
+            15.0,
+        );
+        assert!(paddle.shift_duration < seq.shift_duration);
+        assert!(seq.shift_duration < cross_gate_dur);
+    }
+
+    #[test]
+    fn manual_shift_buffer_executes_queued_shift_when_window_opens() {
+        let mut drive = Powertrain::new(CarSetup::default());
+        drive.selected_gear = 3;
+        // Start an upshift/downshift so gearbox is busy.
+        drive.shift_to(3, false, 0.05, 0.02);
+        let carrier_spin = 30.0;
+        // Press downshift while still shifting: must be buffered.
+        drive.select_forward_gear(
+            Controls {
+                shift: Some(-1),
+                ..MANUAL_THROTTLE
+            },
+            carrier_spin,
+            9.0,
+        );
+        assert_eq!(drive.selected_gear, 3);
+        assert!(drive.pending_manual_shift.is_some());
+
+        // Once the shift completes, releasing button still executes the buffered downshift.
+        drive.shift_remaining = 0.0;
+        drive.select_forward_gear(MANUAL_THROTTLE, carrier_spin, 9.0);
+        assert_eq!(drive.selected_gear, 2);
+        assert!(drive.pending_manual_shift.is_none());
     }
 
     #[test]
@@ -1377,9 +1885,10 @@ mod tests {
         let mut spec = TransmissionSpec::default();
         spec.shaft_rate = Some(12_000.0);
         spec.shift_profile = Some(ShiftProfile {
-            shift_time_s: 0.05,
-            reengage_time_s: 0.02,
+            shift_time_s: Some(0.05),
+            reengage_time_s: Some(0.02),
             auto_shift_points: None,
+            ..ShiftProfile::default()
         });
         spec.centre_differential = Some(CentreDifferentialSpec {
             handbrake_disconnect: false,
@@ -1423,9 +1932,10 @@ mod tests {
 
         let mut bad_shift = TransmissionSpec::default();
         bad_shift.shift_profile = Some(ShiftProfile {
-            shift_time_s: 0.05,
-            reengage_time_s: 0.08,
+            shift_time_s: Some(0.05),
+            reengage_time_s: Some(0.08),
             auto_shift_points: None,
+            ..ShiftProfile::default()
         });
         assert!(bad_shift.validate().is_err());
 

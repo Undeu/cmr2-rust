@@ -169,7 +169,12 @@
         0.06,
         0.14
       ]
-    ]
+    ],
+    "shift_profile": {
+      "gearbox_type": "h_pattern_dog",
+      "shift_time_s": 0.175,
+      "reengage_time_s": 0.065
+    }
   },
   "tarmac_rear_differential": [
     40.0,

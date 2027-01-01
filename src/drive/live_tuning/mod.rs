@@ -14,7 +14,9 @@ use super::{
     engine::{AntiLagMode, AntiLagSpec, EngineSpec, RPM_PER_RADIAN, torque_at},
     footprint::Profile as FootprintProfile,
     physics::Car,
-    powertrain::{CentreDifferentialSpec, DriveLayout, ShiftProfile, TransmissionSpec},
+    powertrain::{
+        CentreDifferentialSpec, DriveLayout, GearboxType, ShiftProfile, TransmissionSpec,
+    },
     suspension::{Axles, DamperSetup, SprungCenterHeight},
     terrain::Terrain,
 };
@@ -186,6 +188,8 @@ pub(super) struct LiveTuningSnapshot {
     pub centre_brake_release: f32,
     pub centre_handbrake_disconnect: bool,
     pub clutch_capacity_nm: f32,
+    #[serde(default)]
+    pub gearbox_type: GearboxType,
     pub shift_time_s: f32,
     pub reengage_time_s: f32,
     pub shaft_rate_nm_per_rad: Option<f32>,
@@ -257,8 +261,9 @@ impl Default for LiveTuningSnapshot {
             centre_brake_release: cd.brake_release,
             centre_handbrake_disconnect: cd.handbrake_disconnect,
             clutch_capacity_nm: tx.clutch_capacity_nm,
-            shift_time_s: sp.shift_time_s,
-            reengage_time_s: sp.reengage_time_s,
+            gearbox_type: sp.gearbox_type,
+            shift_time_s: sp.resolved_shift_time_s(),
+            reengage_time_s: sp.resolved_reengage_time_s(),
             shaft_rate_nm_per_rad: tx.shaft_rate,
             auto_shift_points: sp.auto_shift_points,
             torque_multiplier_pct: 100.0,
@@ -363,8 +368,9 @@ impl LiveTuningSnapshot {
             centre_brake_release: cd.brake_release,
             centre_handbrake_disconnect: cd.handbrake_disconnect,
             clutch_capacity_nm: tx.clutch_capacity_nm,
-            shift_time_s: sp.shift_time_s,
-            reengage_time_s: sp.reengage_time_s,
+            gearbox_type: sp.gearbox_type,
+            shift_time_s: sp.resolved_shift_time_s(),
+            reengage_time_s: sp.resolved_reengage_time_s(),
             shaft_rate_nm_per_rad: tx.shaft_rate,
             auto_shift_points: sp.auto_shift_points,
             torque_multiplier_pct: 100.0,
@@ -511,6 +517,13 @@ impl LiveTuningSnapshot {
         std::array::from_fn(|i| [self.base_torque_nm[i][0], self.base_torque_nm[i][1] * scale])
     }
 
+    pub(super) fn apply_gearbox_type_preset(&mut self, gearbox_type: GearboxType) {
+        let d = gearbox_type.defaults();
+        self.gearbox_type = gearbox_type;
+        self.shift_time_s = d.shift_time_s;
+        self.reengage_time_s = d.reengage_time_s;
+    }
+
     pub(super) fn apply_als_mode_preset(&mut self, mode: AntiLagMode) {
         let d = mode.defaults();
         self.als_mode = mode;
@@ -562,8 +575,9 @@ impl LiveTuningSnapshot {
             differential: self.axle_diff,
             shaft_rate: self.shaft_rate_nm_per_rad,
             shift_profile: Some(ShiftProfile {
-                shift_time_s: self.shift_time_s,
-                reengage_time_s: self.reengage_time_s,
+                gearbox_type: self.gearbox_type,
+                shift_time_s: Some(self.shift_time_s),
+                reengage_time_s: Some(self.reengage_time_s),
                 auto_shift_points: self.auto_shift_points,
             }),
             centre_differential: Some(CentreDifferentialSpec {
@@ -830,6 +844,7 @@ impl LiveTuningSnapshot {
                     || neq(self.centre_brake_release, stock.centre_brake_release, 0.005)
                     || self.centre_handbrake_disconnect != stock.centre_handbrake_disconnect
                     || neq(self.clutch_capacity_nm, stock.clutch_capacity_nm, 2.0)
+                    || self.gearbox_type != stock.gearbox_type
                     || neq(self.shift_time_s, stock.shift_time_s, 0.002)
                     || neq(self.reengage_time_s, stock.reengage_time_s, 0.002)
                     || (0..6).any(|i| neq(self.gears[i], stock.gears[i], 0.005))

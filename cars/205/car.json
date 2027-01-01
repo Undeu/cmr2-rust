@@ -178,14 +178,7 @@
       [48, 0.32, 0.22]
     ],
     "shift_profile": {
-      "shift_time_s": 0.14,
-      "reengage_time_s": 0.05,
-      "auto_shift_points": [
-        [0.0, 0.45, 0.30],
-        [0.2, 0.56, 0.38],
-        [0.5, 0.72, 0.52],
-        [1.0, 0.94, 0.65]
-      ]
+      "gearbox_type": "h_pattern_dog"
     },
     "centre_differential": {
       "front_torque_share": 0.36,
