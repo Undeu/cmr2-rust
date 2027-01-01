@@ -495,6 +495,10 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
         steer: -0.15, // lean gently left into the wooden fence
         ..Controls::default()
     };
+    let free_controls = Controls {
+        accelerate: 1.0,
+        ..Controls::default()
+    };
     let mut max_drop_kmh = 0.0_f32;
     let mut min_speed_kmh = f32::INFINITY;
     let mut max_vertical_mps = 0.0_f32;
@@ -511,7 +515,7 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
             chase_camera(&car, &terrain),
         ));
         assert!(car.step(controls, &terrain, nearby, collider, axles));
-        assert!(free_car.step(controls, &terrain, empty_nearby, collider, axles));
+        assert!(free_car.step(free_controls, &terrain, empty_nearby, collider, axles));
         let speed = car.velocity.length() * 3.6;
         let step_dist = car.position.xz().distance(prev_pos);
         if prev_speed > 20.0 && step_dist < expected_step * 0.5 {
@@ -540,6 +544,10 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
     assert_eq!(
         stall_ticks, 0,
         "des gels/rollbacks de position ont été détectés pendant la glisse ({stall_ticks} ticks)"
+    );
+    assert_eq!(
+        blocked_ticks, 0,
+        "des blocages de pose ont été détectés pendant la glisse ({blocked_ticks} ticks)"
     );
     assert!(
         max_drop_kmh < 5.0,
