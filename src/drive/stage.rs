@@ -310,6 +310,17 @@ impl Stage {
     pub(crate) fn default_car_setup(self, id: Option<&str>, tires: Tires) -> CarSetup {
         match id {
             None | Some(DEFAULT_CAR) => self.default_206_setup(),
+            Some("205") => match self.rally {
+                RallyCountry::France => CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true),
+                RallyCountry::Italy => CarSetup::stock(Tires::DryTarmac, -25, 15, 15, -1, true),
+                RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -20, 3, 15, -1, false),
+                RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -20, 5, 15, -1, false),
+                RallyCountry::Finland => CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false),
+                RallyCountry::Greece | RallyCountry::Australia => {
+                    CarSetup::stock(Tires::DryGravel, -20, 4, 15, -1, false)
+                }
+                RallyCountry::Kenya => CarSetup::stock(Tires::DryGravel, -15, 2, 15, -1, false),
+            },
             Some("stratos") => match self.rally {
                 RallyCountry::France | RallyCountry::Italy => {
                     CarSetup::stock(Tires::DryTarmac, -25, 10, 20, -1, true)
@@ -539,7 +550,10 @@ impl DriveData {
     pub(crate) fn setup_stage(&self, id: Option<&str>) -> Stage {
         self.installed_stage.unwrap_or_else(|| {
             if self.sdk_asphalt
-                && matches!(id, None | Some(DEFAULT_CAR) | Some("stratos") | Some("impreza"))
+                && matches!(
+                    id,
+                    None | Some(DEFAULT_CAR) | Some("205") | Some("stratos") | Some("impreza")
+                )
             {
                 Stage::FRANCE
             } else {

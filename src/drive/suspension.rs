@@ -1872,11 +1872,14 @@ mod tests {
             }
             let neutral = strut.alignment(Wheel::default(), 0.0);
             let bump = strut.alignment(Wheel { travel: strut.setup.bump, ..Default::default() }, 0.0);
+            let rc_gravel_mm = axles.roll_center_height(axle, [0.0; 4]).unwrap() * 1000.0;
             println!(
-                "205 axle {axle}: neutral camber={:.2}°, bump camber={:.2}°, range=[{min_camber:.2}, {max_camber:.2}]°, motion_ratio={:.3}, max|toe|={max_abs_toe:.2}°",
+                "205 gravel axle {axle}: neutral camber={:.2}°, bump camber={:.2}°, range=[{min_camber:.2}, {max_camber:.2}]°, motion_ratio={:.3}, max|toe|={max_abs_toe:.2}°, RC={rc_gravel_mm:.1}mm",
                 neutral.camber_deg, bump.camber_deg, neutral.motion_ratio
             );
             assert!(bump.camber_deg < neutral.camber_deg, "axle {axle} should gain negative camber in bump");
+            assert!(rc_gravel_mm > 50.0, "axle {axle} gravel RC should be positive: {rc_gravel_mm:.1}mm");
+            assert!(max_abs_toe < 0.45, "axle {axle} gravel max|toe| too high: {max_abs_toe:.2}°");
         }
         let lock = [0, 1].map(|i| {
             axles.wheels[i]
@@ -1889,6 +1892,54 @@ mod tests {
         );
         assert!(lock[0].abs().min(lock[1].abs()) > 20.0);
         assert!(lock[0] > lock[1]);
+
+        let france_setup = super::super::Stage::FRANCE.default_car_setup(Some("205"), p205.tires);
+        assert!(france_setup.is_tarmac_suspension());
+        assert_eq!(france_setup.ride_height_mm(), -44);
+        axles.apply_suspension_setup(france_setup);
+        let static_travel = axles.wheels.map(|wheel| wheel.static_travel);
+        for (axle, strut) in [(0, axles.wheels[0]), (1, axles.wheels[2])] {
+            let other = axles.wheels[axle * 2 + 1];
+            let mut min_toe = f32::INFINITY;
+            let mut max_toe = f32::NEG_INFINITY;
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!((left.camber_deg - right.camber_deg).abs() < 1e-3);
+                assert!((left.steer_deg + right.steer_deg).abs() < 1e-3);
+                min_toe = min_toe.min(left.toe_in_deg);
+                max_toe = max_toe.max(left.toe_in_deg);
+            }
+            let tarmac_static = strut.alignment(
+                Wheel { travel: strut.static_travel, ..Default::default() },
+                0.0,
+            );
+            let rc_tarmac_mm = axles.roll_center_height(axle, static_travel).unwrap() * 1000.0;
+            println!(
+                "205 tarmac axle {axle}: static travel={:.1}mm, camber={:.2}°, toe={:.2}° ([{min_toe:.2}, {max_toe:.2}]°), motion_ratio={:.3}, RC={rc_tarmac_mm:.1}mm",
+                strut.static_travel * 1000.0,
+                tarmac_static.camber_deg,
+                tarmac_static.toe_in_deg,
+                tarmac_static.motion_ratio
+            );
+            let rc_min = if axle == 0 { 15.0 } else { 25.0 };
+            assert!(
+                rc_tarmac_mm > rc_min,
+                "axle {axle} tarmac RC should be > {rc_min:.1}mm, got {rc_tarmac_mm:.1}mm"
+            );
+            assert!(
+                (-3.6..=-2.4).contains(&tarmac_static.camber_deg),
+                "axle {axle} tarmac static camber out of range: {:.2}°",
+                tarmac_static.camber_deg
+            );
+        }
     }
 
     #[test]

@@ -4,14 +4,14 @@
   "front": {
     "bump_mm": 150.0,
     "droop_mm": 120.0,
-    "spring_n_per_mm": 42.0,
-    "compression_n_s_per_m": 2800.0,
-    "rebound_n_s_per_m": 3900.0,
-    "camber_deg": -1.5,
+    "spring_n_per_mm": 39.0,
+    "compression_n_s_per_m": 3800.0,
+    "rebound_n_s_per_m": 5300.0,
+    "camber_deg": -1.4,
     "toe_in_deg": 0.0,
     "ball_mm": [
       -74,
-      -96,
+      -104,
       6
     ],
     "top_mount_mm": [
@@ -22,28 +22,28 @@
     "arm_pivots_mm": [
       [
         -405,
-        -104,
+        -86,
         -110
       ],
       [
         -401,
-        -96,
+        -78,
         195
       ]
     ],
     "link_upright_mm": [
       -96,
-      -46,
+      -50,
       -146
     ],
     "link_inboard_mm": [
       -396,
-      -54,
+      -34,
       -131
     ],
     "rack_half_stroke_mm": 74.0,
     "anti_roll": {
-      "outer_diameter_mm": 14.5,
+      "outer_diameter_mm": 13.8,
       "inner_diameter_mm": 0,
       "shear_modulus_gpa": 79,
       "bearing_mm": [
@@ -63,7 +63,7 @@
       ],
       "drop_link_arm_mm": [
         -232,
-        -95,
+        -92,
         26
       ]
     },
@@ -76,18 +76,18 @@
       "pivots_mm": [
         [
           -378,
-          108,
+          118,
           -116
         ],
         [
           -372,
-          116,
+          124,
           104
         ]
       ],
       "damper_arm_mm": [
         -148,
-        -96,
+        -98,
         3
       ],
       "damper_on_upper_arm": false
@@ -96,14 +96,14 @@
   "rear": {
     "bump_mm": 155.0,
     "droop_mm": 120.0,
-    "spring_n_per_mm": 52.0,
-    "compression_n_s_per_m": 3400.0,
-    "rebound_n_s_per_m": 4700.0,
-    "camber_deg": -1.7,
-    "toe_in_deg": 0.20,
+    "spring_n_per_mm": 55.0,
+    "compression_n_s_per_m": 5000.0,
+    "rebound_n_s_per_m": 7000.0,
+    "camber_deg": -1.5,
+    "toe_in_deg": 0.25,
     "ball_mm": [
       -76,
-      -98,
+      -106,
       4
     ],
     "top_mount_mm": [
@@ -114,28 +114,28 @@
     "arm_pivots_mm": [
       [
         -410,
-        -106,
+        -84,
         -115
       ],
       [
         -410,
-        -100,
+        -76,
         185
       ]
     ],
     "link_upright_mm": [
       -98,
-      -48,
+      -52,
       -150
     ],
     "link_inboard_mm": [
       -404,
-      -55,
+      -36,
       -136
     ],
     "rack_half_stroke_mm": 0,
     "anti_roll": {
-      "outer_diameter_mm": 14.0,
+      "outer_diameter_mm": 13.0,
       "inner_diameter_mm": 0,
       "shear_modulus_gpa": 79,
       "bearing_mm": [
@@ -155,7 +155,7 @@
       ],
       "drop_link_arm_mm": [
         -234,
-        -98,
+        -93,
         -28
       ]
     },
@@ -168,18 +168,18 @@
       "pivots_mm": [
         [
           -382,
-          112,
+          122,
           -116
         ],
         [
           -382,
-          118,
+          126,
           104
         ]
       ],
       "damper_arm_mm": [
         -150,
-        -98,
+        -99,
         3
       ],
       "damper_on_upper_arm": false
@@ -190,13 +190,13 @@
     "linear_input_share": 0.66
   },
   "damper": {
-    "compression_knee_mps": 0.65,
-    "rebound_knee_mps": 1.50,
-    "hydraulic_window_mm": 88.0,
-    "hydraulic_n_s_per_m": 26000.0,
+    "compression_knee_mps": 0.75,
+    "rebound_knee_mps": 1.55,
+    "hydraulic_window_mm": 86.0,
+    "hydraulic_n_s_per_m": 28000.0,
     "hydraulic_knee_mps": 3.2,
     "bump_rubber_window_mm": 24.0,
-    "bump_rubber_n_per_mm2": 3.0,
+    "bump_rubber_n_per_mm2": 3.2,
     "top_out_window_mm": 20.0,
     "top_out_n_per_mm2": 3.8
   }

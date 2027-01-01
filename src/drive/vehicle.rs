@@ -194,8 +194,12 @@ pub(super) struct Vehicle {
     tarmac_front_differential: Option<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tarmac_rear_differential: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tarmac_centre_differential: Option<super::powertrain::CentreDifferentialSpec>,
     brake_torque_nm: f32,
     front_brake_share: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tarmac_front_brake_share: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handbrake_torque_nm: Option<f32>,
     underbody_clearance_m: f32,
@@ -391,10 +395,12 @@ pub(super) fn export_206_profile(folder: &Path) -> Result<()> {
         // Preload (Nm), power and coast coefficients of the front plate pack.
         tarmac_front_differential: Some([16.8, 0.27, 0.0245]),
         tarmac_rear_differential: Some([41.0, 0.31, 0.06]),
+        tarmac_centre_differential: None,
         brake_torque_nm: Powertrain::reference_brake_torque()
             * setup.brake_power_percent() as f32
             / 100.0,
         front_brake_share: setup.front_brake_percent() as f32 / 100.0,
+        tarmac_front_brake_share: None,
         handbrake_torque_nm: None,
         underbody_clearance_m: UNDERBODY_CLEARANCE_206,
         underbody_points_z_m: Some(UNDERBODY_POINTS_206),
@@ -663,7 +669,7 @@ impl Vehicle {
 
     pub fn powertrain(&self, setup: CarSetup) -> Powertrain {
         let mut transmission = self.transmission;
-        if setup.is_tarmac_suspension() {
+        let front_brake_share = if setup.is_tarmac_suspension() {
             if let Some(tarmac) = self.tarmac_transmission {
                 tarmac.apply(&mut transmission);
             }
@@ -676,13 +682,20 @@ impl Vehicle {
                     *settings = tarmac;
                 }
             }
-        }
+            if let Some(centre) = self.tarmac_centre_differential {
+                transmission.centre_differential = Some(centre);
+            }
+            self.tarmac_front_brake_share
+                .unwrap_or(self.front_brake_share)
+        } else {
+            self.front_brake_share
+        };
         Powertrain::with_specs(
             setup,
             self.engine,
             transmission,
             self.brake_torque_nm,
-            self.front_brake_share,
+            front_brake_share,
             self.handbrake_torque_nm,
             self.chassis.wheel_inertia_kg_m2,
         )
@@ -790,14 +803,25 @@ impl Vehicle {
         {
             return Err("Masse, inerties, rayons, freins ou répartition invalides".into());
         }
+        if self
+            .tarmac_front_brake_share
+            .is_some_and(|share| !share.is_finite() || !(0.0..=1.0).contains(&share))
+        {
+            return Err("Répartition de freinage asphalte invalide".into());
+        }
         if self.handbrake_torque_nm.is_some_and(|torque| !nonnegative(torque)) {
             return Err("Couple de frein à main invalide".into());
         }
         self.engine.validate()?;
         self.transmission.validate()?;
-        if let Some(tarmac) = self.tarmac_transmission {
+        if self.tarmac_transmission.is_some() || self.tarmac_centre_differential.is_some() {
             let mut tarmac_tx = self.transmission;
-            tarmac.apply(&mut tarmac_tx);
+            if let Some(tarmac) = self.tarmac_transmission {
+                tarmac.apply(&mut tarmac_tx);
+            }
+            if let Some(centre) = self.tarmac_centre_differential {
+                tarmac_tx.centre_differential = Some(centre);
+            }
             tarmac_tx.validate()?;
         }
         if ![self.tarmac_front_differential, self.tarmac_rear_differential]
@@ -971,6 +995,35 @@ mod tests {
 
         let mut bad = base_vehicle();
         bad.tarmac_front_differential = Some([-1.0, 0.2, 0.05]);
+        assert!(bad.validate().is_err());
+
+        let mut bad = base_vehicle();
+        bad.tarmac_front_brake_share = Some(1.1);
+        assert!(bad.validate().is_err());
+
+        let mut bad = base_vehicle();
+        bad.tarmac_front_brake_share = Some(f32::NAN);
+        assert!(bad.validate().is_err());
+
+        let mut bad = base_vehicle();
+        bad.tarmac_centre_differential = Some(super::super::powertrain::CentreDifferentialSpec {
+            front_torque_share: Some(0.99),
+            ..Default::default()
+        });
+        assert!(bad.validate().is_err());
+
+        let mut bad = base_vehicle();
+        bad.tarmac_centre_differential = Some(super::super::powertrain::CentreDifferentialSpec {
+            max_lock_nm: -5.0,
+            ..Default::default()
+        });
+        assert!(bad.validate().is_err());
+
+        let mut bad = base_vehicle();
+        bad.tarmac_centre_differential = Some(super::super::powertrain::CentreDifferentialSpec {
+            brake_release: 1.5,
+            ..Default::default()
+        });
         assert!(bad.validate().is_err());
 
         let mut bad = base_vehicle();
@@ -1202,12 +1255,18 @@ mod tests {
         p205.validate().unwrap();
 
         let gravel_pt = p205.powertrain(CarSetup::default());
-        assert!((gravel_pt.spec().final_drive - 4.65).abs() < 1e-6);
+        assert!((gravel_pt.spec().final_drive - 5.10).abs() < 1e-6);
+        assert!((gravel_pt.spec().gears[0] - 2.85).abs() < 1e-6);
         assert!((gravel_pt.front_setup_shares()[0] - 0.34).abs() < 1e-6);
+        assert!((gravel_pt.spec().centre_differential.unwrap().max_lock_nm - 210.0).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[1] - 0.55).abs() < 1e-6);
 
         let tarmac_pt = p205.powertrain(CarSetup::france());
-        assert!((tarmac_pt.spec().final_drive - 4.30).abs() < 1e-6);
-        assert!((tarmac_pt.front_setup_shares()[0] - 0.34).abs() < 1e-6);
+        assert!((tarmac_pt.spec().final_drive - 5.35).abs() < 1e-6);
+        assert!((tarmac_pt.spec().gears[0] - 2.62).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[0] - 0.36).abs() < 1e-6);
+        assert!((tarmac_pt.spec().centre_differential.unwrap().max_lock_nm - 145.0).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.61).abs() < 1e-6);
     }
 
     #[test]

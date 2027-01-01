@@ -821,16 +821,27 @@ use super::*;
             assert!(selection.playable());
 
         let stock_206 = stage.default_206_setup();
+        let stock_205 = stage.default_car_setup(Some("205"), Default::default());
         let stock_stratos = stage.default_car_setup(Some("stratos"), Default::default());
         if tarmac {
             assert!(stock_206.is_tarmac_suspension());
             assert_eq!(stock_206.tires, crate::drive::Tires::DryTarmac);
+            assert!(stock_205.is_tarmac_suspension());
+            assert_eq!(stock_205.tires, crate::drive::Tires::DryTarmac);
+            assert_eq!(stock_205.ride_height_mm(), -44);
             assert_eq!(
                 stock_stratos,
                 DriveStage::FRANCE.default_car_setup(Some("stratos"), Default::default())
             );
         } else {
             assert!(!stock_206.is_tarmac_suspension());
+            assert!(!stock_205.is_tarmac_suspension());
+            let expected_tires = match stage.rally {
+                crate::drive::RallyCountry::Sweden => crate::drive::Tires::Snow,
+                crate::drive::RallyCountry::Uk => crate::drive::Tires::DryMud,
+                _ => crate::drive::Tires::DryGravel,
+            };
+            assert_eq!(stock_205.tires, expected_tires);
         }
 
             let mut edited = stock_206;

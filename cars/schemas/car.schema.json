@@ -90,8 +90,19 @@
         { "$ref": "#/$defs/diff_triple" }
       ]
     },
+    "tarmac_centre_differential": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/centre_differential" }
+      ]
+    },
     "brake_torque_nm": { "type": "number", "exclusiveMinimum": 0 },
     "front_brake_share": { "type": "number", "minimum": 0, "maximum": 1 },
+    "tarmac_front_brake_share": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1
+    },
     "handbrake_torque_nm": {
       "type": ["number", "null"],
       "minimum": 0
