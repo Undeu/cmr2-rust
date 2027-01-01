@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use glam::{DVec3, Quat, Vec2, Vec3, vec2, vec3};
+use glam::{DVec3, FloatExt, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 
 const AXIS_EPS_F32: f32 = 1e-12;
 const HULL_MAX_INPUT_POINTS: usize = 48;
