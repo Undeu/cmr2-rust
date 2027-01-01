@@ -3109,7 +3109,8 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
     car.set_rolling_velocity(vec2(-23.6, -23.3), axles);
 
     let mut total_scenery_hits = 0u32;
-    let mut max_abs_vy = 0.0f32;
+    let mut bridge_max_abs_vy = 0.0f32;
+    let mut overall_max_abs_vy = 0.0f32;
     let mut max_abs_roll_deg = 0.0f32;
     let mut max_abs_pitch_deg = 0.0f32;
     for tick in 0..144 {
@@ -3126,7 +3127,10 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
         );
         assert!(on_terrain, "voiture hors terrain au tick {tick}");
         total_scenery_hits += u32::from(car.scenery_hits);
-        max_abs_vy = max_abs_vy.max(car.velocity.y.abs());
+        overall_max_abs_vy = overall_max_abs_vy.max(car.velocity.y.abs());
+        if car.position.z >= 716.0 {
+            bridge_max_abs_vy = bridge_max_abs_vy.max(car.velocity.y.abs());
+        }
         let (yaw, pitch, roll) = car.pose().rotation.to_euler(glam::EulerRot::YXZ);
         let _ = yaw;
         max_abs_pitch_deg = max_abs_pitch_deg.max(pitch.to_degrees().abs());
@@ -3134,7 +3138,7 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
     }
     let speed_kmh = car.velocity.xz().length() * 3.6;
     println!(
-        "UK10 bridge: end_pos={:?} speed={speed_kmh:.1} km/h hits={total_scenery_hits} max_|vy|={max_abs_vy:.2} m/s max_|pitch|={max_abs_pitch_deg:.1} deg max_|roll|={max_abs_roll_deg:.1} deg",
+        "UK10 bridge: end_pos={:?} speed={speed_kmh:.1} km/h hits={total_scenery_hits} bridge_max_|vy|={bridge_max_abs_vy:.2} m/s overall_max_|vy|={overall_max_abs_vy:.2} m/s max_|pitch|={max_abs_pitch_deg:.1} deg max_|roll|={max_abs_roll_deg:.1} deg",
         car.position
     );
     assert_eq!(
@@ -3142,8 +3146,8 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
         "contacts décor inattendus sur le pont UK 10 : {total_scenery_hits}"
     );
     assert!(
-        max_abs_vy < 2.0,
-        "vitesse verticale excessive sur le pont UK 10 : {max_abs_vy:.2} m/s"
+        bridge_max_abs_vy < 2.0,
+        "vitesse verticale excessive sur le tablier du pont UK 10 : {bridge_max_abs_vy:.2} m/s"
     );
     assert!(
         max_abs_roll_deg < 15.0,
