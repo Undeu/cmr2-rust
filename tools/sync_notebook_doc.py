@@ -50,6 +50,7 @@ DRIVE_PHYSIQUE = {
     "src/drive/grip_overlay.rs",
     "src/drive/surface_detail.rs",
     "src/drive/tire.rs",
+    "src/drive/tire_model.rs",
     "src/drive/vehicle.rs",
 }
 
@@ -77,7 +78,11 @@ DRIVE_SCENE_CIEL = {
 def bucket_for(rel_path: str) -> str:
     if rel_path.startswith("src/gfx/"):
         return "CMR2_02_Gfx_Shaders"
-    if rel_path == "src/frontend.rs" or rel_path.startswith("src/frontend/"):
+    if (
+        rel_path == "src/frontend.rs"
+        or rel_path.startswith("src/frontend/")
+        or rel_path.startswith("src/drive/live_tuning/")
+    ):
         return "CMR2_03_Frontend_UI"
     if rel_path.startswith("src/drive/"):
         if rel_path.startswith("src/drive/physics/") or rel_path in DRIVE_PHYSIQUE:
