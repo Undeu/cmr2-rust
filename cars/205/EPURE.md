@@ -62,12 +62,12 @@ Mesures issues de `peugeot_205_closes_both_trains_with_symmetry_and_ackermann` (
 | Plage de carrossage terre (°) | −7,83 à +0,83 | −8,25 à +0,94 |
 | Rapport de mouvement terre | 0,730 | 0,729 |
 | Variation max \|pince\| terre (°) | 0,03 | 0,32 (dont +0,25 statique) |
-| Centre de roulis terre (mm) | +112,6 | +122,1 |
+| Centre de roulis terre (mm) | +112,5 | +122,2 |
 | Course statique asphalte `−44 mm` (mm) | 42,3 | 42,3 |
 | Carrossage statique asphalte (°) | −3,05 | −2,98 |
 | Pince statique asphalte [min, max] (°) | −0,09 [−0,11 ; −0,07] | +0,26 [+0,23 ; +0,34] |
 | Rapport de mouvement asphalte | 0,739 | 0,738 |
-| Centre de roulis asphalte `−44 mm` (mm) | +39,0 | +48,2 |
+| Centre de roulis asphalte `−44 mm` (mm) | +38,8 | +48,3 |
 
 Braquage en butée : **31,4° / 29,8°** (Ackermann **18,7 %**).
 
