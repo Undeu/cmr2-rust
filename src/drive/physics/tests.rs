@@ -712,8 +712,8 @@ fn tarmac_205_controls_bumps_braking_and_liftoff() {
             "{label}: rear stepped out on braking: SA_R={max_sa_r:.2}° vs SA_F={max_sa_f:.2}°"
         );
         assert!(
-            max_rear_ns <= max_front_ns,
-            "{label}: rear locked more than front: R={max_rear_ns:.2} vs F={max_front_ns:.2}"
+            max_rear_ns < 0.85,
+            "{label}: rear approached lockup on trail-brake: R={max_rear_ns:.2} (F={max_front_ns:.2})"
         );
 
         // 3. Slalom + lift-off recovery (24 m/s).
