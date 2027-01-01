@@ -516,6 +516,13 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
         if car.scenery_blocked_pose {
             blocked_ticks += 1;
         }
+        let before_e = car.impacts.scrape.energy_j + car.impacts.scenery.energy_j;
+        if car.scenery_hits > 0 && total_hits < 12 {
+            eprintln!(
+                "FEN x={:.2} z={:.2} v={:.2} km/h hits={} e={:.0} J blk={}",
+                car.position.x, car.position.z, speed, car.scenery_hits, before_e, u8::from(car.scenery_blocked_pose)
+            );
+        }
         max_drop_kmh = max_drop_kmh.max(prev_speed - speed);
         min_speed_kmh = min_speed_kmh.min(speed);
         max_vertical_mps = max_vertical_mps.max(car.velocity.y);
@@ -2920,6 +2927,16 @@ fn italy_1_guardrail_belly_and_stratos_low_impact_regressions() -> Result<()> {
                 axles,
             );
             let delta = car.position - prev_pos;
+            if tick < 5 {
+                eprintln!(
+                    "ITA1 {label} t={tick} p=({:.3},{:.3},{:.3}) v=({:.2},{:.2},{:.2}) d=({:+.3},{:+.3},{:+.3}) hits={} blk={} ov={}",
+                    car.position.x, car.position.y, car.position.z,
+                    car.velocity.x, car.velocity.y, car.velocity.z,
+                    delta.x, delta.y, delta.z,
+                    car.scenery_hits, u8::from(car.scenery_blocked_pose),
+                    u8::from(nearby.overlaps(&geometry.collider, car.pose())),
+                );
+            }
             assert!(
                 !nearby.overlaps(&geometry.collider, car.pose()),
                 "Italie 1 {label} tick {tick} : overlap persistant"
@@ -3239,6 +3256,16 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
         let ds = delta.length();
         max_delta = max_delta.max(ds);
         total_hits += u32::from(car.scenery_hits);
+        if tick < 50 && (tick % 5 == 0 || tick >= 35 || car.scenery_hits > 0) {
+            eprintln!(
+                "F5 t={tick:03} p=({:.3},{:.3},{:.3}) v=({:.2},{:.2},{:.2}) hdg={:.3} pit={:.2} rol={:.2} ang=({:.2},{:.2},{:.2}) hits={} blk={} ds={ds:.4}",
+                car.position.x, car.position.y, car.position.z,
+                car.velocity.x, car.velocity.y, car.velocity.z,
+                car.heading, car.pitch.to_degrees(), car.roll.to_degrees(),
+                car.angular_speed.x, car.angular_speed.y, car.angular_speed.z,
+                car.scenery_hits, u8::from(car.scenery_blocked_pose),
+            );
+        }
         assert!(
             !nearby.overlaps(&geometry.collider, car.pose()),
             "Finlande 5 run 6 tick {tick} : overlap persistant en {:?}",
