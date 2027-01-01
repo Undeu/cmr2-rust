@@ -3127,7 +3127,7 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
         assert!(on_terrain, "voiture hors terrain au tick {tick}");
         total_scenery_hits += u32::from(car.scenery_hits);
         max_abs_vy = max_abs_vy.max(car.velocity.y.abs());
-        let (yaw, pitch, roll) = car.rotation().to_euler(glam::EulerRot::YXZ);
+        let (yaw, pitch, roll) = car.pose().rotation.to_euler(glam::EulerRot::YXZ);
         let _ = yaw;
         max_abs_pitch_deg = max_abs_pitch_deg.max(pitch.to_degrees().abs());
         max_abs_roll_deg = max_abs_roll_deg.max(roll.to_degrees().abs());
