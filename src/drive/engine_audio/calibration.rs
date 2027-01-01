@@ -51,29 +51,32 @@ pub(super) const LAUNCH_POP_PEAK_SPL_DB: f32 = 133.0;
 /// Crête de claquement de rupteur (~124 dB SPL à 1 m).
 pub(super) const LIMITER_CRACK_PEAK_SPL_DB: f32 = 124.0;
 
-/// Niveau maximal par roue selon surface (~94 à 98 dB SPL à 1 m).
-pub(super) const TIRE_SURFACE_MAX_SPL_DB: f32 = 96.0;
+/// Niveau de roulement de base par roue sur surfaces meubles / roche (~84 dB SPL à 1 m).
+pub(super) const TIRE_ROLLING_BASE_SPL_DB: f32 = 84.0;
 
-/// Niveau maximal par roue en crissement sur asphalte / route dure (~104 dB SPL à 1 m).
-pub(super) const TIRE_ASPHALT_MAX_SPL_DB: f32 = 104.0;
+/// Niveau maximal par roue selon surface (~102 dB SPL à 1 m).
+pub(super) const TIRE_SURFACE_MAX_SPL_DB: f32 = 102.0;
 
-/// Crépitement gravier / boue sous caisse (~86 dB SPL max à 1 m).
-pub(super) const UNDERBODY_GRAVEL_MAX_SPL_DB: f32 = 86.0;
+/// Niveau maximal par roue en crissement sur asphalte / route dure (~110 dB SPL à 1 m).
+pub(super) const TIRE_ASPHALT_MAX_SPL_DB: f32 = 110.0;
 
-/// Crête maximale d'impact décor (~122 dB SPL à 1 m).
-pub(super) const IMPACT_DECOR_MAX_SPL_DB: f32 = 122.0;
+/// Crépitement gravier / boue sous caisse (~92 dB SPL max à 1 m).
+pub(super) const UNDERBODY_GRAVEL_MAX_SPL_DB: f32 = 92.0;
 
-/// Crête maximale d'impact réception (~118 dB SPL à 1 m).
-pub(super) const IMPACT_LANDING_MAX_SPL_DB: f32 = 118.0;
+/// Crête maximale d'impact décor (~128 dB SPL à 1 m).
+pub(super) const IMPACT_DECOR_MAX_SPL_DB: f32 = 128.0;
 
-/// Crête maximale de frottement carrosserie (~110 dB SPL à 1 m).
-pub(super) const IMPACT_SCRAPE_MAX_SPL_DB: f32 = 110.0;
+/// Crête maximale d'impact réception (~124 dB SPL à 1 m).
+pub(super) const IMPACT_LANDING_MAX_SPL_DB: f32 = 124.0;
 
-/// Crête maximale d'impact panneau léger (~108 dB SPL à 1 m).
-pub(super) const IMPACT_SIGN_MAX_SPL_DB: f32 = 108.0;
+/// Crête maximale de frottement carrosserie (~116 dB SPL à 1 m).
+pub(super) const IMPACT_SCRAPE_MAX_SPL_DB: f32 = 116.0;
 
-/// Crête maximale d'impact doux/amorti (paille, pneus, bois, ~112 dB SPL à 1 m).
-pub(super) const IMPACT_SOFT_MAX_SPL_DB: f32 = 112.0;
+/// Crête maximale d'impact panneau léger (~114 dB SPL à 1 m).
+pub(super) const IMPACT_SIGN_MAX_SPL_DB: f32 = 114.0;
+
+/// Crête maximale d'impact doux/amorti (paille, pneus, bois, ~118 dB SPL à 1 m).
+pub(super) const IMPACT_SOFT_MAX_SPL_DB: f32 = 118.0;
 
 /// Facteur d'échelle linéaire pour qu'une boucle normalisée à
 /// [`DEFAULT_NOMINAL_RMS`] émette exactement `target_spl_db` (RMS) à 1 m.

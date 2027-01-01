@@ -117,15 +117,15 @@ impl ProfileParams {
                 agc_attack_ms: 12.0,
                 agc_release_ms: 450.0,
                 comp_threshold_spl_db: 116.0,
-                comp_ratio: 1.6,
-                comp_knee_db: 6.0,
-                comp_attack_ms: 10.0,
+                comp_ratio: 3.0,
+                comp_knee_db: 8.0,
+                comp_attack_ms: 6.0,
                 comp_release_ms: 160.0,
-                sat_drive: 0.11,
-                sat_knee: 0.88,
-                sat_asymmetry: 0.02,
+                sat_drive: 0.085,
+                sat_knee: 0.82,
+                sat_asymmetry: 0.01,
                 stereo_width: 1.0,
-                output_trim: 0.65,
+                output_trim: 0.84,
             },
             AudioCameraProfile::Cockpit => Self {
                 hpf_hz: 32.0,
@@ -142,15 +142,15 @@ impl ProfileParams {
                 agc_attack_ms: 15.0,
                 agc_release_ms: 500.0,
                 comp_threshold_spl_db: 112.0,
-                comp_ratio: 2.0,
-                comp_knee_db: 6.0,
-                comp_attack_ms: 10.0,
+                comp_ratio: 3.5,
+                comp_knee_db: 8.0,
+                comp_attack_ms: 6.0,
                 comp_release_ms: 150.0,
-                sat_drive: 0.14,
+                sat_drive: 0.12,
                 sat_knee: 0.78,
-                sat_asymmetry: 0.04,
+                sat_asymmetry: 0.02,
                 stereo_width: 1.0,
-                output_trim: 0.72,
+                output_trim: 0.84,
             },
             AudioCameraProfile::Onboard => Self {
                 hpf_hz: 130.0,
@@ -167,15 +167,15 @@ impl ProfileParams {
                 agc_attack_ms: 8.0,
                 agc_release_ms: 400.0,
                 comp_threshold_spl_db: 108.0,
-                comp_ratio: 2.5,
-                comp_knee_db: 6.0,
-                comp_attack_ms: 5.0,
+                comp_ratio: 4.0,
+                comp_knee_db: 8.0,
+                comp_attack_ms: 4.0,
                 comp_release_ms: 110.0,
-                sat_drive: 0.20,
-                sat_knee: 0.65,
-                sat_asymmetry: 0.06,
+                sat_drive: 0.155,
+                sat_knee: 0.70,
+                sat_asymmetry: 0.03,
                 stereo_width: 1.0,
-                output_trim: 0.62,
+                output_trim: 0.80,
             },
             AudioCameraProfile::ReplayTv => Self {
                 hpf_hz: 165.0,
@@ -192,15 +192,15 @@ impl ProfileParams {
                 agc_attack_ms: 10.0,
                 agc_release_ms: 600.0,
                 comp_threshold_spl_db: 100.0,
-                comp_ratio: 4.5,
-                comp_knee_db: 6.0,
-                comp_attack_ms: 4.0,
+                comp_ratio: 6.0,
+                comp_knee_db: 8.0,
+                comp_attack_ms: 3.0,
                 comp_release_ms: 100.0,
-                sat_drive: 0.72,
-                sat_knee: 0.48,
-                sat_asymmetry: 0.10,
+                sat_drive: 0.63,
+                sat_knee: 0.62,
+                sat_asymmetry: 0.05,
                 stereo_width: 0.42,
-                output_trim: 0.72,
+                output_trim: 0.82,
             },
         }
     }
@@ -1012,6 +1012,64 @@ mod tests {
         assert!(
             elapsed_ms < 400.0,
             "camera_dsp unexpectedly slow in debug at 96 kHz / 8ch: {elapsed_ms:.2} ms/s"
+        );
+    }
+
+    #[test]
+    fn loud_sustained_tunnel_signal_avoids_harsh_clipping_while_preserving_mid_level_linearity() {
+        let sr = 48_000.0;
+        let mid_amp = calibration::spl_to_linear(95.0);
+        for profile in [
+            AudioCameraProfile::Exterior,
+            AudioCameraProfile::Cockpit,
+            AudioCameraProfile::Onboard,
+        ] {
+            let mut dsp = CameraDsp::new(sr);
+            dsp.on_cut(profile);
+            let total = (sr * 0.5) as usize;
+            let skip = (sr * 0.25) as usize;
+            for i in 0..total {
+                let x = mid_amp * (2.0 * PI * 440.0 * i as f32 / sr).sin();
+                let mut frame = [x, x, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                dsp.process_frame(&mut frame, 2);
+                if i >= skip {
+                    assert!(
+                        !dsp.snapshot().sat_active,
+                        "{profile:?} should stay linear (no saturation) at 95 dB SPL"
+                    );
+                }
+            }
+        }
+
+        let loud_amp = calibration::spl_to_linear(126.0);
+        let mut dsp = CameraDsp::new(sr);
+        dsp.on_cut(AudioCameraProfile::Exterior);
+        let total = (sr * 0.8) as usize;
+        let skip = (sr * 0.3) as usize;
+        let mut sat_frames = 0usize;
+        let mut counted = 0usize;
+        let mut peak = 0.0_f32;
+        for i in 0..total {
+            let x = loud_amp * (2.0 * PI * 440.0 * i as f32 / sr).sin();
+            let mut frame = [x, x, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            dsp.process_frame(&mut frame, 2);
+            if i >= skip {
+                counted += 1;
+                if dsp.snapshot().sat_active {
+                    sat_frames += 1;
+                }
+                peak = peak.max(frame[0].abs()).max(frame[1].abs());
+            }
+        }
+        let sat_ratio = sat_frames as f32 / counted as f32;
+        assert!(
+            peak < 0.99,
+            "Exterior 126 dB SPL tunnel signal must stay below 0.99 (got {peak})"
+        );
+        assert!(
+            sat_ratio < 0.05,
+            "Exterior 126 dB SPL tunnel signal saturated too often: {:.2}%",
+            sat_ratio * 100.0
         );
     }
 }

@@ -711,10 +711,11 @@ fn physical_spl_hierarchy_and_unclipped_pop_headroom() {
     let mut mixer = synthetic_bank(BankConfig::default());
     let (eng_spl, exh_spl) = measure_bank_spl(&mut mixer, 5_000.0, 1.0, 4_096);
     assert!(
-        exh_spl > eng_spl
-            && eng_spl > TIRE_ASPHALT_MAX_SPL_DB
-            && TIRE_ASPHALT_MAX_SPL_DB > TIRE_SURFACE_MAX_SPL_DB,
-        "expected exhaust ({exh_spl:.1}) > engine ({eng_spl:.1}) > asphalt ({TIRE_ASPHALT_MAX_SPL_DB:.1}) > loose tires ({TIRE_SURFACE_MAX_SPL_DB:.1})"
+        exh_spl > TIRE_ASPHALT_MAX_SPL_DB
+            && exh_spl > eng_spl
+            && TIRE_ASPHALT_MAX_SPL_DB > TIRE_SURFACE_MAX_SPL_DB
+            && eng_spl > TIRE_SURFACE_MAX_SPL_DB,
+        "expected exhaust ({exh_spl:.1}) > asphalt ({TIRE_ASPHALT_MAX_SPL_DB:.1}) & engine ({eng_spl:.1}) > loose tires ({TIRE_SURFACE_MAX_SPL_DB:.1})"
     );
 
     // Shift pop peak must exceed continuous exhaust RMS by >= 10 dB without premature clipping.

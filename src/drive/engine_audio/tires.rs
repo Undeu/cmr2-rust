@@ -5,7 +5,8 @@ use crate::{Result, archive};
 use super::{
     super::terrain::SurfaceKind,
     calibration::{
-        DEFAULT_NOMINAL_RMS, TIRE_ASPHALT_MAX_SPL_DB, TIRE_SURFACE_MAX_SPL_DB, spl_to_linear,
+        DEFAULT_NOMINAL_RMS, TIRE_ASPHALT_MAX_SPL_DB, TIRE_ROLLING_BASE_SPL_DB,
+        TIRE_SURFACE_MAX_SPL_DB, spl_to_linear,
     },
     ramp,
     wav::SampleLoop,
@@ -92,7 +93,7 @@ pub(super) fn tire_surface_levels(
     };
     let max_hard_road = spl_to_linear(TIRE_ASPHALT_MAX_SPL_DB);
     let max_loose = spl_to_linear(TIRE_SURFACE_MAX_SPL_DB);
-    let rolling_base = spl_to_linear(78.0);
+    let rolling_base = spl_to_linear(TIRE_ROLLING_BASE_SPL_DB);
     let (layer, level) = match kind {
         SurfaceKind::Asphalt => (5, max_hard_road * gain),
         SurfaceKind::Road => (0, max_hard_road * gain),
