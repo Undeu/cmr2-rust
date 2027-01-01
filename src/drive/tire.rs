@@ -1344,7 +1344,7 @@ mod tests {
         }
 
         let grass = Surface::from_id(21, Tires::DryGravel);
-        assert_eq!(grass.grip, 0.30);
+        assert!((grass.grip - 0.25).abs() < 1e-6);
         assert_eq!(
             grass.loose_ground_force(vec2(0.0, 0.4), 0.4, 3000.0, 0.0),
             0.0
@@ -1493,11 +1493,11 @@ mod tests {
         let gravel = Surface::from_id(13, Tires::DryGravel).grip;
         assert_eq!(asphalt_dry_tarmac, 1.0);
         assert!(asphalt < 1.0 && asphalt > gravel);
-        assert_eq!(gravel, 0.68);
+        assert!((gravel - 0.58).abs() < 1e-6);
         assert_eq!(Surface::from_id(19, Tires::DryGravel).grip, gravel);
         for id in [26, 46, 47, 50] {
             let soil = Surface::from_id(id, Tires::DryGravel).grip;
-            assert!((soil - 0.56).abs() < 1e-6, "surface {id}: {soil}");
+            assert!((soil - 0.47).abs() < 1e-6, "surface {id}: {soil}");
             assert!(soil < gravel && gravel < asphalt);
         }
         assert_eq!(
@@ -1506,7 +1506,7 @@ mod tests {
         );
         for id in [21, 22, 32] {
             let grass = Surface::from_id(id, Tires::DryGravel).grip;
-            assert!((grass - 0.30).abs() < 1e-6, "grass {id}: {grass}");
+            assert!((grass - 0.25).abs() < 1e-6, "grass {id}: {grass}");
         }
     }
 

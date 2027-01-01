@@ -2,8 +2,8 @@ use super::{Tires, tarmac_hard::CompoundParams, terrain::SurfaceKind};
 
 pub(super) const BASE_LATERAL_STIFFNESS_SCALE: f32 = 1.25;
 pub(super) const BASE_LATERAL_SHEAR_RATE: f32 = 450_000.0;
-const SOIL_PLOWING: f32 = 0.95;
-const GRASS_PLOWING: f32 = 1.25 * 0.5;
+const SOIL_PLOWING: f32 = 0.80;
+const GRASS_PLOWING: f32 = 0.52;
 const SOIL_YIELD: f32 = 0.46;
 const GRASS_YIELD: f32 = 0.52;
 const SNOW_BASE_TREAD_GRIP: f32 = 0.95;
@@ -227,7 +227,7 @@ pub(super) const fn tire_spec(tires: Tires) -> TireSpec {
             vertical_rate_scale: 0.70,
             vertical_damping_scale: 0.84,
             hard_dry_grip: 0.78,
-            gravel_affinity: 0.96,
+            gravel_affinity: 0.94,
             soil_affinity: 1.03,
             grass_affinity: 1.02,
             mud_affinity: 0.95,
@@ -377,13 +377,13 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::Gravel => SurfaceSpec {
             label: "Gravel",
-            base_grip: 0.68,
+            base_grip: 0.58,
             domain: SurfaceDomain::Gravel,
             hardness: 0.30,
             wet_film: 0.72,
             hydroplane_film: 0.15,
             standing_water: 0.00,
-            plowing: 0.68,
+            plowing: 0.58,
             soil_yield: 0.38,
             is_grass: false,
             is_winter_snow: false,
@@ -395,7 +395,7 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::Soil => SurfaceSpec {
             label: "Soil",
-            base_grip: 0.56,
+            base_grip: 0.47,
             domain: SurfaceDomain::Soil,
             hardness: 0.15,
             wet_film: 0.65,
@@ -413,7 +413,7 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::SoilGrassEdge => SurfaceSpec {
             label: "SoilGrassEdge",
-            base_grip: 0.44,
+            base_grip: 0.36,
             domain: SurfaceDomain::SoilGrassEdge,
             hardness: 0.12,
             wet_film: 0.68,
@@ -431,7 +431,7 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::Grass => SurfaceSpec {
             label: "Grass",
-            base_grip: 0.30,
+            base_grip: 0.25,
             domain: SurfaceDomain::Grass,
             hardness: 0.10,
             wet_film: 0.75,
@@ -449,13 +449,13 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::Mud => SurfaceSpec {
             label: "Mud",
-            base_grip: 0.42,
+            base_grip: 0.35,
             domain: SurfaceDomain::Mud,
             hardness: 0.04,
             wet_film: 0.30,
             hydroplane_film: 0.15,
             standing_water: 0.15,
-            plowing: 1.10,
+            plowing: 0.90,
             soil_yield: 0.54,
             is_grass: false,
             is_winter_snow: false,
@@ -467,7 +467,7 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::ShallowWater => SurfaceSpec {
             label: "ShallowWater",
-            base_grip: 0.52,
+            base_grip: 0.46,
             domain: SurfaceDomain::Water,
             hardness: 0.45,
             wet_film: 0.00,
@@ -485,7 +485,7 @@ pub(super) const fn surface_spec(kind: SurfaceKind) -> SurfaceSpec {
         },
         SurfaceKind::DeepWater => SurfaceSpec {
             label: "DeepWater",
-            base_grip: 0.38,
+            base_grip: 0.33,
             domain: SurfaceDomain::Water,
             hardness: 0.15,
             wet_film: 0.00,
@@ -1083,10 +1083,10 @@ mod tests {
         assert!((a1.lateral_shear_rate - 450_000.0).abs() < 1e-3);
         assert!((a1.rolling_resistance_scale - 1.0).abs() < 1e-6);
 
-        // Anchor 2: DryGravel on dry Gravel / Soil / Grass (Finland 1)
+        // Anchor 2: DryGravel on dry Gravel / Soil / Grass (Finland 1 — recalibrated 2027-01-01)
         let g = resolve_interaction(SurfaceKind::Gravel, Tires::DryGravel, 0.0);
-        assert!((g.grip - 0.68).abs() < 1e-6);
-        assert!((g.plowing - 0.68).abs() < 1e-6);
+        assert!((g.grip - 0.58).abs() < 1e-6);
+        assert!((g.plowing - 0.58).abs() < 1e-6);
         assert!((g.tread_shear - 0.32).abs() < 1e-6);
         assert!((g.rolling_resistance_scale - 2.4).abs() < 1e-6);
         assert_eq!(g.compound, CompoundParams::BASE);
@@ -1094,12 +1094,12 @@ mod tests {
         assert!((g.relaxation_scale - 1.0).abs() < 1e-6);
 
         let soil = resolve_interaction(SurfaceKind::Soil, Tires::DryGravel, 0.0);
-        assert!((soil.grip - 0.56).abs() < 1e-6);
-        assert!((soil.plowing - 0.95).abs() < 1e-6);
+        assert!((soil.grip - 0.47).abs() < 1e-6);
+        assert!((soil.plowing - 0.80).abs() < 1e-6);
 
         let grass = resolve_interaction(SurfaceKind::Grass, Tires::DryGravel, 0.0);
-        assert!((grass.grip - 0.30).abs() < 1e-6);
-        assert!((grass.plowing - 0.625).abs() < 1e-6);
+        assert!((grass.grip - 0.25).abs() < 1e-6);
+        assert!((grass.plowing - 0.52).abs() < 1e-6);
 
         // Anchor 3: Snow on dry winter surfaces (Sweden 1)
         for (kind, expected_grip, expected_stud, expected_plow, expected_rr) in [
