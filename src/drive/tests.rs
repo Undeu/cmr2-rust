@@ -173,10 +173,12 @@ fn peugeot_205_stays_calm_on_france_bumps_and_decel() -> Result<()> {
                 "{label} tick {tick}"
             );
             let sa_f = 0.5
-                * (car.tire_contacts[0].slip_angle.abs() + car.tire_contacts[1].slip_angle.abs())
+                * (car.suspension_contacts[0].tire.slip_angle.abs()
+                    + car.suspension_contacts[1].tire.slip_angle.abs())
                     .to_degrees();
             let sa_r = 0.5
-                * (car.tire_contacts[2].slip_angle.abs() + car.tire_contacts[3].slip_angle.abs())
+                * (car.suspension_contacts[2].tire.slip_angle.abs()
+                    + car.suspension_contacts[3].tire.slip_angle.abs())
                     .to_degrees();
             if tick < 360 {
                 bump_ticks += 1;
