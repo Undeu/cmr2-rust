@@ -40,6 +40,10 @@ pub(super) struct CompoundParams {
     pub lateral_peak_scale: f32,
     pub lateral_falloff_level: f32,
     pub drive_falloff_level: f32,
+    pub brake_falloff_level: f32,
+    pub falloff_speed: f32,
+    pub braking_gain_scale: f32,
+    pub camber_gain_scale: f32,
     pub excess_lateral_slide: f32,
     pub adjust_lateral_scrub_speed: bool,
 }
@@ -50,6 +54,10 @@ impl CompoundParams {
         lateral_peak_scale: 1.0,
         lateral_falloff_level: FALLOFF_LEVEL,
         drive_falloff_level: FALLOFF_LEVEL,
+        brake_falloff_level: FALLOFF_LEVEL,
+        falloff_speed: FALLOFF_SPEED,
+        braking_gain_scale: 1.0,
+        camber_gain_scale: 1.0,
         excess_lateral_slide: 1.0,
         adjust_lateral_scrub_speed: false,
     };
@@ -59,6 +67,10 @@ impl CompoundParams {
         lateral_peak_scale: DRY_ASPHALT_LATERAL_PEAK_SCALE,
         lateral_falloff_level: DRY_ASPHALT_LATERAL_FALLOFF_LEVEL,
         drive_falloff_level: DRY_ASPHALT_DRIVE_FALLOFF_LEVEL,
+        brake_falloff_level: FALLOFF_LEVEL,
+        falloff_speed: FALLOFF_SPEED,
+        braking_gain_scale: 1.0,
+        camber_gain_scale: 1.0,
         excess_lateral_slide: DRY_ASPHALT_EXCESS_LATERAL_SLIDE,
         adjust_lateral_scrub_speed: true,
     };
@@ -68,6 +80,36 @@ impl CompoundParams {
             &Self::DRY_ASPHALT
         } else {
             &Self::BASE
+        }
+    }
+
+    pub(super) fn lerp(self, other: Self, t: f32) -> Self {
+        let f = t.clamp(0.0, 1.0);
+        let l = |a: f32, b: f32| a + (b - a) * f;
+        // When `excess_lateral_slide == 1.0`, the scrub-speed adjustment is an exact no-op,
+        // so enabling it whenever either endpoint uses it yields a C0/C1 smooth blend.
+        let a_excess = if self.adjust_lateral_scrub_speed {
+            self.excess_lateral_slide
+        } else {
+            1.0
+        };
+        let b_excess = if other.adjust_lateral_scrub_speed {
+            other.excess_lateral_slide
+        } else {
+            1.0
+        };
+        let adjust = self.adjust_lateral_scrub_speed || other.adjust_lateral_scrub_speed;
+        Self {
+            lateral_load_exponent: l(self.lateral_load_exponent, other.lateral_load_exponent),
+            lateral_peak_scale: l(self.lateral_peak_scale, other.lateral_peak_scale),
+            lateral_falloff_level: l(self.lateral_falloff_level, other.lateral_falloff_level),
+            drive_falloff_level: l(self.drive_falloff_level, other.drive_falloff_level),
+            brake_falloff_level: l(self.brake_falloff_level, other.brake_falloff_level),
+            falloff_speed: l(self.falloff_speed, other.falloff_speed),
+            braking_gain_scale: l(self.braking_gain_scale, other.braking_gain_scale),
+            camber_gain_scale: l(self.camber_gain_scale, other.camber_gain_scale),
+            excess_lateral_slide: if adjust { l(a_excess, b_excess) } else { 1.0 },
+            adjust_lateral_scrub_speed: adjust,
         }
     }
 }
@@ -90,21 +132,13 @@ impl Carcass {
     pub(super) fn for_tires(tires: Tires, vehicle_reference_load: f32) -> Self {
         // Vertical stiffness and damping factors relative to the 206 WRC dry tarmac tire.
         // Higher-sidewall gravel, mud, and snow tires flex more vertically.
-        let (tire_rate_scale, tire_damping_scale) = match tires {
-            Tires::DryTarmac => (1.00, 1.00),
-            Tires::WetTarmac => (0.94, 0.97),
-            Tires::DryGravel => (0.72, 0.85),
-            Tires::WetGravel => (0.70, 0.84),
-            Tires::DryMud => (0.68, 0.82),
-            Tires::WetMud => (0.66, 0.81),
-            Tires::Snow => (0.65, 0.80),
-        };
+        let spec = super::tire_model::tire_spec(tires);
         let ref_load = vehicle_reference_load.max(500.0);
         let load_scale = (ref_load / REFERENCE_LOAD).clamp(0.45, 1.50);
         Self {
             reference_load: ref_load,
-            rate_scale: tire_rate_scale * load_scale,
-            damping_scale: tire_damping_scale * load_scale,
+            rate_scale: spec.vertical_rate_scale * load_scale,
+            damping_scale: spec.vertical_damping_scale * load_scale,
         }
     }
 
@@ -219,7 +253,7 @@ impl Contact {
         if self.load <= 0.0 || (slip_ratio == 0.0 && slip_angle == 0.0 && self.camber == 0.0) {
             return Forces::default();
         }
-        let angle = slip_angle + self.camber.sin() * CAMBER_GAIN;
+        let angle = slip_angle + self.camber.sin() * (CAMBER_GAIN * params.camber_gain_scale);
         let (lateral, longitudinal) = slip_angle.sin_cos();
         let sliding_speed = self.speed * lateral.hypot(slip_ratio * longitudinal);
         let grip = self.friction / (1.0 + sliding_speed * SPEED_SENSITIVITY);
@@ -249,7 +283,7 @@ impl Contact {
         let mut lateral_capacity = reference_capacity.y * lateral_grip;
         let mut longitudinal_capacity = load_capacity.x;
         if slip_ratio < 0.0 {
-            longitudinal_capacity *= BRAKING_GAIN;
+            longitudinal_capacity *= BRAKING_GAIN * params.braking_gain_scale;
         }
         let signed_camber = if self.camber * angle >= 0.0 {
             -self.camber.abs()
@@ -281,11 +315,23 @@ impl Contact {
         let longitudinal_falloff = if slip_ratio > 0.0 {
             params.drive_falloff_level
         } else {
-            FALLOFF_LEVEL
+            params.brake_falloff_level
         };
         let force = vec2(
-            longitudinal_capacity * brush(combined, longitudinal_peak, longitudinal_falloff),
-            lateral_capacity * brush(lateral_demand, peak, lateral_falloff),
+            longitudinal_capacity
+                * brush(
+                    combined,
+                    longitudinal_peak,
+                    longitudinal_falloff,
+                    params.falloff_speed,
+                ),
+            lateral_capacity
+                * brush(
+                    lateral_demand,
+                    peak,
+                    lateral_falloff,
+                    params.falloff_speed,
+                ),
         ) * (slip / combined);
         // The pneumatic trail falls through zero as the tread slides.
         let adhesion = (1.0 - 0.8 * normalized).clamp(0.0, 1.0);
@@ -311,11 +357,11 @@ fn bound_normalized_slip(raw: f32) -> f32 {
     }
 }
 
-fn brush(combined: f32, peak: f32, falloff_level: f32) -> f32 {
+fn brush(combined: f32, peak: f32, falloff_level: f32, falloff_speed: f32) -> f32 {
     if combined <= peak {
         1.0 - (1.0 - combined / peak).powi(3)
     } else {
-        falloff_level + (1.0 - falloff_level) / (1.0 + (combined - peak) * FALLOFF_SPEED)
+        falloff_level + (1.0 - falloff_level) / (1.0 + (combined - peak) * falloff_speed)
     }
 }
 

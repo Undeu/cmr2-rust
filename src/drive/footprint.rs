@@ -16,20 +16,11 @@ pub(super) struct Profile {
 
 impl Profile {
     pub fn for_tires(tires: Tires) -> Self {
-        // Provisional dimensions and land ratios until the actual tires are measured.
-        let (tread_width_m, rubber_fraction) = match tires {
-            Tires::DryTarmac => (0.20, 0.90),
-            Tires::WetTarmac => (0.20, 0.78),
-            Tires::DryGravel => (0.17, 0.68),
-            Tires::WetGravel => (0.17, 0.62),
-            Tires::DryMud => (0.17, 0.56),
-            Tires::WetMud => (0.17, 0.50),
-            Tires::Snow => (0.15, 0.65),
-        };
+        let spec = super::tire_model::tire_spec(tires);
         Self {
-            tread_width_m,
-            crown_drop_m: 0.006,
-            rubber_fraction,
+            tread_width_m: spec.tread_width_m,
+            crown_drop_m: spec.crown_drop_m,
+            rubber_fraction: spec.rubber_fraction,
             _legacy_pressure_grip_exponent: None,
         }
     }

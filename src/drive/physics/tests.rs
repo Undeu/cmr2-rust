@@ -3833,3 +3833,100 @@ fn staged_physics_adapts_live_to_ride_height_change() {
         car.position.y - base_y
     );
 }
+
+#[test]
+fn tire_model_hydroplaning_wet_gravel_and_dry_tarmac_at_vehicle_level() {
+    use crate::drive::terrain::{ASPHALT, GRAVEL_ROAD_A};
+
+    let brake_speed_after = |surface: u16, tires: Tires, wetness: f32, v0: f32, steps: usize| {
+        let (terrain, _, axles) = setup_on_surface(0.0, surface);
+        let mut s = CarSetup::default();
+        s.tires = tires;
+        let mut car = Car::at_start_with_setup(
+            Vec3::ZERO,
+            0.0,
+            terrain.ground(Vec2::ZERO, 0.0).unwrap(),
+            axles,
+            s,
+            Powertrain::new(s),
+        );
+        car.surface_wetness = wetness;
+        car.set_rolling_velocity(vec2(0.0, v0), axles);
+        run(
+            &mut car,
+            Controls {
+                brake: 1.0,
+                brake_only: true,
+                ..Controls::default()
+            },
+            &terrain,
+            axles,
+            steps,
+        );
+        car.horizontal_speed()
+    };
+
+    let corner_lat_g = |surface: u16, tires: Tires, wetness: f32, v0: f32| {
+        let (terrain, _, axles) = setup_on_surface(0.0, surface);
+        let mut s = CarSetup::default();
+        s.tires = tires;
+        let mut car = Car::at_start_with_setup(
+            Vec3::ZERO,
+            0.0,
+            terrain.ground(Vec2::ZERO, 0.0).unwrap(),
+            axles,
+            s,
+            Powertrain::new(s),
+        );
+        car.surface_wetness = wetness;
+        car.set_rolling_velocity(vec2(0.0, v0), axles);
+        run(
+            &mut car,
+            Controls {
+                steer: 0.45,
+                ..Controls::default()
+            },
+            &terrain,
+            axles,
+            90,
+        );
+        // Lateral speed built up from straight-ahead heading (approx lateral cornering grip).
+        car.velocity.x.abs()
+    };
+
+    // High-speed wet asphalt (36 m/s ~ 130 km/h): WetTarmac brakes and corners far better than DryTarmac.
+    let wet_slick_brake = brake_speed_after(ASPHALT, Tires::DryTarmac, 1.0, 36.0, 180);
+    let wet_rain_brake = brake_speed_after(ASPHALT, Tires::WetTarmac, 1.0, 36.0, 180);
+    assert!(
+        wet_rain_brake + 5.0 < wet_slick_brake,
+        "at 130 km/h in heavy rain, WetTarmac ({wet_rain_brake:.2}) should brake far better than DryTarmac ({wet_slick_brake:.2})"
+    );
+    let wet_slick_lat = corner_lat_g(ASPHALT, Tires::DryTarmac, 1.0, 36.0);
+    let wet_rain_lat = corner_lat_g(ASPHALT, Tires::WetTarmac, 1.0, 36.0);
+    assert!(
+        wet_rain_lat > wet_slick_lat + 2.0,
+        "at 130 km/h in heavy rain, WetTarmac ({wet_rain_lat:.2}) should turn far better than DryTarmac ({wet_slick_lat:.2})"
+    );
+
+    // Wet gravel (full rain): WetGravel beats DryGravel in braking.
+    let wet_dg_brake = brake_speed_after(GRAVEL_ROAD_A, Tires::DryGravel, 1.0, 25.0, 150);
+    let wet_wg_brake = brake_speed_after(GRAVEL_ROAD_A, Tires::WetGravel, 1.0, 25.0, 150);
+    assert!(
+        wet_wg_brake + 0.5 < wet_dg_brake,
+        "in heavy rain on gravel, WetGravel ({wet_wg_brake:.2}) should brake better than DryGravel ({wet_dg_brake:.2})"
+    );
+
+    // Dry asphalt: DryTarmac dominates Snow in braking and cornering.
+    let dry_tarmac_brake = brake_speed_after(ASPHALT, Tires::DryTarmac, 0.0, 28.0, 150);
+    let dry_snow_brake = brake_speed_after(ASPHALT, Tires::Snow, 0.0, 28.0, 150);
+    assert!(
+        dry_tarmac_brake + 6.0 < dry_snow_brake,
+        "on dry asphalt, DryTarmac ({dry_tarmac_brake:.2}) should crush Snow ({dry_snow_brake:.2})"
+    );
+    let dry_tarmac_lat = corner_lat_g(ASPHALT, Tires::DryTarmac, 0.0, 28.0);
+    let dry_snow_lat = corner_lat_g(ASPHALT, Tires::Snow, 0.0, 28.0);
+    assert!(
+        dry_tarmac_lat > dry_snow_lat + 2.5,
+        "on dry asphalt, DryTarmac ({dry_tarmac_lat:.2}) should corner far better than Snow ({dry_snow_lat:.2})"
+    );
+}

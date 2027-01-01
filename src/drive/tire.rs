@@ -7,22 +7,18 @@ use super::{
     footprint::{Footprint, MAX_SURFACES, contact_length},
     physics::STEP,
     suspension::Wheel,
-    tarmac_hard::{self, Contact},
+    tarmac_hard::{self, CompoundParams, Contact},
     terrain::SurfaceKind,
+    tire_model,
 };
 
-const SOIL_PLOWING: f32 = 0.95;
-const GRASS_PLOWING: f32 = 1.25 * 0.5;
 const LOOSE_GROUND_YIELD_RATIO: f32 = 1.55;
-const SOIL_YIELD: f32 = 0.46;
-const GRASS_YIELD: f32 = 0.52;
-const SNOW_BASE_TREAD_GRIP: f32 = 0.95;
 const DRY_ASPHALT_LATERAL_ROLLING_REDUCTION: f32 = 0.45;
 const TREAD_RELAXATION_LENGTH: f32 = 0.20 * tarmac_hard::RELAXATION_LENGTH;
-const TREAD_LATERAL_STIFFNESS_SCALE: f32 = 1.25;
 // Visual tire width of the reference 206 WRC mesh (m). Width scaling is 1.0 at this width.
 pub(super) const REFERENCE_TIRE_WIDTH: f32 = 0.2417;
-const LATERAL_SHEAR_RATE_N_PER_M: f32 = 450_000.0;
+#[cfg(test)]
+const LATERAL_SHEAR_RATE_N_PER_M: f32 = tire_model::BASE_LATERAL_SHEAR_RATE;
 const LATERAL_SHEAR_TRAVEL_M: f32 = 0.030;
 const STUD_RISE_SPEED_MPS: f32 = 1.75;
 const STUD_DECAY_ONSET_MPS: f32 = 5.0;
@@ -43,38 +39,27 @@ fn stud_bite(slip_speed: f32) -> f32 {
     rise * decay
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum TreadGroup {
-    Neutral,
-    Asphalt,
-    Gravel,
-    Soil,
-    SoilGrassEdge,
-    Grass,
-    Mud,
-    Water,
-    Winter,
-}
-
-fn default_rolling_resistance_scale() -> f32 {
-    1.0
-}
-
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub(super) struct SurfaceProperties {
+    #[allow(dead_code)]
     pub base_grip: f32,
-    tread_group: TreadGroup,
+    #[allow(dead_code)]
     pub plowing: f32,
+    #[allow(dead_code)]
     pub soil_yield: f32,
+    #[allow(dead_code)]
     pub is_grass: bool,
+    #[allow(dead_code)]
     pub is_winter_snow: bool,
+    #[allow(dead_code)]
     pub dry_asphalt_eligible: bool,
+    #[allow(dead_code)]
     pub stud_peak: f32,
     #[serde(default)]
     pub linear_drag: f32,
     #[serde(default)]
     pub quad_drag: f32,
+    #[allow(dead_code)]
     #[serde(default = "default_rolling_resistance_scale")]
     pub rolling_resistance_scale: f32,
 }
@@ -84,230 +69,20 @@ pub(super) fn surface_kind_from_id(id: u16) -> SurfaceKind {
     SurfaceKind::from_id(id)
 }
 
-/// Data-driven surface property table decoupled from raw HPC / Finland 1 surface IDs.
+/// Data-driven surface property view backed by `tire_model::surface_spec`.
 pub(super) const fn surface_properties(kind: SurfaceKind) -> SurfaceProperties {
-    match kind {
-        SurfaceKind::Asphalt => SurfaceProperties {
-            base_grip: 1.0,
-            tread_group: TreadGroup::Asphalt,
-            plowing: 0.0,
-            soil_yield: 0.0,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: true,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 1.0,
-        },
-        SurfaceKind::Road => SurfaceProperties {
-            base_grip: 1.0,
-            tread_group: TreadGroup::Asphalt,
-            plowing: 0.0,
-            soil_yield: 0.0,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 1.0,
-        },
-        SurfaceKind::Mud => SurfaceProperties {
-            base_grip: 0.42,
-            tread_group: TreadGroup::Mud,
-            plowing: 1.10,
-            soil_yield: 0.54,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 3.5,
-            quad_drag: 0.12,
-            rolling_resistance_scale: 2.8,
-        },
-        SurfaceKind::ShallowWater => SurfaceProperties {
-            base_grip: 0.52,
-            tread_group: TreadGroup::Water,
-            plowing: 0.18,
-            soil_yield: 0.25,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 6.0,
-            quad_drag: 1.6,
-            rolling_resistance_scale: 1.5,
-        },
-        SurfaceKind::DeepWater => SurfaceProperties {
-            base_grip: 0.36,
-            tread_group: TreadGroup::Water,
-            plowing: 0.42,
-            soil_yield: 0.40,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 18.0,
-            quad_drag: 5.5,
-            rolling_resistance_scale: 2.0,
-        },
-        SurfaceKind::Gravel => SurfaceProperties {
-            base_grip: 0.68,
-            tread_group: TreadGroup::Gravel,
-            plowing: 0.68,
-            soil_yield: 0.38,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 2.4,
-        },
-        SurfaceKind::Soil => SurfaceProperties {
-            base_grip: 0.56,
-            tread_group: TreadGroup::Soil,
-            plowing: SOIL_PLOWING,
-            soil_yield: SOIL_YIELD,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 3.4,
-        },
-        SurfaceKind::SoilGrassEdge => SurfaceProperties {
-            base_grip: 0.56,
-            tread_group: TreadGroup::SoilGrassEdge,
-            plowing: (SOIL_PLOWING + GRASS_PLOWING) * 0.5,
-            soil_yield: (SOIL_YIELD + GRASS_YIELD) * 0.5,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 3.8,
-        },
-        SurfaceKind::Grass => SurfaceProperties {
-            base_grip: 0.60,
-            tread_group: TreadGroup::Grass,
-            plowing: GRASS_PLOWING,
-            soil_yield: GRASS_YIELD,
-            is_grass: true,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 4.2,
-        },
-        SurfaceKind::Rock => SurfaceProperties {
-            base_grip: 0.65,
-            tread_group: TreadGroup::Neutral,
-            plowing: 0.0,
-            soil_yield: 0.0,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 1.2,
-        },
-        SurfaceKind::PackedSnow => SurfaceProperties {
-            base_grip: 0.35,
-            tread_group: TreadGroup::Winter,
-            plowing: 0.16,
-            soil_yield: 0.32,
-            is_grass: false,
-            is_winter_snow: true,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.38,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 2.2,
-        },
-        SurfaceKind::GrainySnow => SurfaceProperties {
-            base_grip: 0.30,
-            tread_group: TreadGroup::Winter,
-            plowing: 0.36,
-            soil_yield: 0.39,
-            is_grass: false,
-            is_winter_snow: true,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.24,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 3.4,
-        },
-        SurfaceKind::Ice => SurfaceProperties {
-            base_grip: 0.22,
-            tread_group: TreadGroup::Winter,
-            plowing: 0.0,
-            soil_yield: 0.0,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.46,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 0.9,
-        },
-        SurfaceKind::SnowBank => SurfaceProperties {
-            base_grip: 0.25,
-            tread_group: TreadGroup::Winter,
-            plowing: 0.62,
-            soil_yield: 0.52,
-            is_grass: false,
-            is_winter_snow: true,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.08,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 6.5,
-        },
-        SurfaceKind::SnowField => SurfaceProperties {
-            base_grip: 0.32,
-            tread_group: TreadGroup::Winter,
-            plowing: 0.48,
-            soil_yield: 0.44,
-            is_grass: false,
-            is_winter_snow: true,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.10,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 4.6,
-        },
-        SurfaceKind::SnowScrub => SurfaceProperties {
-            base_grip: 0.32,
-            tread_group: TreadGroup::Winter,
-            plowing: 0.54,
-            soil_yield: 0.47,
-            is_grass: false,
-            is_winter_snow: true,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.10,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 5.2,
-        },
-        SurfaceKind::Default => SurfaceProperties {
-            base_grip: 0.60,
-            tread_group: TreadGroup::Neutral,
-            plowing: 0.0,
-            soil_yield: 0.0,
-            is_grass: false,
-            is_winter_snow: false,
-            dry_asphalt_eligible: false,
-            stud_peak: 0.0,
-            linear_drag: 0.0,
-            quad_drag: 0.0,
-            rolling_resistance_scale: 1.2,
-        },
+    let s = tire_model::surface_spec(kind);
+    SurfaceProperties {
+        base_grip: s.base_grip,
+        plowing: s.plowing,
+        soil_yield: s.soil_yield,
+        is_grass: s.is_grass,
+        is_winter_snow: s.is_winter_snow,
+        dry_asphalt_eligible: s.dry_asphalt_eligible,
+        stud_peak: s.stud_peak,
+        linear_drag: s.linear_drag,
+        quad_drag: s.quad_drag,
+        rolling_resistance_scale: s.rolling_resistance_scale,
     }
 }
 
@@ -338,6 +113,12 @@ impl Default for SurfaceModulation {
 pub(super) struct Surface {
     grip: f32,
     modulation: SurfaceModulation,
+    compound: CompoundParams,
+    lateral_stiffness_scale: f32,
+    relaxation_scale: f32,
+    lateral_shear_rate: f32,
+    water_depth: f32,
+    water_evacuation: f32,
     plowing: f32,
     tread_shear: f32,
     grass: bool,
@@ -363,117 +144,25 @@ impl Surface {
     }
 
     pub fn from_kind_wet(kind: SurfaceKind, tires: Tires, wetness: f32) -> Self {
-        let props = surface_properties(kind);
-        let w = wetness.clamp(0.0, 1.0);
-        // Relative tread grip on dry Finland 1, calibrated against the existing
-        // gravel baseline. The contact still uses the same carcass and brush.
-        let [gravel, soil, grass] = match tires {
-            Tires::DryTarmac => [0.80, 0.73, 0.68],
-            Tires::WetTarmac => [0.86, 0.79, 0.76],
-            Tires::DryGravel => [1.00, 1.00, 1.00],
-            Tires::WetGravel => [0.95, 1.04, 1.00],
-            Tires::DryMud => [0.88, 1.10, 1.07],
-            Tires::WetMud => [0.83, 1.05, 1.10],
-            Tires::Snow => [0.68, 0.74, 0.83],
-        };
-        let asphalt_tread = match tires {
-            Tires::DryTarmac => 1.00,
-            Tires::WetTarmac => 0.94,
-            Tires::DryGravel => 0.82,
-            Tires::WetGravel => 0.79,
-            Tires::DryMud => 0.74,
-            Tires::WetMud => 0.71,
-            Tires::Snow => 0.60,
-        };
-        let mud_tread = match tires {
-            Tires::DryTarmac => 0.58,
-            Tires::WetTarmac => 0.66,
-            Tires::DryGravel => 0.85,
-            Tires::WetGravel => 0.94,
-            Tires::DryMud => 1.08,
-            Tires::WetMud => 1.15,
-            Tires::Snow => 0.72,
-        };
-        let water_tread = match tires {
-            Tires::DryTarmac => 0.60,
-            Tires::WetTarmac => 0.92,
-            Tires::DryGravel => 0.86,
-            Tires::WetGravel => 0.95,
-            Tires::DryMud => 0.88,
-            Tires::WetMud => 0.96,
-            Tires::Snow => 0.76,
-        };
-        let winter_grip = match tires {
-            Tires::Snow => SNOW_BASE_TREAD_GRIP,
-            Tires::DryTarmac | Tires::WetTarmac => 0.48,
-            _ => 0.64,
-        };
-        let tread = match props.tread_group {
-            TreadGroup::Neutral => 1.0,
-            TreadGroup::Asphalt => asphalt_tread,
-            TreadGroup::Gravel => gravel,
-            TreadGroup::Soil => soil,
-            TreadGroup::SoilGrassEdge => (soil + grass) * 0.5,
-            TreadGroup::Grass => grass * 0.5,
-            TreadGroup::Mud => mud_tread,
-            TreadGroup::Water => water_tread,
-            TreadGroup::Winter => winter_grip,
-        };
-        let wet_drop = match props.tread_group {
-            TreadGroup::Asphalt | TreadGroup::Neutral => match tires {
-                Tires::DryTarmac => 0.42,
-                Tires::WetTarmac => 0.14,
-                Tires::WetGravel | Tires::WetMud => 0.18,
-                Tires::DryGravel | Tires::DryMud => 0.24,
-                Tires::Snow => 0.28,
-            },
-            TreadGroup::Gravel => match tires {
-                Tires::DryTarmac => 0.22,
-                Tires::WetTarmac => 0.14,
-                Tires::DryGravel => 0.12,
-                Tires::WetGravel | Tires::WetMud => 0.05,
-                Tires::DryMud => 0.10,
-                Tires::Snow => 0.12,
-            },
-            TreadGroup::Soil | TreadGroup::SoilGrassEdge | TreadGroup::Grass => match tires {
-                Tires::DryTarmac => 0.28,
-                Tires::WetTarmac => 0.20,
-                Tires::DryGravel => 0.16,
-                Tires::WetGravel => 0.10,
-                Tires::DryMud => 0.12,
-                Tires::WetMud => 0.06,
-                Tires::Snow => 0.16,
-            },
-            TreadGroup::Mud => 0.05,
-            TreadGroup::Water => 0.0,
-            TreadGroup::Winter => 0.08,
-        };
-        let wet_scale = 1.0 - w * wet_drop;
-        let tread_shear = if props.plowing > 0.0 {
-            if props.is_winter_snow {
-                0.32 * tread * (props.plowing / 0.68).min(1.0)
-            } else {
-                0.32 * tread
-            }
-        } else {
-            0.0
-        };
+        let r = tire_model::resolve_interaction(kind, tires, wetness);
         Self {
-            grip: props.base_grip * tread * wet_scale,
+            grip: r.grip,
             modulation: SurfaceModulation::NEUTRAL,
-            dry_asphalt_curve: props.dry_asphalt_eligible && tires == Tires::DryTarmac && w < 0.05,
-            plowing: props.plowing,
-            tread_shear,
-            grass: props.is_grass,
-            soil_yield: 1.65 * props.soil_yield,
-            stud_peak: if tires == Tires::Snow {
-                props.stud_peak
-            } else {
-                0.0
-            },
-            linear_drag: props.linear_drag,
-            quad_drag: props.quad_drag,
-            rolling_resistance_scale: props.rolling_resistance_scale,
+            compound: r.compound,
+            lateral_stiffness_scale: r.lateral_stiffness_scale,
+            relaxation_scale: r.relaxation_scale,
+            lateral_shear_rate: r.lateral_shear_rate,
+            water_depth: r.water_depth,
+            water_evacuation: r.water_evacuation,
+            dry_asphalt_curve: r.dry_asphalt_curve,
+            plowing: r.plowing,
+            tread_shear: r.tread_shear,
+            grass: r.grass,
+            soil_yield: r.soil_yield,
+            stud_peak: r.stud_peak,
+            linear_drag: r.linear_drag,
+            quad_drag: r.quad_drag,
+            rolling_resistance_scale: r.rolling_resistance_scale,
         }
     }
 
@@ -743,7 +432,7 @@ impl Patch {
             friction: 0.0,
             pressure_ratio: pressure / tarmac_hard::IDEAL_PRESSURE - 1.0,
             patch_length,
-            lateral_stiffness_scale: TREAD_LATERAL_STIFFNESS_SCALE * width_stiffness,
+            lateral_stiffness_scale: width_stiffness,
         };
         let mut components = [MaterialContact {
             contact: base_contact,
@@ -755,9 +444,16 @@ impl Patch {
         }; MAX_SURFACES];
         for (component, &(surface, share)) in components.iter_mut().zip(surfaces) {
             let load_efficiency = surface.load_efficiency(self.load, reference_load);
+            let hydro_scale = tire_model::hydroplane_grip_scale(
+                surface.water_depth,
+                surface.water_evacuation,
+                speed,
+                self.load,
+                reference_load,
+            );
             // The brush already models load sensitivity. Loose ground applies
             // the full additional reduction to its soil reaction.
-            let friction = surface.grip * load_efficiency.sqrt() * width_grip;
+            let friction = surface.grip * hydro_scale * load_efficiency.sqrt() * width_grip;
             let stud_capacity = if surface.stud_peak > 0.0 && self.load > 0.0 {
                 let stud_load = reference_load
                     * (self.load / reference_load).powf(STUD_LOAD_EXPONENT)
@@ -770,14 +466,15 @@ impl Patch {
             *component = MaterialContact {
                 contact: Contact {
                     friction,
+                    lateral_stiffness_scale: surface.lateral_stiffness_scale * width_stiffness,
                     ..base_contact
                 },
                 surface,
                 share,
-                capacity: tarmac_hard::load_grip_for(
+                capacity: tarmac_hard::load_grip_with_params_for(
                     self.load,
                     reference_load,
-                    surface.dry_asphalt_curve,
+                    &surface.compound,
                 ) * friction,
                 stud_capacity,
                 load_efficiency,
@@ -785,12 +482,34 @@ impl Patch {
         }
         let components = &components[..surfaces.len()];
 
+        let total_share: f32 = components.iter().map(|part| part.share).sum();
+        let relaxation_scale = if total_share > 0.0 {
+            components
+                .iter()
+                .map(|part| part.share * part.surface.relaxation_scale)
+                .sum::<f32>()
+                / total_share
+        } else {
+            self.surface.relaxation_scale
+        };
+        let lateral_shear_rate = if total_share > 0.0 {
+            components
+                .iter()
+                .map(|part| part.share * part.surface.lateral_shear_rate)
+                .sum::<f32>()
+                / total_share
+        } else {
+            self.surface.lateral_shear_rate
+        };
+
         let relaxed = wheel.relaxed_slip;
         // V10 blends the relaxation length with load and the previous step's
-        // normalized slip.
+        // normalized slip, scaled by tread-block squirm on rigid surfaces.
         let length_at_limit = 2.0 * (0.7 + 0.3 * self.load / reference_load);
         let blend = wheel.normalized_slip.clamp(0.0, 1.0);
-        let length = TREAD_RELAXATION_LENGTH * (length_at_limit + blend * (1.0 - length_at_limit));
+        let length = TREAD_RELAXATION_LENGTH
+            * relaxation_scale
+            * (length_at_limit + blend * (1.0 - length_at_limit));
         let response = (speed * STEP / length).min(1.0);
         let rolling = tarmac_hard::ROLLING_RESISTANCE;
         let rr_pressure = 1.0;
@@ -810,7 +529,6 @@ impl Patch {
         } else {
             1.0
         };
-        let total_share: f32 = components.iter().map(|part| part.share).sum();
         let rolling_resistance_scale = if total_share > 0.0 {
             components
                 .iter()
@@ -844,7 +562,7 @@ impl Patch {
         let rolling_share = transition * transition * (3.0 - 2.0 * transition);
         let mut elastic_capacity = Vec2::ZERO;
         let mut stiffness = Vec2::ZERO;
-        let elastic_length = TREAD_RELAXATION_LENGTH * length_at_limit;
+        let elastic_length = TREAD_RELAXATION_LENGTH * relaxation_scale * length_at_limit;
         if rolling_share < 1.0 {
             for part in components {
                 elastic_capacity +=
@@ -852,14 +570,14 @@ impl Patch {
                 stiffness += part.share
                     * part
                         .contact
-                        .brush_stiffness(part.capacity, part.surface.dry_asphalt_curve)
+                        .brush_stiffness_with_params(part.capacity, &part.surface.compound)
                     / elastic_length;
             }
         }
         let old_rr = rolling_torque(wheel.spin_rate, wheel.normalized_slip);
         let prior_shear = wheel.lateral_shear_m;
         let shear_at = |lateral_force: f32| {
-            (lateral_force / LATERAL_SHEAR_RATE_N_PER_M)
+            (lateral_force / lateral_shear_rate)
                 .clamp(-LATERAL_SHEAR_TRAVEL_M, LATERAL_SHEAR_TRAVEL_M)
         };
         let slips_at = |force: Vec2| {
@@ -907,7 +625,7 @@ impl Patch {
             {
                 let mut output = tarmac_hard::Forces::default();
                 if rolling_share > 0.0 {
-                    output = contact.solve(drive_slip, slip.y, surface.dry_asphalt_curve);
+                    output = contact.solve_with_params(drive_slip, slip.y, &surface.compound);
                 }
                 output.force.x *= direction;
                 if rolling_share > 0.0 && stud_capacity.x > 0.0 {

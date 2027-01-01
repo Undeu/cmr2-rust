@@ -40,6 +40,7 @@ mod tarmac_hard;
 mod terrain;
 mod texture_mask;
 mod tire;
+mod tire_model;
 mod vehicle;
 
 const BODY_VERTICAL_OFFSET: f32 = 0.12;

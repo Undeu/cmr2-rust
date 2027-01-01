@@ -614,9 +614,10 @@ pub(super) fn evaluate_surface_detail(
     lateral_micro_bias: f32,
     kind: SurfaceKind,
     wetness: f32,
-    _tires: Tires,
+    tires: Tires,
     calibration: &SurfaceCalibration,
 ) -> SurfaceDetail {
+    let spec = super::tire_model::tire_spec(tires);
     let ref_stats = calibration.for_kind(kind);
     let w = wetness.clamp(0.0, 1.0);
     let z_macro = ((macro_s.luma - ref_stats.luma_mean) / ref_stats.luma_std).clamp(-2.5, 2.5);
@@ -633,6 +634,8 @@ pub(super) fn evaluate_surface_detail(
 
     match kind {
         SurfaceKind::Gravel | SurfaceKind::Soil | SurfaceKind::SoilGrassEdge | SurfaceKind::Mud => {
+            // Slicks lose more grip on loose gravel and pebbles; deep lugs bite through better.
+            let loose_sens = (1.35 - 0.35 * spec.knob_bite).clamp(0.88, 1.25);
             if z_macro < 0.0 {
                 let d = (-z_macro_dark_guarded / 1.5).clamp(0.0, 1.0);
                 macro_grip += 0.075 * d;
@@ -643,7 +646,7 @@ pub(super) fn evaluate_surface_detail(
                 }
             } else {
                 let b = (z_macro / 2.0).clamp(0.0, 1.0);
-                macro_grip -= 0.095 * b;
+                macro_grip -= 0.095 * loose_sens * b;
                 rolling_scale += 0.14 * b;
                 plowing_scale += 0.12 * b;
                 if b > 0.32 {
@@ -659,17 +662,23 @@ pub(super) fn evaluate_surface_detail(
                 }
             }
             let pebble = (micro_s.delta / 0.055).clamp(-1.6, 1.6);
-            micro_grip = (1.0 - 0.028 * pebble - 0.012 * z_rough.clamp(-1.5, 1.5)).clamp(0.955, 1.045);
+            micro_grip = (1.0
+                - 0.028 * loose_sens * pebble
+                - 0.012 * z_rough.clamp(-1.5, 1.5))
+            .clamp(0.955, 1.045);
             rolling_scale += 0.04 * pebble.max(0.0) + 0.03 * z_rough.max(0.0);
             if tag == SurfaceDetailTag::Neutral && (pebble > 0.55 || z_rough > 0.9) {
                 tag = SurfaceDetailTag::Pebbles;
             }
         }
         SurfaceKind::Asphalt | SurfaceKind::Road => {
+            let drainage_penalty = 1.0 - spec.water_evacuation;
             if z_macro < 0.0 {
                 let d = (-z_macro_dark_guarded / 1.5).clamp(0.0, 1.0);
-                // Darker rubbered line helps on dry asphalt, flips slippery when wet.
-                let delta_grip = 0.045 * (1.0 - w) - 0.055 * w;
+                // Darker rubbered line helps on dry asphalt, flips much more slippery when wet
+                // for tires lacking water evacuation (slicks).
+                let wet_rubber_drop = 0.055 * (1.0 + 0.55 * drainage_penalty);
+                let delta_grip = 0.045 * (1.0 - w) - wet_rubber_drop * w;
                 macro_grip += delta_grip * d;
                 if d > 0.35 {
                     tag = if w > 0.35 {
@@ -680,7 +689,8 @@ pub(super) fn evaluate_surface_detail(
                 }
             } else {
                 let b = (z_macro / 2.0).clamp(0.0, 1.0);
-                macro_grip -= 0.055 * b;
+                let dust_sens = 1.0 + 0.30 * (1.0 - spec.knob_bite).max(0.0);
+                macro_grip -= 0.055 * dust_sens * b;
                 if b > 0.35 {
                     tag = SurfaceDetailTag::DustyTarmac;
                 }
@@ -695,7 +705,8 @@ pub(super) fn evaluate_surface_detail(
             }
             if macro_s.paint > 0.18 {
                 let p = macro_s.paint.clamp(0.0, 1.0);
-                macro_grip -= p * (0.10 + 0.14 * w);
+                let wet_paint_drop = 0.14 * (1.0 + 0.50 * drainage_penalty);
+                macro_grip -= p * (0.10 + wet_paint_drop * w);
                 if p > 0.35 {
                     tag = SurfaceDetailTag::RoadPaint;
                 }
@@ -718,7 +729,12 @@ pub(super) fn evaluate_surface_detail(
         | SurfaceKind::SnowScrub => {
             if z_macro < 0.0 {
                 let d = (-z_macro_dark_guarded / 1.5).clamp(0.0, 1.0);
-                macro_grip -= 0.09 * d;
+                let glazed_drop = if spec.stud_effectiveness > 0.0 {
+                    0.09
+                } else {
+                    0.12 + 0.06 * (1.0 - spec.cold_rubber_factor)
+                };
+                macro_grip -= glazed_drop * d;
                 stud_scale += 0.10 * d;
                 rolling_scale -= 0.10 * d;
                 if d > 0.35 {
@@ -1013,6 +1029,113 @@ mod tests {
         );
         assert!(edge.macro_grip_scale < 0.95);
         assert_eq!(edge.tag, SurfaceDetailTag::GreenEdge);
+    }
+
+    #[test]
+    fn tire_type_couples_with_wet_tarmac_loose_gravel_and_glazed_snow() {
+        // Wet paint & wet rubber line penalize DryTarmac more than WetTarmac.
+        let asph_cal = SurfaceCalibration::from_single(
+            SurfaceKind::Asphalt,
+            SurfaceRefStats {
+                luma_mean: 0.30,
+                luma_std: 0.06,
+                rough_mean: 0.03,
+                rough_std: 0.015,
+            },
+        );
+        let paint_slick = evaluate_surface_detail(
+            MacroSample { luma: 0.85, green: 0.0, paint: 0.85 },
+            MicroSample { delta: 0.0, rough: 0.01 },
+            0.0,
+            SurfaceKind::Asphalt,
+            1.0,
+            Tires::DryTarmac,
+            &asph_cal,
+        );
+        let paint_wet = evaluate_surface_detail(
+            MacroSample { luma: 0.85, green: 0.0, paint: 0.85 },
+            MicroSample { delta: 0.0, rough: 0.01 },
+            0.0,
+            SurfaceKind::Asphalt,
+            1.0,
+            Tires::WetTarmac,
+            &asph_cal,
+        );
+        assert!(paint_slick.macro_grip_scale < paint_wet.macro_grip_scale - 0.03);
+
+        let rubber_slick = evaluate_surface_detail(
+            MacroSample { luma: 0.21, green: 0.0, paint: 0.0 },
+            MicroSample { delta: 0.0, rough: 0.03 },
+            0.0,
+            SurfaceKind::Asphalt,
+            1.0,
+            Tires::DryTarmac,
+            &asph_cal,
+        );
+        let rubber_wet = evaluate_surface_detail(
+            MacroSample { luma: 0.21, green: 0.0, paint: 0.0 },
+            MicroSample { delta: 0.0, rough: 0.03 },
+            0.0,
+            SurfaceKind::Asphalt,
+            1.0,
+            Tires::WetTarmac,
+            &asph_cal,
+        );
+        assert!(rubber_slick.macro_grip_scale < rubber_wet.macro_grip_scale - 0.015);
+
+        // Loose gravel & pebbles penalize DryTarmac more than DryGravel and WetMud.
+        let grav_cal = SurfaceCalibration::from_single(
+            SurfaceKind::Gravel,
+            SurfaceRefStats {
+                luma_mean: 0.34,
+                luma_std: 0.055,
+                rough_mean: 0.04,
+                rough_std: 0.015,
+            },
+        );
+        let eval_grav = |tires| {
+            evaluate_surface_detail(
+                MacroSample { luma: 0.44, green: 0.0, paint: 0.0 },
+                MicroSample { delta: 0.06, rough: 0.06 },
+                0.0,
+                SurfaceKind::Gravel,
+                0.0,
+                tires,
+                &grav_cal,
+            )
+        };
+        let gs = eval_grav(Tires::DryTarmac);
+        let gg = eval_grav(Tires::DryGravel);
+        let gm = eval_grav(Tires::WetMud);
+        assert!(gs.macro_grip_scale < gg.macro_grip_scale && gg.macro_grip_scale < gm.macro_grip_scale);
+        assert!(gs.micro_grip_scale < gg.micro_grip_scale && gg.micro_grip_scale < gm.micro_grip_scale);
+
+        // Glazed snow track penalizes unstudded tires more than studded Snow.
+        let snow_cal = SurfaceCalibration::from_single(
+            SurfaceKind::PackedSnow,
+            SurfaceRefStats {
+                luma_mean: 0.68,
+                luma_std: 0.07,
+                rough_mean: 0.03,
+                rough_std: 0.012,
+            },
+        );
+        let glazed_eval = |tires| {
+            evaluate_surface_detail(
+                MacroSample { luma: 0.54, green: 0.0, paint: 0.0 },
+                MicroSample { delta: 0.0, rough: 0.015 },
+                0.0,
+                SurfaceKind::PackedSnow,
+                0.0,
+                tires,
+                &snow_cal,
+            )
+            .macro_grip_scale
+        };
+        let g_snow = glazed_eval(Tires::Snow);
+        let g_gravel = glazed_eval(Tires::DryGravel);
+        let g_slick = glazed_eval(Tires::DryTarmac);
+        assert!(g_snow > g_gravel && g_gravel > g_slick);
     }
 
     #[test]
