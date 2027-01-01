@@ -3054,3 +3054,113 @@ fn spawn_settle_and_staged_start_work_on_installed_stages() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let stage = Stage::new(RallyCountry::Uk, 10);
+    let data = DriveData::load_installed(&game, false, stage)?;
+
+    // Sanity check: bridge parapets (`brg_lw1b`) around y = -5.91..-5.41 must remain solid.
+    let parapet_present = data.obstacles.acoustic_faces().any(|(tri, _)| {
+        let min_x = tri[0].x.min(tri[1].x).min(tri[2].x);
+        let max_x = tri[0].x.max(tri[1].x).max(tri[2].x);
+        let min_z = tri[0].z.min(tri[1].z).min(tri[2].z);
+        let max_z = tri[0].z.max(tri[1].z).max(tri[2].z);
+        let max_y = tri[0].y.max(tri[1].y).max(tri[2].y);
+        max_x >= -1690.0
+            && min_x <= -1681.0
+            && max_z >= 721.0
+            && min_z <= 732.0
+            && max_y >= -5.50
+            && max_y <= -5.30
+    });
+    assert!(
+        parapet_present,
+        "parapet brg_lw1b du pont UK 10 absent des obstacles"
+    );
+
+    let package = vehicle::Package::load(&game, DEFAULT_CAR)?;
+    let setup = stage.default_206_setup();
+    let (geometry, _) = package.model_for_tires(setup.tires)?;
+    let mut axles = geometry.axles;
+    axles.apply_suspension_setup(setup);
+
+    let start_pos = vec3(-1685.36, -5.32, 734.94);
+    let ground = data
+        .terrain
+        .ground(start_pos.xz(), start_pos.y)
+        .ok_or("Sol absent avant le pont UK 10")?;
+    let mut car = Car::at_start_with_setup(
+        start_pos,
+        3.907,
+        ground,
+        axles,
+        setup,
+        package.vehicle.powertrain(setup),
+    );
+    let initial_nearby = data.obstacles.at(billboard_basis(
+        camera_target(&car),
+        chase_camera(&car, &data.terrain),
+    ));
+    car.settle_at_spawn(&data.terrain, initial_nearby, &geometry.collider, axles);
+    car.velocity = vec3(-23.6, 0.0, -23.3);
+
+    let mut total_scenery_hits = 0u32;
+    let mut max_abs_vy = 0.0f32;
+    let mut max_abs_roll_deg = 0.0f32;
+    let mut max_abs_pitch_deg = 0.0f32;
+    for tick in 0..144 {
+        let nearby = data.obstacles.at(billboard_basis(
+            camera_target(&car),
+            chase_camera(&car, &data.terrain),
+        ));
+        let on_terrain = car.step(
+            Controls::default(),
+            &data.terrain,
+            nearby,
+            &geometry.collider,
+            axles,
+        );
+        assert!(on_terrain, "voiture hors terrain au tick {tick}");
+        total_scenery_hits += u32::from(car.scenery_hits);
+        max_abs_vy = max_abs_vy.max(car.velocity.y.abs());
+        let (yaw, pitch, roll) = car.rotation().to_euler(glam::EulerRot::YXZ);
+        let _ = yaw;
+        max_abs_pitch_deg = max_abs_pitch_deg.max(pitch.to_degrees().abs());
+        max_abs_roll_deg = max_abs_roll_deg.max(roll.to_degrees().abs());
+    }
+    let speed_kmh = car.velocity.xz().length() * 3.6;
+    println!(
+        "UK10 bridge: end_pos={:?} speed={speed_kmh:.1} km/h hits={total_scenery_hits} max_|vy|={max_abs_vy:.2} m/s max_|pitch|={max_abs_pitch_deg:.1} deg max_|roll|={max_abs_roll_deg:.1} deg",
+        car.position
+    );
+    assert_eq!(
+        total_scenery_hits, 0,
+        "contacts décor inattendus sur le pont UK 10 : {total_scenery_hits}"
+    );
+    assert!(
+        max_abs_vy < 2.0,
+        "vitesse verticale excessive sur le pont UK 10 : {max_abs_vy:.2} m/s"
+    );
+    assert!(
+        max_abs_roll_deg < 15.0,
+        "roulis excessif sur le pont UK 10 : {max_abs_roll_deg:.1} deg"
+    );
+    assert!(
+        max_abs_pitch_deg < 15.0,
+        "tangage excessif sur le pont UK 10 : {max_abs_pitch_deg:.1} deg"
+    );
+    assert!(
+        car.position.z < 715.0,
+        "la voiture n'a pas franchi le pont UK 10 (z={:.2})",
+        car.position.z
+    );
+    assert!(
+        speed_kmh > 90.0,
+        "perte de vitesse excessive sur le pont UK 10 ({speed_kmh:.1} km/h)"
+    );
+    Ok(())
+}

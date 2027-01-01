@@ -443,7 +443,6 @@ impl DriveData {
                 .ok_or_else(|| format!("{name} absent de {archive_name}").into())
         };
         let textures = decode(&root.join(format!("{prefix}hit.bfl")))?;
-        let (mut stage, mut obstacles) = StageModel::load(&entries, &archive(&textures)?)?;
         let mut collision = collision_mesh(entry("hpc")?)?;
         // Keep PC identifiers scoped to the stage that supplied them.
         for (original, surface) in surface_remaps_for(selected) {
@@ -452,6 +451,8 @@ impl DriveData {
             }
         }
         let mut terrain = Terrain::new(collision);
+        let (mut stage, mut obstacles) =
+            StageModel::load_with_terrain(&entries, &archive(&textures)?, Some(&terrain))?;
         let unknown_surfaces = terrain.unknown_surface_ids();
         if !unknown_surfaces.is_empty() && std::env::var_os("CMR2_VERBOSE").is_some() {
             eprintln!(

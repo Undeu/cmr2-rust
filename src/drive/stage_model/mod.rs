@@ -31,6 +31,13 @@ const OBJECT_SIZE: usize = 0xa0;
 pub(super) const SCENERY_CELL_SIZE: f32 = 128.0;
 const TERRAIN_WALL_MAX_NORMAL_Y: f32 = 0.35;
 const TERRAIN_WALL_MIN_HEIGHT_M: f32 = 0.30;
+const COPLANAR_GROUND_SHEET_TOLERANCE_M: f32 = 0.12;
+const UNDER_DECK_WALL_ABOVE_TOLERANCE_M: f32 = 0.12;
+const UNDER_DECK_WALL_CLEARANCE_M: f32 = 0.25;
+const UNDER_DECK_WALL_SIDE_PROBE_M: f32 = 0.35;
+const UNDER_DECK_WALL_CURB_MAX_DROP_M: f32 = 0.80;
+const UNDER_DECK_WALL_CURB_MIN_DROP_M: f32 = 0.15;
+const UNDER_DECK_WALL_DECK_BAND_M: f32 = 0.18;
 const UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y: f32 = 0.85;
 const UNCOVERED_TERRAIN_HPC_TOLERANCE_M: f32 = 1.5;
 const UNCOVERED_DRIVABLE_VERTEX_TOLERANCE_M: f32 = 0.50;
@@ -216,6 +223,14 @@ impl StageModel {
         entries: &BTreeMap<&str, &[u8]>,
         textures: &BTreeMap<&str, &[u8]>,
     ) -> Result<(Self, Obstacles)> {
+        Self::load_with_terrain(entries, textures, None)
+    }
+
+    pub fn load_with_terrain(
+        entries: &BTreeMap<&str, &[u8]>,
+        textures: &BTreeMap<&str, &[u8]>,
+        terrain: Option<&Terrain>,
+    ) -> Result<(Self, Obstacles)> {
         let entry = |name| {
             entries
                 .get(name)
@@ -236,15 +251,31 @@ impl StageModel {
                     && (normal.y / len_sq.sqrt()).abs() < TERRAIN_WALL_MAX_NORMAL_Y
                     && dy >= TERRAIN_WALL_MIN_HEIGHT_M
                 {
-                    let mask = match &mut mask {
-                        Some(mask) => mask,
-                        None => mask.insert(TextureMask::load(&material.texture)?),
-                    };
                     let textured = [0, 1, 2].map(|i| TexturedVertex {
                         position: tri[i].position,
                         uv: tri[i].uv,
                     });
-                    mask.clip(textured, |face| obstacles.insert(face, None));
+                    if let Some(y_cap) =
+                        terrain.and_then(|t| under_deck_wall_y_cap([a, b, c], normal, t))
+                    {
+                        let min_y = a.y.min(b.y).min(c.y);
+                        if y_cap - min_y < TERRAIN_WALL_MIN_HEIGHT_M {
+                            continue;
+                        }
+                        let mask = match &mut mask {
+                            Some(mask) => mask,
+                            None => mask.insert(TextureMask::load(&material.texture)?),
+                        };
+                        for sub_tri in clip_triangle_below_y(textured, y_cap) {
+                            mask.clip(sub_tri, |face| obstacles.insert(face, None));
+                        }
+                    } else {
+                        let mask = match &mut mask {
+                            Some(mask) => mask,
+                            None => mask.insert(TextureMask::load(&material.texture)?),
+                        };
+                        mask.clip(textured, |face| obstacles.insert(face, None));
+                    }
                 }
             }
         }
@@ -263,6 +294,7 @@ impl StageModel {
                 &mut road_cables,
                 &mut cloth_banners,
                 backdrops,
+                terrain,
             )
             .map_err(|error| format!("{name} : {error}"))?;
             if std::env::var_os("CMR2_VERBOSE").is_some() {
@@ -724,6 +756,7 @@ fn load_objects(
     road_cables: &mut Vec<RoadCable>,
     cloth_banners: &mut Vec<crate::drive::cloth::ClothBannerSpec>,
     backdrops: bool,
+    terrain: Option<&Terrain>,
 ) -> Result<usize> {
     let bank = parse_placed_objects(data)?;
     enrich_placed_objects(
@@ -736,6 +769,7 @@ fn load_objects(
         road_cables,
         cloth_banners,
         backdrops,
+        terrain,
     )
 }
 
@@ -750,6 +784,7 @@ fn enrich_placed_objects(
     road_cables: &mut Vec<RoadCable>,
     cloth_banners: &mut Vec<crate::drive::cloth::ClothBannerSpec>,
     backdrops: bool,
+    terrain: Option<&Terrain>,
 ) -> Result<usize> {
     let cloth_enabled = std::env::var("CMR2_CLOTH").as_deref() != Ok("0");
     let names = &bank.texture_names;
@@ -937,16 +972,26 @@ fn enrich_placed_objects(
                     extract_road_cables(mask, triangle, road_cables);
                 }
             } else if !woody_billboard && !cap {
-                let is_bridge_deck = billboard.is_none()
-                    && (name.starts_with("brg_") || name.starts_with("bdg_"))
-                    && {
-                        let n = (triangle[1].position - triangle[0].position)
-                            .cross(triangle[2].position - triangle[0].position);
-                        let len_sq = n.length_squared();
-                        len_sq > 1e-8
-                            && (n.y / len_sq.sqrt()).abs() >= UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y
-                    };
-                if !is_bridge_deck {
+                let is_horizontal = billboard.is_none() && {
+                    let n = (triangle[1].position - triangle[0].position)
+                        .cross(triangle[2].position - triangle[0].position);
+                    let len_sq = n.length_squared();
+                    len_sq > 1e-8
+                        && (n.y / len_sq.sqrt()).abs() >= UNCOVERED_TERRAIN_SLOPE_MAX_NORMAL_Y
+                };
+                let is_bridge_deck =
+                    is_horizontal && (name.starts_with("brg_") || name.starts_with("bdg_"));
+                let is_coplanar_ground_sheet = backdrops
+                    && is_horizontal
+                    && terrain.is_some_and(|terrain| {
+                        let centroid =
+                            (triangle[0].position + triangle[1].position + triangle[2].position)
+                                / 3.0;
+                        terrain.ground(centroid.xz(), centroid.y).is_some_and(|g| {
+                            (g.height - centroid.y).abs() <= COPLANAR_GROUND_SHEET_TOLERANCE_M
+                        })
+                    });
+                if !is_bridge_deck && !is_coplanar_ground_sheet {
                     let (_, scale) = billboard.unwrap_or((Vec3::ZERO, Vec3::ONE));
                     let textured = triangle.map(|vertex| TexturedVertex {
                         position: vertex.position * scale,
@@ -1203,6 +1248,106 @@ fn reflect_triangle(triangle: &mut [StageVertex; 3]) {
         vertex.position = track_to_world(vertex.position);
         vertex.normal = track_to_world(vertex.normal);
     }
+}
+
+fn under_deck_wall_y_cap(tri: [Vec3; 3], face_normal: Vec3, terrain: &Terrain) -> Option<f32> {
+    let max_y = tri[0].y.max(tri[1].y).max(tri[2].y);
+    let centroid = (tri[0] + tri[1] + tri[2]) / 3.0;
+    let horiz_n = face_normal.xz().normalize_or_zero();
+    if horiz_n == Vec2::ZERO {
+        return None;
+    }
+    let deck_y = terrain
+        .heights_at(centroid.xz())
+        .into_iter()
+        .map(|(h, _)| h)
+        .filter(|&h| {
+            h >= max_y - UNDER_DECK_WALL_ABOVE_TOLERANCE_M
+                && h <= max_y + UNDER_DECK_WALL_CLEARANCE_M
+        })
+        .min_by(|a, b| (a - max_y).abs().total_cmp(&(b - max_y).abs()))?;
+    let pos_heights = terrain.heights_at(centroid.xz() + horiz_n * UNDER_DECK_WALL_SIDE_PROBE_M);
+    let neg_heights = terrain.heights_at(centroid.xz() - horiz_n * UNDER_DECK_WALL_SIDE_PROBE_M);
+    let is_step_side = |heights: &[(f32, u16)]| -> bool {
+        let has_step = heights.iter().any(|&(h, _)| {
+            h >= max_y - UNDER_DECK_WALL_CURB_MAX_DROP_M
+                && h <= max_y - UNDER_DECK_WALL_CURB_MIN_DROP_M
+        });
+        let has_deck = heights.iter().any(|&(h, _)| (h - deck_y).abs() <= 0.15);
+        has_step && !has_deck
+    };
+    if is_step_side(&pos_heights) || is_step_side(&neg_heights) {
+        return None;
+    }
+    let mut min_deck_y = deck_y;
+    for heights in [&pos_heights, &neg_heights] {
+        for &(h, _) in heights {
+            if (h - deck_y).abs() <= UNDER_DECK_WALL_DECK_BAND_M {
+                min_deck_y = min_deck_y.min(h);
+            }
+        }
+    }
+    for v in tri {
+        if v.y >= max_y - 0.15 {
+            for (h, _) in terrain.heights_at(v.xz()) {
+                if (h - deck_y).abs() <= UNDER_DECK_WALL_DECK_BAND_M {
+                    min_deck_y = min_deck_y.min(h);
+                }
+            }
+        }
+    }
+    Some(min_deck_y - UNDER_DECK_WALL_CLEARANCE_M)
+}
+
+fn clip_triangle_below_y(tri: [TexturedVertex; 3], y_cap: f32) -> Vec<[TexturedVertex; 3]> {
+    let mut poly = [TexturedVertex {
+        position: Vec3::ZERO,
+        uv: Vec2::ZERO,
+    }; 4];
+    let mut count = 0usize;
+    let lerp_v = |a: TexturedVertex, b: TexturedVertex| -> TexturedVertex {
+        let dy = b.position.y - a.position.y;
+        let t = if dy.abs() > 1e-8 {
+            ((y_cap - a.position.y) / dy).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        TexturedVertex {
+            position: a.position.lerp(b.position, t),
+            uv: a.uv.lerp(b.uv, t),
+        }
+    };
+    for i in 0..3 {
+        let prev = tri[i];
+        let curr = tri[(i + 1) % 3];
+        let prev_in = prev.position.y <= y_cap;
+        let curr_in = curr.position.y <= y_cap;
+        match (prev_in, curr_in) {
+            (true, true) => {
+                poly[count] = curr;
+                count += 1;
+            }
+            (true, false) => {
+                poly[count] = lerp_v(prev, curr);
+                count += 1;
+            }
+            (false, true) => {
+                poly[count] = lerp_v(prev, curr);
+                count += 1;
+                poly[count] = curr;
+                count += 1;
+            }
+            (false, false) => {}
+        }
+    }
+    let mut out = Vec::with_capacity(2);
+    if count >= 3 {
+        out.push([poly[0], poly[1], poly[2]]);
+    }
+    if count == 4 {
+        out.push([poly[0], poly[2], poly[3]]);
+    }
+    out
 }
 
 fn repair_triangle_normals(triangle: &mut [StageVertex; 3], force_face_normal: bool) {
@@ -1688,6 +1833,7 @@ mod tests {
             &mut road_cables,
             &mut cloth_banners,
             true,
+            None,
         )?;
         assert_eq!(obstacles.face_count(), 1, "only vertical parapet should be solid");
         Ok(())
@@ -1767,6 +1913,7 @@ mod tests {
             &mut road_cables,
             &mut cloth_banners,
             false,
+            None,
         )?;
         assert_eq!(props.len(), 1, "only normal-sized bol_bw1a should become a prop");
         assert_eq!(obstacles.prop_face_count(), 1);
@@ -2346,5 +2493,253 @@ mod tests {
         // Calling a second time must be a no-op now that bottom faces exist.
         cap_missing_bottom_faces(&mut faces);
         assert_eq!(faces.len(), 5);
+    }
+
+    #[test]
+    fn clip_triangle_below_y_splits_and_interpolates_uv() {
+        let tv = |x: f32, y: f32, z: f32, u: f32, v: f32| TexturedVertex {
+            position: vec3(x, y, z),
+            uv: vec2(u, v),
+        };
+        let y_cap = 2.0;
+
+        // All below: unchanged single triangle.
+        let all_below = [
+            tv(0.0, 0.0, 0.0, 0.0, 0.0),
+            tv(2.0, 1.0, 0.0, 1.0, 0.5),
+            tv(0.0, 2.0, 0.0, 0.0, 1.0),
+        ];
+        let out = clip_triangle_below_y(all_below, y_cap);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0][2].position, all_below[2].position);
+        assert_eq!(out[0][2].uv, all_below[2].uv);
+
+        // All above: dropped.
+        let all_above = [
+            tv(0.0, 3.0, 0.0, 0.0, 0.0),
+            tv(2.0, 4.0, 0.0, 1.0, 0.0),
+            tv(0.0, 5.0, 0.0, 0.0, 1.0),
+        ];
+        assert!(clip_triangle_below_y(all_above, y_cap).is_empty());
+
+        // One vertex above: split into 2 triangles with y <= y_cap and interpolated UVs.
+        let one_above = [
+            tv(0.0, 0.0, 0.0, 0.0, 0.0),
+            tv(2.0, 0.0, 0.0, 1.0, 0.0),
+            tv(0.0, 4.0, 0.0, 0.0, 1.0),
+        ];
+        let out = clip_triangle_below_y(one_above, y_cap);
+        assert_eq!(out.len(), 2);
+        for tri in &out {
+            for v in tri {
+                assert!(v.position.y <= y_cap + 1e-5, "got y={}", v.position.y);
+            }
+        }
+        let clipped_mid_left = out
+            .iter()
+            .flatten()
+            .find(|v| (v.position - vec3(0.0, 2.0, 0.0)).length() < 1e-4)
+            .expect("expected midpoint on left edge");
+        assert!((clipped_mid_left.uv - vec2(0.0, 0.5)).length() < 1e-4);
+        let clipped_mid_hyp = out
+            .iter()
+            .flatten()
+            .find(|v| (v.position - vec3(1.0, 2.0, 0.0)).length() < 1e-4)
+            .expect("expected midpoint on hypotenuse");
+        assert!((clipped_mid_hyp.uv - vec2(0.5, 0.5)).length() < 1e-4);
+
+        // Two vertices above: clipped down to 1 triangle.
+        let two_above = [
+            tv(0.0, 0.0, 0.0, 0.0, 0.0),
+            tv(2.0, 4.0, 0.0, 1.0, 1.0),
+            tv(0.0, 4.0, 0.0, 0.0, 1.0),
+        ];
+        let out = clip_triangle_below_y(two_above, y_cap);
+        assert_eq!(out.len(), 1);
+        for v in &out[0] {
+            assert!(v.position.y <= y_cap + 1e-5, "got y={}", v.position.y);
+        }
+        let hyp = out[0]
+            .iter()
+            .find(|v| (v.position - vec3(1.0, 2.0, 0.0)).length() < 1e-4)
+            .expect("expected midpoint on right edge");
+        assert!((hyp.uv - vec2(0.5, 0.5)).length() < 1e-4);
+    }
+
+    #[test]
+    fn enrich_placed_objects_skips_coplanar_ground_sheet_in_backdrops() -> Result<()> {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        let make_tri = |pts: [Vec3; 3]| {
+            pts.map(|position| StageVertex {
+                position,
+                normal: Vec3::Y,
+                uv: Vec2::ZERO,
+            })
+        };
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-10.0, 0.0, -10.0),
+                vec3(10.0, 0.0, -10.0),
+                vec3(10.0, 0.0, 10.0),
+                vec3(-10.0, 0.0, 10.0),
+            ],
+            [(15u16, vec![[0, 1, 2], [0, 2, 3]])],
+        );
+        let coplanar_sheet = make_tri([
+            vec3(0.0, -0.02, 0.0),
+            vec3(4.0, 0.0, 0.0),
+            vec3(0.0, -0.01, 4.0),
+        ]);
+        let raised_cap = make_tri([
+            vec3(0.0, 0.25, 0.0),
+            vec3(4.0, 0.25, 0.0),
+            vec3(0.0, 0.25, 4.0),
+        ]);
+        let vertical_wall = make_tri([
+            vec3(0.0, 0.0, 0.0),
+            vec3(0.0, 1.0, 0.0),
+            vec3(0.0, 0.0, 4.0),
+        ]);
+        let bank = ParsedObjectBank {
+            texture_names: vec!["g_1a".to_owned(), "vlwallb".to_owned()],
+            objects: vec![ParsedObject {
+                cell: IVec2::ZERO,
+                flags: 0,
+                billboard: None,
+                faces: vec![
+                    (0, coplanar_sheet),
+                    (1, raised_cap),
+                    (1, vertical_wall),
+                ],
+            }],
+        };
+        let mut textures = BTreeMap::new();
+        textures.insert("g_1a.dds", png.as_slice());
+        textures.insert("vlwallb.dds", png.as_slice());
+        let mut scenery = BTreeMap::new();
+        let mut obstacles = Obstacles::default();
+        let mut masks = BTreeMap::new();
+        let mut props = Vec::new();
+        let mut road_cables = Vec::new();
+        let mut cloth_banners = Vec::new();
+        enrich_placed_objects(
+            bank,
+            &textures,
+            &mut scenery,
+            &mut obstacles,
+            &mut masks,
+            &mut props,
+            &mut road_cables,
+            &mut cloth_banners,
+            true,
+            Some(&terrain),
+        )?;
+        assert_eq!(
+            obstacles.face_count(),
+            2,
+            "coplanar g_1a sheet should be skipped while raised cap and vertical wall stay solid"
+        );
+        assert!(
+            scenery["g_1a"].cells.values().map(Vec::len).sum::<usize>() == 3,
+            "visual g_1a sheet must remain rendered"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn under_deck_wall_y_cap_trims_abutment_but_preserves_parapet_and_curb() {
+        // Bridge deck at y = -6.02 spanning x in [-10, 10], z in [-10, 10].
+        let deck_terrain = Terrain::from_geometry(
+            vec![
+                vec3(-10.0, -6.02, -10.0),
+                vec3(10.0, -6.02, -10.0),
+                vec3(10.0, -6.02, 10.0),
+                vec3(-10.0, -6.02, 10.0),
+            ],
+            [(15u16, vec![[0, 1, 2], [0, 2, 3]])],
+        );
+        // Under-deck abutment wall slightly poking through deck (-6.01 vs -6.02).
+        let abutment = [
+            vec3(-2.0, -8.91, 0.0),
+            vec3(2.0, -8.91, 0.0),
+            vec3(0.0, -6.01, 0.0),
+        ];
+        let abutment_n = (abutment[1] - abutment[0]).cross(abutment[2] - abutment[0]);
+        let cap = under_deck_wall_y_cap(abutment, abutment_n, &deck_terrain)
+            .expect("under-deck abutment should be capped");
+        assert!(
+            (cap - (-6.27)).abs() < 1e-3 && cap <= -6.25,
+            "expected cap around -6.27, got {cap}"
+        );
+
+        // Bridge parapet rising above the deck (-6.01 to -5.41).
+        let parapet = [
+            vec3(-2.0, -6.01, 0.0),
+            vec3(2.0, -6.01, 0.0),
+            vec3(0.0, -5.41, 0.0),
+        ];
+        let parapet_n = (parapet[1] - parapet[0]).cross(parapet[2] - parapet[0]);
+        assert!(
+            under_deck_wall_y_cap(parapet, parapet_n, &deck_terrain).is_none(),
+            "parapet above deck must not be trimmed"
+        );
+
+        // 30 cm curb: lower road at 11.30 on +z side, upper island at 11.76 on -z side.
+        let curb_terrain = Terrain::from_geometry(
+            vec![
+                // Lower road (z >= 0)
+                vec3(-5.0, 11.30, 0.0),
+                vec3(5.0, 11.30, 0.0),
+                vec3(5.0, 11.30, 5.0),
+                vec3(-5.0, 11.30, 5.0),
+                // Upper island (z <= 0)
+                vec3(-5.0, 11.60, -5.0),
+                vec3(5.0, 11.60, -5.0),
+                vec3(5.0, 11.60, 0.0),
+                vec3(-5.0, 11.60, 0.0),
+            ],
+            [(21u16, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])],
+        );
+        let curb = [
+            vec3(-2.0, 11.30, 0.0),
+            vec3(2.0, 11.30, 0.0),
+            vec3(0.0, 11.60, 0.0),
+        ];
+        let curb_n = (curb[1] - curb[0]).cross(curb[2] - curb[0]);
+        assert!(
+            under_deck_wall_y_cap(curb, curb_n, &curb_terrain).is_none(),
+            "30 cm curb/step must be protected"
+        );
+
+        // Overpass pier: upper deck at 4.07, lower road at 0.0 (4.07 m below).
+        let overpass_terrain = Terrain::from_geometry(
+            vec![
+                // Upper deck
+                vec3(-10.0, 4.07, -10.0),
+                vec3(10.0, 4.07, -10.0),
+                vec3(10.0, 4.07, 10.0),
+                vec3(-10.0, 4.07, 10.0),
+                // Lower road
+                vec3(-10.0, 0.0, -10.0),
+                vec3(10.0, 0.0, -10.0),
+                vec3(10.0, 0.0, 10.0),
+                vec3(-10.0, 0.0, 10.0),
+            ],
+            [(15u16, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]])],
+        );
+        let pier = [
+            vec3(-2.0, 0.0, 0.0),
+            vec3(2.0, 0.0, 0.0),
+            vec3(0.0, 4.07, 0.0),
+        ];
+        let pier_n = (pier[1] - pier[0]).cross(pier[2] - pier[0]);
+        let pier_cap = under_deck_wall_y_cap(pier, pier_n, &overpass_terrain)
+            .expect("overpass pier top should be capped below upper deck");
+        assert!(
+            (pier_cap - 3.82).abs() < 1e-3,
+            "expected overpass pier cap around 3.82, got {pier_cap}"
+        );
     }
 }
