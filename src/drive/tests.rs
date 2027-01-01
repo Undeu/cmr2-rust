@@ -3171,3 +3171,158 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let stage = Stage::new(RallyCountry::Finland, 5);
+    let data = DriveData::load_installed(&game, false, stage)?;
+    let package = vehicle::Package::load(&game, "205")?;
+    let setup = stage.default_206_setup();
+    let (geometry, _) = package.model_for_tires(setup.tires)?;
+    let mut axles = geometry.axles;
+    axles.apply_suspension_setup(setup);
+
+    let pos = vec3(-1265.020, 25.586, 958.889);
+    let vel = vec3(-6.28, 0.24, 20.12);
+    let ground = data
+        .terrain
+        .ground(pos.xz(), pos.y)
+        .ok_or("Sol absent à la position exacte du run 6 Finlande 5")?;
+    let mut car = Car::at_start_with_setup(
+        pos,
+        0.040,
+        ground,
+        axles,
+        setup,
+        package.vehicle.powertrain(setup),
+    );
+    car.position = pos;
+    car.heading = 0.040;
+    car.pitch = 5.3_f32.to_radians();
+    car.roll = (-11.3_f32).to_radians();
+    car.velocity = vel;
+    car.angular_speed = vec3(0.24, 0.05, -0.33);
+    let forward = car.forward();
+    for (wheel, strut) in car.wheels.iter_mut().zip(axles.wheels) {
+        wheel.spin_rate = vel.xz().dot(forward) / strut.free_radius;
+    }
+    car.powertrain
+        .set_rolling(car.wheels.map(|wheel| wheel.spin_rate));
+    car.update_wheel_poses(axles);
+
+    let mut frozen_streak = 0usize;
+    let mut max_frozen_streak = 0usize;
+    let mut max_delta = 0.0_f32;
+    let mut min_vy_stopped = 0.0_f32;
+    let mut total_hits = 0u32;
+
+    for tick in 0..240 {
+        let prev_pos = car.position;
+        let nearby = data.obstacles.at(billboard_basis(
+            camera_target(&car),
+            chase_camera(&car, &data.terrain),
+        ));
+        assert!(
+            car.step(
+                Controls::default(),
+                &data.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            ),
+            "Finlande 5 run 6 tick {tick} : voiture hors terrain"
+        );
+        let delta = car.position - prev_pos;
+        let ds = delta.length();
+        max_delta = max_delta.max(ds);
+        total_hits += u32::from(car.scenery_hits);
+        assert!(
+            !nearby.overlaps(&geometry.collider, car.pose()),
+            "Finlande 5 run 6 tick {tick} : overlap persistant en {:?}",
+            car.position
+        );
+        assert!(
+            ds < 0.35,
+            "Finlande 5 run 6 tick {tick} : téléportation détectée d={delta:?} (ds={ds:.4})"
+        );
+        if ds < 0.005 && car.velocity.length() > 2.0 {
+            frozen_streak += 1;
+            max_frozen_streak = max_frozen_streak.max(frozen_streak);
+        } else {
+            frozen_streak = 0;
+        }
+        assert!(
+            frozen_streak <= 2,
+            "Finlande 5 run 6 tick {tick} : gel détecté ({frozen_streak} ticks), pos={:?}, v={:?}, hits={}",
+            car.position,
+            car.velocity,
+            car.scenery_hits
+        );
+        if car.horizontal_speed() < 1.5 {
+            min_vy_stopped = min_vy_stopped.min(car.velocity.y);
+            assert!(
+                car.velocity.y > -2.5,
+                "Finlande 5 run 6 tick {tick} : accumulation gravitaire fantôme vy={:.2} m/s",
+                car.velocity.y
+            );
+        }
+    }
+
+    let settled_pos = car.position;
+    let mut rev = car;
+    for tick in 0..120 {
+        let nearby = data.obstacles.at(billboard_basis(
+            camera_target(&rev),
+            chase_camera(&rev, &data.terrain),
+        ));
+        assert!(
+            rev.step(
+                Controls {
+                    brake: 1.0,
+                    ..Controls::default()
+                },
+                &data.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            ),
+            "Finlande 5 run 6 reprise arrière tick {tick} : hors terrain"
+        );
+        assert!(!nearby.overlaps(&geometry.collider, rev.pose()));
+    }
+    let mut fwd = car;
+    for tick in 0..120 {
+        let nearby = data.obstacles.at(billboard_basis(
+            camera_target(&fwd),
+            chase_camera(&fwd, &data.terrain),
+        ));
+        assert!(
+            fwd.step(
+                Controls {
+                    accelerate: 1.0,
+                    ..Controls::default()
+                },
+                &data.terrain,
+                nearby,
+                &geometry.collider,
+                axles,
+            ),
+            "Finlande 5 run 6 reprise avant tick {tick} : hors terrain"
+        );
+        assert!(!nearby.overlaps(&geometry.collider, fwd.pose()));
+    }
+
+    let rev_escape = rev.position.xz().distance(settled_pos.xz());
+    let fwd_escape = fwd.position.xz().distance(settled_pos.xz());
+    println!(
+        "Finlande 5 run 6 (205 T16) : hits={total_hits}, max_ds={max_delta:.4} m, max_frozen={max_frozen_streak}, min_vy_stop={min_vy_stopped:.2} m/s, escape_rev={rev_escape:.2} m, escape_fwd={fwd_escape:.2} m, settled={settled_pos:?}"
+    );
+    assert!(
+        rev_escape.max(fwd_escape) > 1.5,
+        "la 205 doit rester pilotable après le choc en V (rev={rev_escape:.2} m, fwd={fwd_escape:.2} m)"
+    );
+    Ok(())
+}

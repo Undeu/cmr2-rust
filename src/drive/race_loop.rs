@@ -65,7 +65,7 @@ fn advance_reset_hold(
 }
 
 fn recover_car_to_pose(session: &mut DriveSession, position_xz: Vec2, heading: f32) {
-    session.sim.off_track_timer = 0.0;
+    session.sim.auto_recovery.reset();
     let ground = session
         .terrain
         .ground(position_xz, session.sim.car.position.y)
@@ -626,17 +626,15 @@ pub(super) fn step_race_physics(
                 }
                 if !crossed_finish {
                     let up = session.sim.car.pose().rotation * Vec3::Y;
-                    let upside_down = up.y < 0.25 && session.sim.car.velocity.length() < 1.0;
-                    let off_track = matches!(
-                        route.track_status(session.sim.car.position.xz()),
-                        route::TrackStatus::OffTrack { .. }
+                    let auto_recover = session.sim.auto_recovery.update(
+                        route,
+                        session.sim.car.position.xz(),
+                        session.sim.car.velocity.xz(),
+                        up.y,
+                        session.sim.car.velocity.length(),
+                        STEP,
                     );
-                    if off_track || upside_down {
-                        session.sim.off_track_timer += STEP;
-                    } else {
-                        session.sim.off_track_timer = 0.0;
-                    }
-                    if (manual_recover || session.sim.off_track_timer > 2.5)
+                    if (manual_recover || auto_recover)
                         && let Some(pose) = route.recovery_pose(session.sim.car.position.xz())
                     {
                         manual_recover = false;

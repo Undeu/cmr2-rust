@@ -3620,14 +3620,13 @@ fn low_yaw_rate_and_pitched_rotational_wall_contact_applies_impulse_and_releases
 
     // Sub-case (a): low yaw rate (0.8 rad/s <= 1.5) swings front corner into wall.
     {
-        let mut previous = Car::at_start(vec3(0.0, 0.2, 0.0), 0.0, ground, axles);
-        previous.position = vec3(0.0, 0.2, 0.0);
-        let mut car = previous;
+        let mut car = Car::at_start(vec3(0.0, 0.2, 0.0), 0.0, ground, axles);
+        car.position = vec3(0.0, 0.2, 0.0);
         car.angular_speed = vec3(0.0, 0.8, 0.0);
         car.set_rotation(Quat::from_rotation_y(0.08));
         assert!(nearby.overlaps(&collider, car.pose()));
 
-        car.limit_pose_against_obstacles(previous, nearby, &collider, axles);
+        car.resolve_static_scenery_overlap(nearby, &collider, axles);
         assert!(!nearby.overlaps(&collider, car.pose()));
         assert!(
             car.scenery_hits > 0,
@@ -3646,15 +3645,14 @@ fn low_yaw_rate_and_pitched_rotational_wall_contact_applies_impulse_and_releases
 
     // Sub-case (b): pitched/rolling orientation rotates roof edge into wall.
     {
-        let mut previous = Car::at_start(vec3(0.0, 0.2, 0.0), 0.0, ground, axles);
-        previous.position = vec3(0.0, 0.2, 0.0);
-        previous.pitch = -0.15;
-        let mut car = previous;
+        let mut car = Car::at_start(vec3(0.0, 0.2, 0.0), 0.0, ground, axles);
+        car.position = vec3(0.0, 0.2, 0.0);
+        car.pitch = -0.15;
         car.angular_speed = vec3(0.0, 0.0, -1.0);
         car.roll = -0.12;
         assert!(nearby.overlaps(&collider, car.pose()));
 
-        car.limit_pose_against_obstacles(previous, nearby, &collider, axles);
+        car.resolve_static_scenery_overlap(nearby, &collider, axles);
         assert!(!nearby.overlaps(&collider, car.pose()));
         assert!(
             car.scenery_hits > 0,
@@ -3869,8 +3867,8 @@ fn stuck_belly_on_guardrail_depenetrates_upward_not_sideways() {
 
     let before = car.position;
     assert!(
-        car.depenetrate_from_obstacles(nearby, &collider, true),
-        "depenetrate_from_obstacles doit sortir la voiture du haut de la glissière"
+        car.resolve_static_scenery_overlap(nearby, &collider, axles),
+        "le solveur doit sortir la voiture du haut de la glissière"
     );
     assert!(!nearby.overlaps(&collider, car.pose()));
     let delta = car.position - before;
@@ -3882,6 +3880,188 @@ fn stuck_belly_on_guardrail_depenetrates_upward_not_sideways() {
         delta.x.abs() < 0.05,
         "la sortie ne doit pas téléporter latéralement : {delta:?}"
     );
+}
+
+#[test]
+fn lateral_trunk_impacts_across_speeds_and_yaw_rates_never_freeze_or_catapult() {
+    let (terrain, base_car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.9), -0.35, 0.85);
+    for radius in [0.06_f32, 0.15] {
+        for speed_kmh in [30.0_f32, 60.0, 100.0] {
+            for yaw_rate in [-4.0_f32, 4.0] {
+                let mut world = Obstacles::default();
+                let side = if yaw_rate > 0.0 { 1.0_f32 } else { -1.0_f32 };
+                // Trunk right opposite the front wheel arch region.
+                world.insert_trunk(vec3(side * (0.85 + radius + 0.18), -1.0, 1.25), 5.0, radius);
+                let nearby = world.at(BillboardBasis::new(Vec3::Z));
+                let mut car = base_car;
+                let speed = speed_kmh / 3.6;
+                car.set_rolling_velocity(vec2(side * speed * 0.45, speed * 0.89), axles);
+                car.angular_speed = vec3(0.0, yaw_rate, 0.0);
+
+                let mut frozen_streak = 0usize;
+                for tick in 0..90 {
+                    let prev_pos = car.position;
+                    assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+                    let delta = car.position - prev_pos;
+                    assert!(
+                        delta.length() < 0.35,
+                        "teleport r={radius} v={speed_kmh} w={yaw_rate} tick={tick}: d={delta:?}"
+                    );
+                    assert!(
+                        !nearby.overlaps(&collider, car.pose()),
+                        "overlap r={radius} v={speed_kmh} w={yaw_rate} tick={tick}"
+                    );
+                    if delta.length() < 0.005 && car.velocity.length() > 2.0 {
+                        frozen_streak += 1;
+                    } else {
+                        frozen_streak = 0;
+                    }
+                    assert!(
+                        frozen_streak <= 2,
+                        "frozen r={radius} v={speed_kmh} w={yaw_rate} tick={tick}"
+                    );
+                    if car.horizontal_speed() < 1.5 {
+                        assert!(
+                            car.velocity.y > -2.5,
+                            "gravity windup vy={} r={radius} v={speed_kmh} w={yaw_rate} tick={tick}",
+                            car.velocity.y
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn v_shaped_twin_trunks_lateral_impact_never_freezes_or_catapults() {
+    let (terrain, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.9), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    // Two thin trunks separated by 0.9 m forming a V-trap.
+    world.insert_trunk(vec3(-0.65, -1.0, 3.2), 6.0, 0.09);
+    world.insert_trunk(vec3(0.25, -1.0, 3.5), 6.0, 0.09);
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    car.set_rolling_velocity(vec2(-5.5, 19.5), axles);
+    car.angular_speed = vec3(0.0, 3.2, 0.0);
+
+    let mut frozen_streak = 0usize;
+    for tick in 0..240 {
+        let prev_pos = car.position;
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        let delta = car.position - prev_pos;
+        assert!(delta.length() < 0.35, "teleport in V-trunks at tick {tick}: {delta:?}");
+        assert!(!nearby.overlaps(&collider, car.pose()), "overlap in V-trunks at tick {tick}");
+        if delta.length() < 0.005 && car.velocity.length() > 2.0 {
+            frozen_streak += 1;
+        } else {
+            frozen_streak = 0;
+        }
+        assert!(frozen_streak <= 2, "freeze in V-trunks at tick {tick} (v={:?})", car.velocity);
+        if car.horizontal_speed() < 1.5 {
+            assert!(car.velocity.y > -2.5, "gravity windup in V-trunks at tick {tick}: vy={}", car.velocity.y);
+        }
+    }
+
+    let mut rev = car;
+    for _ in 0..120 {
+        assert!(rev.step(
+            Controls { brake: 1.0, ..Default::default() },
+            &terrain,
+            nearby,
+            &collider,
+            axles
+        ));
+    }
+    let mut fwd = car;
+    for _ in 0..120 {
+        assert!(fwd.step(
+            Controls { accelerate: 1.0, ..Default::default() },
+            &terrain,
+            nearby,
+            &collider,
+            axles
+        ));
+    }
+    let escape_dist = rev.position.xz().distance(car.position.xz())
+        .max(fwd.position.xz().distance(car.position.xz()));
+    assert!(escape_dist > 1.5, "car should remain drivable after V-trunk hit (escape={escape_dist:.2} m)");
+}
+
+#[test]
+fn deeply_embedded_trunk_depenetrates_smoothly_without_inversion_or_teleport() {
+    let (terrain, mut car, axles) = setup(0.0);
+    let collider = box_collider(vec3(0.85, 0.0, 1.9), -0.35, 0.85);
+    let mut world = Obstacles::default();
+    // Trunk deeply inside +X side of car (depth = 0.30 + 0.08 = 0.38 m).
+    world.insert_trunk(vec3(0.55, -1.0, 0.0), 5.0, 0.08);
+    let nearby = world.at(BillboardBasis::new(Vec3::Z));
+    assert!(nearby.overlaps(&collider, car.pose()));
+
+    let start_x = car.position.x;
+    for tick in 0..4 {
+        let prev_pos = car.position;
+        assert!(car.step(Controls::default(), &terrain, nearby, &collider, axles));
+        let delta = car.position - prev_pos;
+        assert!(delta.length() < 0.35, "depenetration teleport at tick {tick}: {delta:?}");
+        assert!(
+            car.position.x <= prev_pos.x + 1e-3,
+            "inverted push direction at tick {tick}: prev_x={}, x={}",
+            prev_pos.x,
+            car.position.x
+        );
+    }
+    assert!(car.position.x < start_x - 0.35, "expected exit toward -X");
+    assert!(!nearby.overlaps(&collider, car.pose()), "deep trunk should clear cleanly within 4 ticks");
+}
+
+#[test]
+fn narrow_grove_low_arch_and_lateral_banner_hit() {
+    let (terrain, base_car, axles) = setup(0.0);
+    let mut car_tris = Vec::new();
+    let half = vec3(0.985, 0.0, 1.9);
+    let c = [
+        vec3(-half.x, -0.35, -half.z), vec3(half.x, -0.35, -half.z),
+        vec3(half.x, -0.35, half.z), vec3(-half.x, -0.35, half.z),
+        vec3(-half.x, 0.85, -half.z), vec3(half.x, 0.85, -half.z),
+        vec3(half.x, 0.85, half.z), vec3(-half.x, 0.85, half.z),
+    ];
+    for [i, j, k] in [
+        [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+        [1, 2, 6], [1, 6, 5], [0, 4, 7], [0, 7, 3],
+        [2, 3, 7], [2, 7, 6], [0, 1, 5], [0, 5, 4],
+    ] {
+        car_tris.push([c[i], c[j], c[k]]);
+    }
+    let collider = CarCollider::single(car_tris);
+
+    // 1. Grove with 1.6 cm clearance per side (trunk edge at +/- 1.001 m vs body +/- 0.985 m).
+    let mut grove = Obstacles::default();
+    grove.insert_trunk(vec3(-1.131, -1.0, 5.0), 6.0, 0.13);
+    grove.insert_trunk(vec3(1.131, -1.0, 6.0), 6.0, 0.13);
+    let nearby = grove.at(BillboardBasis::new(Vec3::Z));
+    assert!(nearby.cast(&collider, base_car.pose(), Vec3::Z * 12.0).is_none());
+
+    // 2. Low overhead arch clearing roof by 10 cm.
+    let mut arch = Obstacles::default();
+    let roof_y = base_car.position.y + 0.85;
+    let arch_y = roof_y + 0.10;
+    arch.insert([vec3(-3.0, arch_y, 4.0), vec3(3.0, arch_y, 4.0), vec3(3.0, arch_y + 1.0, 4.0)], None);
+    assert!(arch.at(BillboardBasis::new(Vec3::Z)).cast(&collider, base_car.pose(), Vec3::Z * 10.0).is_none());
+
+    // 3. Thin vertical banner struck laterally at 100 km/h.
+    let mut banner = Obstacles::default();
+    banner.insert([vec3(1.1, -1.0, 0.0), vec3(1.1, 2.5, 0.0), vec3(1.1, 2.5, 4.0)], None);
+    banner.insert([vec3(1.1, -1.0, 0.0), vec3(1.1, 2.5, 4.0), vec3(1.1, -1.0, 4.0)], None);
+    let b_nearby = banner.at(BillboardBasis::new(Vec3::Z));
+    let mut car = base_car;
+    car.set_rolling_velocity(vec2(27.8, 0.0), axles);
+    for tick in 0..30 {
+        assert!(car.step(Controls::default(), &terrain, b_nearby, &collider, axles));
+        assert!(!b_nearby.overlaps(&collider, car.pose()), "banner overlap at tick {tick}");
+    }
+    assert!(car.position.x < 0.2, "thin banner must stop high-speed lateral impact");
 }
 
 fn terrain_from_height_fn(surface: u16, height: impl Fn(f32, f32) -> f32) -> Terrain {

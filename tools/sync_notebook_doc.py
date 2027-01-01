@@ -55,6 +55,7 @@ DRIVE_PHYSIQUE = {
 }
 
 DRIVE_WORLD_SDK = {
+    "src/drive/convex.rs",
     "src/drive/dynamic_body.rs",
     "src/drive/obstacles.rs",
     "src/drive/poles.rs",

@@ -47,6 +47,76 @@ const MISSED_GATE_PAST_M: f32 = 15.0;
 const MISSED_GATE_SPAN_MARGIN_M: f32 = 5.0;
 const OFF_TRACK_MARGIN_M: f32 = 12.0;
 
+const UPSIDE_DOWN_RECOVERY_S: f32 = 2.75;
+const OFF_TRACK_RECOVERY_S: f32 = 5.0;
+const RETURNING_SPEED_MPS: f32 = 1.2;
+const CAUTIOUS_RETURN_SPEED_MPS: f32 = 0.45;
+const RETURNING_DISTANCE_DROP_M: f32 = 1.5;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AutoRecoveryTracker {
+    upside_down_timer: f32,
+    off_track_timer: f32,
+    best_off_track_distance_m: Option<f32>,
+}
+
+impl AutoRecoveryTracker {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn update(
+        &mut self,
+        route: &Route,
+        position_xz: Vec2,
+        velocity_xz: Vec2,
+        up_y: f32,
+        speed_3d: f32,
+        dt: f32,
+    ) -> bool {
+        let upside_down = up_y < 0.25 && speed_3d < 1.0;
+        if upside_down {
+            self.upside_down_timer += dt;
+            if self.upside_down_timer >= UPSIDE_DOWN_RECOVERY_S {
+                return true;
+            }
+        } else {
+            self.upside_down_timer = 0.0;
+        }
+
+        let TrackStatus::OffTrack { distance_m } = route.track_status(position_xz) else {
+            self.off_track_timer = 0.0;
+            self.best_off_track_distance_m = None;
+            return false;
+        };
+
+        let closing_speed = route
+            .recovery_pose(position_xz)
+            .and_then(|pose| (pose.position - position_xz).try_normalize())
+            .map_or(0.0, |dir| velocity_xz.dot(dir));
+
+        if closing_speed >= RETURNING_SPEED_MPS {
+            self.off_track_timer = 0.0;
+            self.best_off_track_distance_m = Some(distance_m);
+        } else if self
+            .best_off_track_distance_m
+            .is_some_and(|best| distance_m <= best - RETURNING_DISTANCE_DROP_M)
+        {
+            self.off_track_timer = 0.0;
+            self.best_off_track_distance_m = Some(distance_m);
+        } else if closing_speed >= CAUTIOUS_RETURN_SPEED_MPS
+            && distance_m < self.best_off_track_distance_m.unwrap_or(f32::INFINITY)
+        {
+            // Active cautious maneuver back toward the road: pause the recovery timer.
+        } else {
+            self.best_off_track_distance_m.get_or_insert(distance_m);
+            self.off_track_timer += dt;
+        }
+
+        self.off_track_timer >= OFF_TRACK_RECOVERY_S
+    }
+}
+
 fn gate_crossed(gate: &Gate, previous: Vec2, current: Vec2) -> bool {
     let before = (previous - gate.point).dot(gate.forward);
     let after = (current - gate.point).dot(gate.forward);
@@ -624,6 +694,89 @@ mod tests {
         assert_eq!(clamped.gate_index, 1);
         assert!(clamped.position.y < 40.0);
         assert!((clamped.position.y - 38.4).abs() < 1e-3);
+        Ok(())
+    }
+
+    #[test]
+    fn auto_recovery_respects_active_return_and_recovers_when_stuck_or_inverted() -> Result<()> {
+        let terrain = Terrain::from_geometry(
+            vec![
+                vec3(-10.0, 0.0, -5.0),
+                vec3(10.0, 0.0, -5.0),
+                vec3(-10.0, 0.0, 120.0),
+                vec3(10.0, 0.0, 120.0),
+            ],
+            [(crate::drive::terrain::ASPHALT, vec![[0, 1, 2], [1, 2, 3]])],
+        );
+        let nodes = [
+            (vec2(0.0, 0.0), false, None),
+            (vec2(0.0, 40.0), false, None),
+            (vec2(0.0, 80.0), true, None),
+        ];
+        let route = Route::authored(&nodes, &terrain)?;
+        let dt = 1.0 / 120.0;
+
+        // 1. Stuck stationary off-track triggers recovery at ~5.0 s, not 2.5 s.
+        let mut tracker = AutoRecoveryTracker::default();
+        let off_pos = vec2(32.0, 20.0);
+        for _ in 0..540 {
+            assert!(!tracker.update(&route, off_pos, Vec2::ZERO, 1.0, 0.0, dt));
+        }
+        let mut triggered = false;
+        for _ in 0..120 {
+            if tracker.update(&route, off_pos, Vec2::ZERO, 1.0, 0.0, dt) {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "voiture immobilisée hors-piste doit déclencher le re-TP vers 5 s");
+
+        // 2. Actively returning toward road (>= 1.2 m/s) resets the timer after 4 s off-track.
+        let mut tracker = AutoRecoveryTracker::default();
+        for _ in 0..480 {
+            assert!(!tracker.update(&route, off_pos, Vec2::ZERO, 1.0, 0.0, dt));
+        }
+        assert!(!tracker.update(&route, off_pos, vec2(-2.0, 0.0), 1.0, 2.0, dt));
+        for _ in 0..480 {
+            assert!(!tracker.update(&route, off_pos, Vec2::ZERO, 1.0, 0.0, dt));
+        }
+
+        // 3. Slow reverse maneuver that closes distance by >= 1.5 m resets the timer.
+        let mut tracker = AutoRecoveryTracker::default();
+        for _ in 0..480 {
+            assert!(!tracker.update(&route, off_pos, Vec2::ZERO, 1.0, 0.0, dt));
+        }
+        assert!(!tracker.update(&route, vec2(30.4, 20.0), vec2(-0.5, 0.0), 1.0, 0.5, dt));
+        for _ in 0..480 {
+            assert!(!tracker.update(&route, vec2(30.4, 20.0), Vec2::ZERO, 1.0, 0.0, dt));
+        }
+
+        // 4. Driving further away from track still recovers after 5.0 s.
+        let mut tracker = AutoRecoveryTracker::default();
+        let mut away_triggered = false;
+        for i in 0..660 {
+            let p = vec2(30.0 + i as f32 * 0.02, 20.0);
+            if tracker.update(&route, p, vec2(2.4, 0.0), 1.0, 2.4, dt) {
+                away_triggered = true;
+                break;
+            }
+        }
+        assert!(away_triggered, "s'éloigner de la piste doit finir par déclencher le re-TP");
+
+        // 5. Inverted stationary car recovers at ~2.75 s; inverted fast-sliding car waits.
+        let mut tracker = AutoRecoveryTracker::default();
+        for _ in 0..480 {
+            assert!(!tracker.update(&route, vec2(0.0, 20.0), vec2(0.0, 8.0), -0.8, 8.0, dt));
+        }
+        let mut inv_triggered = false;
+        for tick in 0..400 {
+            if tracker.update(&route, vec2(0.0, 20.0), Vec2::ZERO, -0.8, 0.0, dt) {
+                assert!(tick >= 300, "re-TP sur le toit trop tôt : tick {tick}");
+                inv_triggered = true;
+                break;
+            }
+        }
+        assert!(inv_triggered, "voiture sur le toit immobile doit déclencher le re-TP");
         Ok(())
     }
 

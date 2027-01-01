@@ -4,6 +4,7 @@ mod body_contact;
 mod camera;
 pub(crate) mod championship_calendar;
 pub(crate) mod cloth;
+mod convex;
 pub(crate) mod damage;
 mod development;
 mod dynamic_body;
@@ -353,7 +354,7 @@ async fn drive(
             initial_shell_offsets,
             sim_clock_s: 0.0,
             elapsed: 0.0,
-            off_track_timer: 0.0,
+            auto_recovery: route::AutoRecoveryTracker::default(),
             recover_hold_s: 0.0,
             recover_hold_armed: true,
             initial_car,

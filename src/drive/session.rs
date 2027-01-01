@@ -132,7 +132,7 @@ pub(super) struct SimState {
     pub(super) initial_shell_offsets: Vec<Vec3>,
     pub(super) sim_clock_s: f32,
     pub(super) elapsed: f32,
-    pub(super) off_track_timer: f32,
+    pub(super) auto_recovery: route::AutoRecoveryTracker,
     pub(super) recover_hold_s: f32,
     pub(super) recover_hold_armed: bool,
     pub(super) initial_car: Option<PersistentCarState>,
@@ -230,7 +230,7 @@ impl DriveSession {
         self.camera.eye = chase_camera(&self.sim.car, &self.terrain);
         self.sim.elapsed = 0.0;
         self.audio_fx.exhaust_elapsed = 0.0;
-        self.sim.off_track_timer = 0.0;
+        self.sim.auto_recovery.reset();
         self.sim.recover_hold_s = 0.0;
         self.sim.recover_hold_armed = true;
         self.audio_fx.exhaust.reset();

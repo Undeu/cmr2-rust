@@ -2,7 +2,16 @@ use super::props::{Prop, PropTransform};
 
 use glam::*;
 
-use super::{STEP, panels::PANEL_COUNT, suspension::WheelPose};
+use super::{
+    STEP,
+    convex::{
+        ContactManifoldPoint, ConvexHull, SolidCylinder, build_car_hulls,
+        convex_vs_cylinder_contacts, convex_vs_triangle_manifold, convex_vs_triangle_sat,
+        obb_corners_vs_cylinder_sweep, sweep_convex_vs_cylinder, sweep_convex_vs_triangle,
+    },
+    panels::{PANEL_COUNT, PanelId},
+    suspension::WheelPose,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
@@ -156,6 +165,8 @@ pub(super) struct CarCollider {
     mounts: Vec<PartMount>,
     faces: Vec<CarFace>,
     body_points: Vec<Vec3>,
+    rigid_hulls: Vec<ConvexHull>,
+    hull_radius: f32,
     nodes: Vec<CarNode>,
     part_roots: Vec<usize>,
     local_bounds: Vec<Bounds>,
@@ -249,8 +260,11 @@ impl CarCollider {
         let mut mounts: Vec<PartMount> = Vec::new();
         let mut groups: Vec<Vec<CarFace>> = Vec::new();
         let mut body_points = Vec::new();
+        let mut rigid_triangles = Vec::new();
         let mut radius = 0.0_f32;
         let mut order = 0;
+        let mirror_l = Some(PanelId::MirrorL.index());
+        let mirror_r = Some(PanelId::MirrorR.index());
         for (mount, triangles) in parts {
             let part = mounts
                 .iter()
@@ -264,7 +278,12 @@ impl CarCollider {
                     groups.push(Vec::new());
                     mounts.len() - 1
                 });
+            let include_in_rigid_hull =
+                mount.wheel.is_none() && mount.panel != mirror_l && mount.panel != mirror_r;
             for vertices in triangles {
+                if include_in_rigid_hull {
+                    rigid_triangles.push(vertices);
+                }
                 for point in vertices {
                     radius = radius.max(if mount.wheel.is_some() {
                         mount.pivot.length() + point.distance(mount.pivot)
@@ -283,6 +302,11 @@ impl CarCollider {
                 order += 1;
             }
         }
+        let rigid_hulls = build_car_hulls(&rigid_triangles);
+        let hull_radius = rigid_hulls
+            .iter()
+            .map(|hull| hull.bounding_radius)
+            .fold(0.0_f32, f32::max);
         body_points.sort_unstable_by(|a, b| {
             a.x.total_cmp(&b.x)
                 .then_with(|| a.y.total_cmp(&b.y))
@@ -324,6 +348,8 @@ impl CarCollider {
             mounts,
             faces,
             body_points,
+            rigid_hulls,
+            hull_radius,
             nodes,
             part_roots,
             local_bounds,
@@ -331,6 +357,25 @@ impl CarCollider {
             radius,
             scratch: std::cell::RefCell::new(SweptCarScratch::default()),
         }
+    }
+
+    pub(super) fn rigid_hulls(&self) -> &[ConvexHull] {
+        &self.rigid_hulls
+    }
+
+    pub(super) fn hull_radius(&self) -> f32 {
+        self.hull_radius
+    }
+
+    #[cfg(test)]
+    pub(super) fn hull_local_bounds(&self) -> (Vec3, Vec3) {
+        let bounds = self.rigid_hulls.iter().fold(Bounds::EMPTY, |b, h| {
+            b.merge(Bounds {
+                min: h.local_min,
+                max: h.local_max,
+            })
+        });
+        (bounds.min, bounds.max)
     }
 
     pub fn set_panel_transforms(&mut self, transforms: [Option<Mat4>; PANEL_COUNT]) {
@@ -575,6 +620,7 @@ pub(super) enum AcousticMaterial {
 #[derive(Clone, Copy, PartialEq)]
 enum ObstacleKind {
     Fixed,
+    AcousticTrunk,
     Prop(usize),
     Pole(usize, bool),
     Brush,
@@ -618,8 +664,6 @@ struct TriangleContact {
     sweep: Sweep,
     moving: Triangle,
     fixed: Triangle,
-    face_index: usize,
-    trunk_center: Option<Vec2>,
     prop: Option<usize>,
 }
 
@@ -630,9 +674,17 @@ enum PropGeometry {
 }
 
 #[derive(Default)]
+pub(super) struct SceneryBroadphase {
+    pub trunks: Vec<usize>,
+    pub faces: Vec<usize>,
+}
+
+#[derive(Default)]
 pub(super) struct Obstacles {
     faces: Vec<ObstacleFace>,
+    trunks: Vec<SolidCylinder>,
     cells: HashMap<IVec2, Vec<usize>>,
+    trunk_cells: HashMap<IVec2, Vec<usize>>,
     prop_cells: HashMap<IVec2, Vec<usize>>,
     pole_cells: HashMap<IVec2, Vec<usize>>,
     brush_cells: HashMap<IVec2, Vec<usize>>,
@@ -679,6 +731,7 @@ impl Obstacles {
                 return None;
             }
             let material = match face.kind {
+                ObstacleKind::AcousticTrunk => AcousticMaterial::Wood,
                 ObstacleKind::Fixed if face.trunk_center.is_some() => AcousticMaterial::Wood,
                 ObstacleKind::Fixed => AcousticMaterial::Wall,
                 ObstacleKind::Brush => AcousticMaterial::Foliage,
@@ -689,7 +742,22 @@ impl Obstacles {
     }
 
     pub fn insert_trunk(&mut self, base: Vec3, height: f32, radius: f32) {
-        self.insert_cylinder(base, height, radius, ObstacleKind::Fixed);
+        let cyl = SolidCylinder {
+            base,
+            top_y: base.y + height,
+            radius,
+        };
+        let trunk_idx = self.trunks.len();
+        self.trunks.push(cyl);
+        let trunk_bounds = Bounds {
+            min: vec3(base.x - radius, base.y, base.z - radius),
+            max: vec3(base.x + radius, base.y + height, base.z + radius),
+        };
+        for c in trunk_bounds.cells() {
+            self.trunk_cells.entry(c).or_default().push(trunk_idx);
+        }
+        // Tessellated cylinder is kept ONLY for Steam Audio acoustic_faces() and particle_tree.
+        self.insert_cylinder(base, height, radius, ObstacleKind::AcousticTrunk);
         let top = base + Vec3::Y * height.max(0.5);
         let prim = crate::gfx::GpuObstaclePrimitive {
             obs_a: [base.x, base.y, base.z, radius.max(0.05)],
@@ -806,14 +874,30 @@ impl Obstacles {
         };
         let index = self.faces.len();
         self.particle_tree.take();
-        let cells = match kind {
-            ObstacleKind::Fixed => &mut self.cells,
-            ObstacleKind::Prop(_) => &mut self.prop_cells,
-            ObstacleKind::Pole(..) => &mut self.pole_cells,
-            ObstacleKind::Brush => &mut self.brush_cells,
-        };
-        for cell in bounds.cells() {
-            cells.entry(cell).or_default().push(index);
+        match kind {
+            ObstacleKind::Fixed => {
+                for cell in bounds.cells() {
+                    self.cells.entry(cell).or_default().push(index);
+                }
+            }
+            ObstacleKind::AcousticTrunk => {
+                // Intentionally excluded from `self.cells` so chassis physics uses analytical cylinders.
+            }
+            ObstacleKind::Prop(_) => {
+                for cell in bounds.cells() {
+                    self.prop_cells.entry(cell).or_default().push(index);
+                }
+            }
+            ObstacleKind::Pole(..) => {
+                for cell in bounds.cells() {
+                    self.pole_cells.entry(cell).or_default().push(index);
+                }
+            }
+            ObstacleKind::Brush => {
+                for cell in bounds.cells() {
+                    self.brush_cells.entry(cell).or_default().push(index);
+                }
+            }
         }
         if let ObstacleKind::Prop(id) | ObstacleKind::Pole(id, _) = kind {
             let (bounds, faces) = self
@@ -1020,53 +1104,275 @@ impl<'a> NearbyObstacles<'a> {
         }
     }
 
+    pub fn query_broadphase(&self, min: Vec3, max: Vec3, out: &mut SceneryBroadphase) {
+        out.trunks.clear();
+        out.faces.clear();
+        let query = Bounds { min, max };
+        for current_cell in query.cells() {
+            if let Some(indices) = self.world.trunk_cells.get(&current_cell) {
+                for &ti in indices {
+                    let cyl = self.world.trunks[ti];
+                    let tb = Bounds {
+                        min: vec3(cyl.base.x - cyl.radius, cyl.base.y, cyl.base.z - cyl.radius),
+                        max: vec3(cyl.base.x + cyl.radius, cyl.top_y, cyl.base.z + cyl.radius),
+                    };
+                    if query.intersects(tb) {
+                        out.trunks.push(ti);
+                    }
+                }
+            }
+            if let Some(indices) = self.world.cells.get(&current_cell) {
+                for &fi in indices {
+                    if query.intersects(self.world.faces[fi].bounds) {
+                        out.faces.push(fi);
+                    }
+                }
+            }
+        }
+        out.trunks.sort_unstable();
+        out.trunks.dedup();
+        out.faces.sort_unstable();
+        out.faces.dedup();
+    }
+
+    pub fn collect_contacts(
+        &self,
+        car: &CarCollider,
+        pose: CarPose,
+        broadphase: &SceneryBroadphase,
+        out: &mut Vec<ContactManifoldPoint>,
+    ) {
+        out.clear();
+        let hulls = car.rigid_hulls();
+        if hulls.is_empty() || (broadphase.trunks.is_empty() && broadphase.faces.is_empty()) {
+            return;
+        }
+        let inv_rot = pose.rotation.conjugate();
+        let mut local_pts: Vec<ContactManifoldPoint> = Vec::with_capacity(8);
+
+        for hull in hulls {
+            let (hull_min, hull_max) = hull.world_bounds(pose.position, pose.rotation);
+            let hull_bounds = Bounds {
+                min: hull_min,
+                max: hull_max,
+            };
+
+            // 1. Exact analytical convex hull <-> solid vertical cylinder (trees).
+            for &ti in &broadphase.trunks {
+                let cyl = self.world.trunks[ti];
+                let tb = Bounds {
+                    min: vec3(cyl.base.x - cyl.radius, cyl.base.y, cyl.base.z - cyl.radius),
+                    max: vec3(cyl.base.x + cyl.radius, cyl.top_y, cyl.base.z + cyl.radius),
+                };
+                if hull_bounds.intersects(tb) {
+                    convex_vs_cylinder_contacts(hull, pose.position, pose.rotation, cyl, out);
+                }
+            }
+
+            // 2. Exact convex hull <-> fixed scenery triangles with smooth internal edge filtering.
+            for &fi in &broadphase.faces {
+                let obstacle = &self.world.faces[fi];
+                if !hull_bounds.intersects(obstacle.bounds) {
+                    continue;
+                }
+                let transformed;
+                let fixed = if let Some(anchor) = obstacle.billboard_anchor {
+                    transformed = Triangle::new(
+                        obstacle
+                            .triangle
+                            .vertices
+                            .map(|offset| anchor + self.billboard.transform(offset)),
+                    );
+                    let Some(triangle) = &transformed else {
+                        continue;
+                    };
+                    triangle
+                } else {
+                    &obstacle.triangle
+                };
+                let tri_local = fixed.vertices.map(|v| inv_rot * (v - pose.position));
+                let tri_normal_local = (inv_rot * fixed.normal).normalize_or_zero();
+                if tri_normal_local == Vec3::ZERO {
+                    continue;
+                }
+                let Some(sat) = convex_vs_triangle_sat(hull, tri_local, tri_normal_local) else {
+                    continue;
+                };
+
+                let mut chosen_normal_local = sat.normal_local;
+                let mut chosen_depth = sat.depth;
+
+                // Filter internal seam edges between adjacent coplanar/smooth fixed triangles,
+                // while preserving upward (+Y) support on guardrail tops.
+                if obstacle.kind == ObstacleKind::Fixed
+                    && obstacle.billboard_anchor.is_none()
+                    && sat.normal_local.dot(tri_normal_local).abs() < 0.90
+                {
+                    let normal_world = pose.rotation * sat.normal_local;
+                    let face_normal_world = pose.rotation * sat.face_normal_local;
+                    let preserve_guardrail_top =
+                        face_normal_world.y.abs() < 0.45 && normal_world.y > 0.55;
+                    if !preserve_guardrail_top
+                        && sat.face_depth <= sat.depth * 3.5 + 0.06
+                    {
+                        let hint_local = (tri_local[0] + tri_local[1] + tri_local[2]) / 3.0;
+                        let hint_world = closest_point_on_triangle(
+                            pose.position + pose.rotation * hint_local,
+                            fixed.vertices,
+                        );
+                        // Also check closest point on triangle to car position for long walls.
+                        let near_car_world =
+                            closest_point_on_triangle(pose.position, fixed.vertices);
+                        if self.has_smooth_neighbor(fi, fixed, near_car_world)
+                            || self.has_smooth_neighbor(fi, fixed, hint_world)
+                        {
+                            chosen_normal_local = sat.face_normal_local;
+                            chosen_depth = sat.face_depth;
+                        }
+                    }
+                }
+
+                local_pts.clear();
+                convex_vs_triangle_manifold(
+                    hull,
+                    tri_local,
+                    tri_normal_local,
+                    chosen_normal_local,
+                    chosen_depth,
+                    &mut local_pts,
+                );
+                for c in &local_pts {
+                    out.push(ContactManifoldPoint {
+                        point: pose.position + pose.rotation * c.point,
+                        normal: (pose.rotation * c.normal).normalize_or_zero(),
+                        depth: c.depth,
+                    });
+                }
+            }
+        }
+
+        // Deduplicate close contacts with matching normals, keeping the deepest one.
+        let mut deduped: Vec<ContactManifoldPoint> = Vec::with_capacity(out.len().min(16));
+        for &c in out.iter() {
+            if c.normal == Vec3::ZERO {
+                continue;
+            }
+            if let Some(existing) = deduped.iter_mut().find(|e| {
+                e.point.distance_squared(c.point) < 0.08 * 0.08 && e.normal.dot(c.normal) > 0.90
+            }) {
+                if c.depth > existing.depth {
+                    *existing = c;
+                }
+            } else {
+                deduped.push(c);
+            }
+        }
+        deduped.sort_unstable_by(|a, b| b.depth.total_cmp(&a.depth));
+        deduped.truncate(16);
+        *out = deduped;
+    }
+
     pub fn cast(self, car: &CarCollider, pose: CarPose, travel: Vec3) -> Option<Impact> {
         if travel == Vec3::ZERO {
             return None;
         }
-        let TriangleContact {
-            sweep,
-            moving,
-            fixed,
-            face_index,
-            trunk_center,
-            ..
-        } = self.contacts(car, pose, travel, &self.world.cells, None)?;
-        let point = contact_point(moving, fixed, travel * sweep.time);
-        // The tessellated trunk is used for clearance. Its round surface gives
-        // a continuous direction for the physical reaction across adjacent faces.
-        let mut response_normal = trunk_center
-            .and_then(|center| (point.xz() - center).try_normalize())
-            .map_or(sweep.normal, |radial| vec3(radial.x, 0.0, radial.y));
-        let face = &self.world.faces[face_index];
-        if trunk_center.is_none()
-            && face.kind == ObstacleKind::Fixed
-            && face.billboard_anchor.is_none()
-        {
-            let toward_car = pose.position + travel * sweep.time - point;
-            let sign = if fixed.normal.dot(toward_car).abs() > 1e-5 {
-                fixed.normal.dot(toward_car).signum()
-            } else {
-                -fixed.normal.dot(travel).signum()
-            };
-            let face_normal = fixed.normal * sign;
-            if sweep.normal.dot(face_normal) < 0.95
-                && !(face_normal.y.abs() < 0.45 && sweep.normal.y.abs() > 0.5)
-                && self.has_smooth_neighbor(face_index, &fixed, point)
-            {
-                response_normal = face_normal;
+        let hulls = car.rigid_hulls();
+        if hulls.is_empty() {
+            return None;
+        }
+        let radius = Vec3::splat(car.hull_radius() + 0.05);
+        let car_bounds = Bounds {
+            min: pose.position - radius,
+            max: pose.position + radius,
+        }
+        .swept(travel);
+        let mut broad = SceneryBroadphase::default();
+        self.query_broadphase(car_bounds.min, car_bounds.max, &mut broad);
+        if broad.trunks.is_empty() && broad.faces.is_empty() {
+            return None;
+        }
+        let inv_rot = pose.rotation.conjugate();
+        let travel_local = inv_rot * travel;
+        let mut best: Option<Impact> = None;
+
+        for hull in hulls {
+            for &ti in &broad.trunks {
+                let cyl = self.world.trunks[ti];
+                if let Some(hit) =
+                    sweep_convex_vs_cylinder(hull, pose.position, pose.rotation, travel, cyl)
+                    && best.as_ref().is_none_or(|b| hit.time < b.time)
+                {
+                    best = Some(Impact {
+                        time: hit.time,
+                        normal: hit.normal,
+                        response_normal: hit.normal,
+                        point: hit.point,
+                    });
+                }
+            }
+            for &fi in &broad.faces {
+                let obstacle = &self.world.faces[fi];
+                if !car_bounds.intersects(obstacle.bounds) {
+                    continue;
+                }
+                let transformed;
+                let fixed = if let Some(anchor) = obstacle.billboard_anchor {
+                    transformed = Triangle::new(
+                        obstacle
+                            .triangle
+                            .vertices
+                            .map(|offset| anchor + self.billboard.transform(offset)),
+                    );
+                    let Some(triangle) = &transformed else {
+                        continue;
+                    };
+                    triangle
+                } else {
+                    &obstacle.triangle
+                };
+                let tri_local = fixed.vertices.map(|v| inv_rot * (v - pose.position));
+                let tri_normal_local = (inv_rot * fixed.normal).normalize_or_zero();
+                if tri_normal_local == Vec3::ZERO {
+                    continue;
+                }
+                let Some(hit) =
+                    sweep_convex_vs_triangle(hull, tri_local, tri_normal_local, travel_local)
+                else {
+                    continue;
+                };
+                let normal = (pose.rotation * hit.normal).normalize_or_zero();
+                let point = pose.position + pose.rotation * hit.point;
+                let mut response_normal = normal;
+                if obstacle.kind == ObstacleKind::Fixed && obstacle.billboard_anchor.is_none() {
+                    let toward_car = pose.position + travel * hit.time - point;
+                    let sign = if fixed.normal.dot(toward_car).abs() > 1e-5 {
+                        fixed.normal.dot(toward_car).signum()
+                    } else {
+                        -fixed.normal.dot(travel).signum()
+                    };
+                    let face_normal = fixed.normal * sign;
+                    if normal.dot(face_normal) < 0.95
+                        && !(face_normal.y.abs() < 0.45 && normal.y > 0.5)
+                        && self.has_smooth_neighbor(fi, fixed, point)
+                    {
+                        response_normal = face_normal;
+                    }
+                }
+                if best.as_ref().is_none_or(|b| hit.time < b.time) {
+                    best = Some(Impact {
+                        time: hit.time,
+                        normal,
+                        response_normal,
+                        point,
+                    });
+                }
             }
         }
-        Some(Impact {
-            time: sweep.time,
-            normal: sweep.normal,
-            response_normal,
-            point,
-        })
+        best
     }
 
     fn has_smooth_neighbor(&self, hit_index: usize, fixed: &Triangle, point: Vec3) -> bool {
-        const SEAM_MARGIN: f32 = 0.05;
+        const SEAM_MARGIN: f32 = 0.06;
         let query = Bounds {
             min: point - Vec3::splat(SEAM_MARGIN),
             max: point + Vec3::splat(SEAM_MARGIN),
@@ -1087,7 +1393,7 @@ impl<'a> NearbyObstacles<'a> {
                 {
                     continue;
                 }
-                if other.triangle.normal.dot(fixed.normal).abs() <= 0.7 {
+                if other.triangle.normal.dot(fixed.normal).abs() <= 0.65 {
                     continue;
                 }
                 let closest = closest_point_on_triangle(point, other.triangle.vertices);
@@ -1100,134 +1406,91 @@ impl<'a> NearbyObstacles<'a> {
     }
 
     pub fn overlaps(self, car: &CarCollider, pose: CarPose) -> bool {
-        self.contacts(car, pose, Vec3::ZERO, &self.world.cells, None)
-            .is_some()
-    }
-
-    pub fn overlap_contact(self, car: &CarCollider, pose: CarPose) -> Option<(Vec3, Vec3)> {
-        let (hit, mtv_normal, mtv_depth, fixed_face_depth) = self.deepest_overlap(car, pose)?;
-        let point = contact_point(hit.moving, hit.fixed, Vec3::ZERO);
-        if let Some(center) = hit.trunk_center {
-            return (point.xz() - center)
-                .try_normalize()
-                .map(|radial| (point, vec3(radial.x, 0.0, radial.y)));
+        let hulls = car.rigid_hulls();
+        if hulls.is_empty() {
+            return false;
         }
-        let toward_car = pose.position - point;
-        let sign = if hit.fixed.normal.dot(toward_car) < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        let face_normal = hit.fixed.normal * sign;
-        if mtv_depth < fixed_face_depth * 0.5
-            && (mtv_normal.dot(toward_car) >= -0.2 || face_normal.dot(toward_car) <= 0.0)
-        {
-            Some((point, mtv_normal))
-        } else {
-            Some((point, face_normal))
-        }
-    }
-
-    fn deepest_overlap(
-        self,
-        car: &CarCollider,
-        pose: CarPose,
-    ) -> Option<(TriangleContact, Vec3, f32, f32)> {
-        if car.faces.is_empty() {
-            return None;
-        }
-        let wheel_travel = pose
-            .wheels
-            .iter()
-            .map(|wheel| wheel.offset.length())
-            .fold(0.0, f32::max);
-        let radius = Vec3::splat(car.radius + wheel_travel);
+        let radius = Vec3::splat(car.hull_radius() + 0.02);
         let car_bounds = Bounds {
             min: pose.position - radius,
             max: pose.position + radius,
         };
-        let mut scratch = car.scratch.borrow_mut();
-        let mut swept_car_ready = false;
-        let root = car.nodes.len() - 1;
-        let mut best: Option<(TriangleContact, Vec3, f32, f32)> = None;
+        let inv_rot = pose.rotation.conjugate();
+        let mut trunk_contacts = Vec::with_capacity(2);
         for current_cell in car_bounds.cells() {
-            let Some(indices) = self.world.cells.get(&current_cell) else {
-                continue;
-            };
-            for &index in indices {
-                let obstacle = &self.world.faces[index];
-                if !car_bounds.intersects(obstacle.bounds)
-                    || cell(car_bounds.min.max(obstacle.bounds.min)) != current_cell
-                {
-                    continue;
-                }
-                if !swept_car_ready {
-                    scratch.refit(car, pose, Vec3::ZERO);
-                    swept_car_ready = true;
-                }
-                let swept_car = SweptCar {
-                    nodes: &car.nodes,
-                    bounds: &scratch.bounds,
-                    faces: &scratch.faces,
-                };
-                if !swept_car.bounds[root].intersects(obstacle.bounds) {
-                    continue;
-                }
-                let prop = match obstacle.kind {
-                    ObstacleKind::Prop(id) | ObstacleKind::Pole(id, _) => Some(id),
-                    _ => None,
-                };
-                let transformed;
-                let fixed = if let Some(anchor) = obstacle.billboard_anchor {
-                    transformed = Triangle::new(
-                        obstacle
-                            .triangle
-                            .vertices
-                            .map(|offset| anchor + self.billboard.transform(offset)),
-                    );
-                    let Some(triangle) = &transformed else {
+            if let Some(t_indices) = self.world.trunk_cells.get(&current_cell) {
+                for &ti in t_indices {
+                    let cyl = self.world.trunks[ti];
+                    let tb = Bounds {
+                        min: vec3(cyl.base.x - cyl.radius, cyl.base.y, cyl.base.z - cyl.radius),
+                        max: vec3(cyl.base.x + cyl.radius, cyl.top_y, cyl.base.z + cyl.radius),
+                    };
+                    if !car_bounds.intersects(tb) {
                         continue;
-                    };
-                    triangle
-                } else {
-                    &obstacle.triangle
-                };
-                swept_car.any_face(root, fixed.bounds, &mut |moving, _| {
-                    let Some((mtv_normal, mtv_depth, fixed_face_depth)) =
-                        overlap_mtv(moving, fixed)
-                    else {
-                        return false;
-                    };
-                    if best
-                        .as_ref()
-                        .is_none_or(|(_, _, best_depth, _)| mtv_depth > *best_depth)
-                    {
-                        best = Some((
-                            TriangleContact {
-                                sweep: Sweep {
-                                    time: 0.0,
-                                    normal: mtv_normal,
-                                },
-                                moving: *moving,
-                                fixed: *fixed,
-                                face_index: index,
-                                trunk_center: obstacle.trunk_center,
-                                prop,
-                            },
-                            mtv_normal,
-                            mtv_depth,
-                            fixed_face_depth,
-                        ));
                     }
-                    false
-                });
+                    for hull in hulls {
+                        trunk_contacts.clear();
+                        convex_vs_cylinder_contacts(
+                            hull,
+                            pose.position,
+                            pose.rotation,
+                            cyl,
+                            &mut trunk_contacts,
+                        );
+                        if trunk_contacts.iter().any(|c| c.depth > 1e-4) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if let Some(indices) = self.world.cells.get(&current_cell) {
+                for &index in indices {
+                    let obstacle = &self.world.faces[index];
+                    if !car_bounds.intersects(obstacle.bounds) {
+                        continue;
+                    }
+                    let transformed;
+                    let fixed = if let Some(anchor) = obstacle.billboard_anchor {
+                        transformed = Triangle::new(
+                            obstacle
+                                .triangle
+                                .vertices
+                                .map(|offset| anchor + self.billboard.transform(offset)),
+                        );
+                        let Some(triangle) = &transformed else {
+                            continue;
+                        };
+                        triangle
+                    } else {
+                        &obstacle.triangle
+                    };
+                    let tri_local = fixed.vertices.map(|v| inv_rot * (v - pose.position));
+                    let tri_normal_local = (inv_rot * fixed.normal).normalize_or_zero();
+                    if tri_normal_local == Vec3::ZERO {
+                        continue;
+                    }
+                    for hull in hulls {
+                        if let Some(sat) =
+                            convex_vs_triangle_sat(hull, tri_local, tri_normal_local)
+                            && sat.depth > 1e-4
+                        {
+                            return true;
+                        }
+                    }
+                }
             }
         }
-        best
+        false
     }
 
-    pub fn overlap_normal(self, car: &CarCollider, pose: CarPose) -> Option<Vec3> {
-        self.overlap_contact(car, pose).map(|(_, normal)| normal)
+    #[cfg(test)]
+    pub fn overlap_contact(self, car: &CarCollider, pose: CarPose) -> Option<(Vec3, Vec3)> {
+        let radius = Vec3::splat(car.hull_radius() + 0.05);
+        let mut broad = SceneryBroadphase::default();
+        self.query_broadphase(pose.position - radius, pose.position + radius, &mut broad);
+        let mut contacts = Vec::new();
+        self.collect_contacts(car, pose, &broad, &mut contacts);
+        contacts.first().map(|c| (c.point, c.normal))
     }
 
     /// Tests an oriented bounding box (8 world-space corners) of an open/loose/detached
@@ -1257,6 +1520,27 @@ impl<'a> NearbyObstacles<'a> {
         }
         let mut best: Option<PanelObstacleHit> = None;
         for current_cell in swept_bounds.cells() {
+            if let Some(t_indices) = self.world.trunk_cells.get(&current_cell) {
+                for &ti in t_indices {
+                    let cyl = self.world.trunks[ti];
+                    let tb = Bounds {
+                        min: vec3(cyl.base.x - cyl.radius, cyl.base.y, cyl.base.z - cyl.radius),
+                        max: vec3(cyl.base.x + cyl.radius, cyl.top_y, cyl.base.z + cyl.radius),
+                    };
+                    if !swept_bounds.intersects(tb) {
+                        continue;
+                    }
+                    if let Some(hit) = obb_corners_vs_cylinder_sweep(corners, sweep, cyl)
+                        && best.as_ref().is_none_or(|old| hit.time < old.time)
+                    {
+                        best = Some(PanelObstacleHit {
+                            point: hit.point,
+                            normal: hit.normal,
+                            time: hit.time,
+                        });
+                    }
+                }
+            }
             let Some(indices) = self.world.cells.get(&current_cell) else {
                 continue;
             };
@@ -1431,8 +1715,6 @@ impl<'a> NearbyObstacles<'a> {
                         sweep: impact,
                         moving,
                         fixed: *fixed,
-                        face_index: index,
-                        trunk_center: obstacle.trunk_center,
                         prop,
                     };
                     if overlapping {
@@ -1668,61 +1950,6 @@ fn sweep_triangle(moving: &Triangle, fixed: &Triangle, travel: Vec3) -> Option<S
     })
 }
 
-fn overlap_mtv(moving: &Triangle, fixed: &Triangle) -> Option<(Vec3, f32, f32)> {
-    let origin = fixed.vertices[0];
-    let mut best_depth = f32::INFINITY;
-    let mut best_normal = Vec3::ZERO;
-    let mut fixed_face_depth = 0.0_f32;
-    let mut test_axis = |axis: Vec3, is_fixed_normal: bool| -> bool {
-        if axis.length_squared() <= AXIS_EPSILON {
-            return true;
-        }
-        let axis = axis.normalize();
-        let [a, b, c] = moving.vertices.map(|vertex| axis.dot(vertex - origin));
-        let [_, q, r] = fixed.vertices.map(|vertex| axis.dot(vertex - origin));
-        let m_min = a.min(b).min(c);
-        let m_max = a.max(b).max(c);
-        let f_min = 0.0_f32.min(q).min(r);
-        let f_max = 0.0_f32.max(q).max(r);
-        let push_pos = f_max - m_min;
-        let push_neg = m_max - f_min;
-        if push_pos < -1e-6 || push_neg < -1e-6 {
-            return false;
-        }
-        let (dir, depth) = if push_pos <= push_neg {
-            (axis, push_pos.max(0.0))
-        } else {
-            (-axis, push_neg.max(0.0))
-        };
-        if is_fixed_normal {
-            fixed_face_depth = depth;
-        }
-        if depth < best_depth {
-            best_depth = depth;
-            best_normal = dir;
-        }
-        true
-    };
-    if !test_axis(fixed.normal, true) || !test_axis(moving.normal, false) {
-        return None;
-    }
-    for edge in moving.edges {
-        for other in fixed.edges {
-            if !test_axis(edge.cross(other), false) {
-                return None;
-            }
-        }
-    }
-    if moving.normal.cross(fixed.normal).length_squared() < 1e-8 {
-        for edge in moving.edges.into_iter().chain(fixed.edges) {
-            if !test_axis(fixed.normal.cross(edge), false) {
-                return None;
-            }
-        }
-    }
-    (best_depth < f32::INFINITY).then_some((best_normal, best_depth, fixed_face_depth))
-}
-
 fn closest_point_on_triangle(point: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
     let ab = b - a;
     let ac = c - a;
@@ -1912,7 +2139,7 @@ mod tests {
     }
 
     #[test]
-    fn an_obstacle_can_pass_inside_the_car_bounds_without_touching_its_mesh() {
+    fn solid_convex_hull_blocks_trunk_inside_body_and_passes_outside() {
         let car = CarCollider::single(vec![
             [
                 vec3(-1.0, 0.0, 1.0),
@@ -1933,50 +2160,71 @@ mod tests {
             rotation: Quat::IDENTITY,
             wheels: [WheelPose::default(); 4],
         };
-        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_none());
-        let shifted = CarPose {
-            position: Vec3::X,
+        // Solid volume catches a trunk along the centerline instead of letting it pass through.
+        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_some());
+        // Outside the car's half-width (1.0 m) + trunk radius (0.2 m) it clears cleanly.
+        let cleared = CarPose {
+            position: Vec3::X * 1.3,
             ..pose
         };
-        assert!(obstacles.cast(&car, shifted, Vec3::Z * 10.0).is_some());
+        assert!(obstacles.cast(&car, cleared, Vec3::Z * 10.0).is_none());
     }
 
     #[test]
-    fn panel_collider_follows_panel_transform_and_vanishes_when_detached() {
+    fn mirror_panel_moves_for_particles_while_rigid_hull_excludes_mirrors() {
+        let body_tri = [
+            vec3(-0.80, 0.0, -1.5),
+            vec3(0.80, 0.0, -1.5),
+            vec3(0.0, 0.8, 1.5),
+        ];
         let mirror_tri = [
             vec3(0.95, 0.5, 0.5),
             vec3(0.95, 0.5, 0.3),
             vec3(0.95, 0.7, 0.4),
         ];
-        let mut car = CarCollider::new([(
-            PartMount {
-                wheel: None,
-                pivot: Vec3::ZERO,
-                panel: Some(5),
-            },
-            vec![mirror_tri],
-        )]);
-        let mut world = Obstacles::default();
-        world.insert_trunk(vec3(0.95, 0.0, 5.0), 3.0, 0.15);
-        let obstacles = world.at(BillboardBasis::new(Vec3::Z));
+        let mut car = CarCollider::new([
+            (
+                PartMount {
+                    wheel: None,
+                    pivot: Vec3::ZERO,
+                    panel: None,
+                },
+                vec![body_tri],
+            ),
+            (
+                PartMount {
+                    wheel: None,
+                    pivot: Vec3::ZERO,
+                    panel: Some(PanelId::MirrorL.index()),
+                },
+                vec![mirror_tri],
+            ),
+        ]);
+        // Rigid chassis hull excludes MirrorL so the body half-width stays 0.80 m.
+        let (_, max_b) = car.hull_local_bounds();
+        assert!((max_b.x - 0.80).abs() < 1e-4, "mirror inflated hull width: {}", max_b.x);
+
         let pose = CarPose {
             position: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             wheels: [WheelPose::default(); 4],
         };
-        // Attached mirror hits the trunk.
-        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_some());
-
-        // Shifted/dangling mirror moves away from the trunk line -> misses.
+        // Particle motion hits the attached mirror.
+        assert!(
+            car.particle_motion(pose, pose)
+                .cast(vec3(0.95, 0.55, 0.0), vec3(0.95, 0.55, 1.0))
+                .is_some()
+        );
+        // Detached mirror (None) disappears from particle motion while rigid hull stays intact.
         let mut transforms = [Some(Mat4::IDENTITY); PANEL_COUNT];
-        transforms[5] = Some(Mat4::from_translation(vec3(-0.6, 0.0, 0.0)));
+        transforms[PanelId::MirrorL.index()] = None;
         car.set_panel_transforms(transforms);
-        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_none());
-
-        // Detached mirror (None) -> no ghost hitbox at all.
-        transforms[5] = None;
-        car.set_panel_transforms(transforms);
-        assert!(obstacles.cast(&car, pose, Vec3::Z * 10.0).is_none());
+        assert!(
+            car.particle_motion(pose, pose)
+                .cast(vec3(0.95, 0.55, 0.0), vec3(0.95, 0.55, 1.0))
+                .is_none()
+        );
+        assert!(!car.rigid_hulls().is_empty());
     }
 
     #[test]
