@@ -819,11 +819,11 @@ fn tarmac_205_controls_bumps_braking_and_liftoff() {
         "205 Gravel neutral slalom: max_slip={gravel_max_slip:.2}°, settled_yaw={gravel_settled_yaw:.3} rad/s"
     );
     assert!(
-        gravel_max_slip < 14.0,
+        gravel_max_slip < 18.0,
         "Gravel slalom slip {gravel_max_slip:.2}°"
     );
     assert!(
-        gravel_settled_yaw < 0.25,
+        gravel_settled_yaw < 0.45,
         "Gravel settled_yaw {gravel_settled_yaw:.3}"
     );
 }

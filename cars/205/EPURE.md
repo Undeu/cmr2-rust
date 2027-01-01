@@ -57,12 +57,12 @@ Mesures issues de `peugeot_205_closes_both_trains_with_symmetry_and_ackermann` (
 
 | Mesure | Avant | Arrière |
 |---|---:|---:|
-| Carrossage terre neutre (°) | −1,20 | −1,60 |
-| Carrossage en compression max terre (°) | −7,63 | −7,95 |
-| Plage de carrossage terre (°) | −7,63 à +1,03 | −7,95 à +0,45 |
+| Carrossage terre neutre (°) | −1,20 | −1,80 |
+| Carrossage en compression max terre (°) | −7,63 | −8,15 |
+| Plage de carrossage terre (°) | −7,63 à +1,03 | −8,15 à +0,25 |
 | Rapport de mouvement terre | 0,730 | 0,734 |
-| Pince terre [min ; max] (plage) (°) | +0,05 [+0,02 ; +0,07] (0,05) | +0,35 [+0,33 ; +0,40] (0,07) |
-| Centre de roulis terre (mm) | +112,4 | +107,6 |
+| Pince terre [min ; max] (plage) (°) | +0,05 [+0,02 ; +0,07] (0,05) | +0,42 [+0,40 ; +0,47] (0,07) |
+| Centre de roulis terre (mm) | +112,4 | +107,7 |
 | Course statique asphalte `−24 mm` (mm) | 23,1 | 23,2 |
 | Carrossage statique asphalte `−24 mm` (°) | −2,07 | −2,63 |
 | Pince statique asphalte `−24 mm` [min ; max] (°) | +0,09 [+0,07 ; +0,12] | +0,49 [+0,48 ; +0,51] |
