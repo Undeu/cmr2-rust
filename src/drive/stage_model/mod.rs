@@ -1318,8 +1318,8 @@ fn clip_triangle_below_y(tri: [TexturedVertex; 3], y_cap: f32) -> Vec<[TexturedV
         }
     };
     for i in 0..3 {
-        let prev = tri[i];
-        let curr = tri[(i + 1) % 3];
+        let prev = tri[(i + 2) % 3];
+        let curr = tri[i];
         let prev_in = prev.position.y <= y_cap;
         let curr_in = curr.position.y <= y_cap;
         match (prev_in, curr_in) {
