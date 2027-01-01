@@ -3199,6 +3199,7 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
     axles.apply_suspension_setup(setup);
 
     let pos = vec3(-1265.020, 25.586, 958.889);
+    #[allow(clippy::approx_constant)]
     let vel = vec3(-6.28, 0.24, 20.12);
     let ground = data
         .terrain
