@@ -122,7 +122,7 @@ impl ProfileParams {
                 comp_attack_ms: 6.0,
                 comp_release_ms: 160.0,
                 sat_drive: 0.085,
-                sat_knee: 0.82,
+                sat_knee: 0.85,
                 sat_asymmetry: 0.01,
                 stereo_width: 1.0,
                 output_trim: 0.84,
