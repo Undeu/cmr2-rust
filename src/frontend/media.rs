@@ -578,6 +578,25 @@ mod tests {
         let in_sr = 11_025_u32;
         let out_sr = 48_000_u32;
         let word_frames = 3_000usize;
+        let taper = 110usize; // ~10 ms raised-cosine envelope matching real speech endpoints
+        let word_buf = |freq_hz: f32| {
+            let data: Vec<f32> = (0..word_frames)
+                .map(|n| {
+                    let s =
+                        0.45 * (std::f32::consts::TAU * freq_hz * n as f32 / in_sr as f32).sin();
+                    let env = if n < taper {
+                        0.5 * (1.0 - (std::f32::consts::PI * n as f32 / taper as f32).cos())
+                    } else if n >= word_frames - taper {
+                        let k = word_frames - 1 - n;
+                        0.5 * (1.0 - (std::f32::consts::PI * k as f32 / taper as f32).cos())
+                    } else {
+                        1.0
+                    };
+                    s * env
+                })
+                .collect();
+            SamplesBuffer::new(1, in_sr, data)
+        };
         let tail_frames = (out_sr as f32 * 0.003).round().max(1.0) as usize;
         let expected_word_out_frames =
             ((word_frames as u64 * out_sr as u64 + in_sr as u64 / 2) / in_sr as u64) as usize;
@@ -587,11 +606,11 @@ mod tests {
         let (sink, queue_rx) = Sink::new_idle();
         sink.set_volume(1.0);
         sink.append(CopilotHeadsetSource::new_with_output_rate(
-            sine_mono(800.0, 0.45, in_sr, word_frames),
+            word_buf(800.0),
             out_sr,
         ));
         sink.append(CopilotHeadsetSource::new_with_output_rate(
-            sine_mono(1100.0, 0.45, in_sr, word_frames),
+            word_buf(1100.0),
             out_sr,
         ));
         let primed = PrimedSource::new(queue_rx);
