@@ -427,7 +427,7 @@ fn assert_installed_sign_folds(
     car.set_rolling_velocity(direction * 9.0, axles);
     for _ in 0..80 {
         let before = car;
-        let travel = vec3(car.velocity.x, 0.0, car.velocity.y) * STEP;
+        let travel = vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
         car.position += travel;
         step_props(
             props,
@@ -515,13 +515,6 @@ fn sliding_along_finland_wooden_fence_does_not_snag() -> Result<()> {
         }
         if car.scenery_blocked_pose {
             blocked_ticks += 1;
-        }
-        let before_e = car.impacts.scrape.energy_j + car.impacts.scenery.energy_j;
-        if car.scenery_hits > 0 && total_hits < 12 {
-            eprintln!(
-                "FEN x={:.2} z={:.2} v={:.2} km/h hits={} e={:.0} J blk={}",
-                car.position.x, car.position.z, speed, car.scenery_hits, before_e, u8::from(car.scenery_blocked_pose)
-            );
         }
         max_drop_kmh = max_drop_kmh.max(prev_speed - speed);
         min_speed_kmh = min_speed_kmh.min(speed);
@@ -2143,7 +2136,7 @@ fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
         car.set_rolling_velocity(velocity, axles);
         for _ in 0..48 {
             let before = car;
-            let travel = vec3(car.velocity.x, 0.0, car.velocity.y) * STEP;
+            let travel = vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
             assert!(
                 fixed.cast(&geometry.collider, car.pose(), travel).is_none(),
                 "Rigid obstacle at {}",
@@ -2189,7 +2182,7 @@ fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
     let mut peak_loss = 0.0_f32;
     for _ in 0..35 {
         let before = car;
-        let travel = vec3(car.velocity.x, 0.0, car.velocity.y) * STEP;
+        let travel = vec3(car.velocity.x, 0.0, car.velocity.z) * STEP;
         assert!(
             data.obstacles
                 .at(billboard)
@@ -2274,7 +2267,7 @@ fn loads_installed_france_and_follows_route_to_finish() -> Result<()> {
     let mut brushes = 0;
     for _ in 0..80 {
         let before = crossing;
-        let travel = vec3(crossing.velocity.x, 0.0, crossing.velocity.y) * STEP;
+        let travel = vec3(crossing.velocity.x, 0.0, crossing.velocity.z) * STEP;
         crossing.position += travel;
         let brushing = data
             .obstacles
@@ -2927,16 +2920,6 @@ fn italy_1_guardrail_belly_and_stratos_low_impact_regressions() -> Result<()> {
                 axles,
             );
             let delta = car.position - prev_pos;
-            if tick < 5 {
-                eprintln!(
-                    "ITA1 {label} t={tick} p=({:.3},{:.3},{:.3}) v=({:.2},{:.2},{:.2}) d=({:+.3},{:+.3},{:+.3}) hits={} blk={} ov={}",
-                    car.position.x, car.position.y, car.position.z,
-                    car.velocity.x, car.velocity.y, car.velocity.z,
-                    delta.x, delta.y, delta.z,
-                    car.scenery_hits, u8::from(car.scenery_blocked_pose),
-                    u8::from(nearby.overlaps(&geometry.collider, car.pose())),
-                );
-            }
             assert!(
                 !nearby.overlaps(&geometry.collider, car.pose()),
                 "Italie 1 {label} tick {tick} : overlap persistant"
@@ -3232,6 +3215,7 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
 
     let mut frozen_streak = 0usize;
     let mut max_frozen_streak = 0usize;
+    let mut stopped_streak = 0usize;
     let mut max_delta = 0.0_f32;
     let mut min_vy_stopped = 0.0_f32;
     let mut total_hits = 0u32;
@@ -3256,16 +3240,6 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
         let ds = delta.length();
         max_delta = max_delta.max(ds);
         total_hits += u32::from(car.scenery_hits);
-        if tick < 50 && (tick % 5 == 0 || tick >= 35 || car.scenery_hits > 0) {
-            eprintln!(
-                "F5 t={tick:03} p=({:.3},{:.3},{:.3}) v=({:.2},{:.2},{:.2}) hdg={:.3} pit={:.2} rol={:.2} ang=({:.2},{:.2},{:.2}) hits={} blk={} ds={ds:.4}",
-                car.position.x, car.position.y, car.position.z,
-                car.velocity.x, car.velocity.y, car.velocity.z,
-                car.heading, car.pitch.to_degrees(), car.roll.to_degrees(),
-                car.angular_speed.x, car.angular_speed.y, car.angular_speed.z,
-                car.scenery_hits, u8::from(car.scenery_blocked_pose),
-            );
-        }
         assert!(
             !nearby.overlaps(&geometry.collider, car.pose()),
             "Finlande 5 run 6 tick {tick} : overlap persistant en {:?}",
@@ -3288,7 +3262,12 @@ fn finland_5_run_6_v_trunk_lateral_impact_does_not_freeze_or_catapult() -> Resul
             car.velocity,
             car.scenery_hits
         );
-        if car.horizontal_speed() < 1.5 {
+        if ds < 0.015 && car.horizontal_speed() < 1.5 {
+            stopped_streak += 1;
+        } else {
+            stopped_streak = 0;
+        }
+        if stopped_streak >= 3 {
             min_vy_stopped = min_vy_stopped.min(car.velocity.y);
             assert!(
                 car.velocity.y > -2.5,

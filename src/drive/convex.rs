@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DVec3, FloatExt, Quat, Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 
@@ -120,7 +120,7 @@ impl ConvexHull {
         }
 
         let mut unique_face_normals: Vec<Vec3> = Vec::new();
-        let mut edge_set: HashSet<(u16, u16)> = HashSet::new();
+        let mut edge_set: BTreeSet<(u16, u16)> = BTreeSet::new();
         let mut edges: Vec<ConvexEdge> = Vec::new();
         let mut unique_edge_dirs: Vec<Vec3> = Vec::new();
 
@@ -475,7 +475,7 @@ fn build_hull_f64(points_f32: &[Vec3]) -> Option<ConvexHull> {
         if !visible.iter().any(|&v| v) {
             continue;
         }
-        let mut vis_edges: HashSet<(usize, usize)> = HashSet::new();
+        let mut vis_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
         for (fi, &is_vis) in visible.iter().enumerate() {
             if is_vis {
                 let [a, b, c] = faces[fi].0;
@@ -494,8 +494,8 @@ fn build_hull_f64(points_f32: &[Vec3]) -> Option<ConvexHull> {
             continue;
         }
         // Validate closed manifold horizon loop before modifying faces.
-        let mut out_deg: HashMap<usize, usize> = HashMap::new();
-        let mut in_deg: HashMap<usize, usize> = HashMap::new();
+        let mut out_deg: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut in_deg: BTreeMap<usize, usize> = BTreeMap::new();
         for &(u, v) in &horizon {
             *out_deg.entry(u).or_default() += 1;
             *in_deg.entry(v).or_default() += 1;
@@ -657,7 +657,7 @@ fn merge_coplanar_and_compact(
         }
     }
 
-    let mut remap: HashMap<usize, u16> = HashMap::new();
+    let mut remap: BTreeMap<usize, u16> = BTreeMap::new();
     let mut vertices: Vec<Vec3> = Vec::new();
     let mut out_faces: Vec<ConvexFace> = Vec::with_capacity(groups.len());
 

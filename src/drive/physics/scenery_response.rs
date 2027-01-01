@@ -13,9 +13,9 @@ const MAX_SUBSTEP_DISP: f32 = 0.035;
 const MAX_SUBSTEPS: usize = 24;
 const PGS_VELOCITY_ITERS: usize = 10;
 const PGS_POSITION_ITERS: usize = 6;
-const MAX_POSITION_OUTER_PASSES: usize = 2;
+const MAX_POSITION_OUTER_PASSES: usize = 3;
 const MAX_TICK_POS_CORRECTION: f32 = 0.30;
-const MAX_PASS_ROT_CORRECTION_RAD: f32 = 0.15;
+const MAX_PASS_ROT_CORRECTION_RAD: f32 = 0.06;
 const MAX_MANIFOLD_CONTACTS: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -63,22 +63,23 @@ impl Car {
             return;
         }
 
-        // Broadphase query over the swept envelope for the full 120 Hz tick.
+        // Tight swept AABB from the actual oriented convex hull bounds.
         let lin_disp = if staged {
             vec3(0.0, self.velocity.y * STEP, 0.0)
         } else {
             self.velocity * STEP
         };
-        let pad = Vec3::splat(hull_radius + 0.25);
-        let start_pos = self.position;
-        let end_pos = start_pos + lin_disp;
-        let query_min = start_pos.min(end_pos) - pad;
-        let query_max = start_pos.max(end_pos) + pad;
-        let mut broadphase = SceneryBroadphase::default();
-        obstacles.query_broadphase(query_min, query_max, &mut broadphase);
+        let max_ang = self.angular_speed.length().max(mid_spin.length());
+        let rot_pad = hull_radius * max_ang * STEP + 0.08;
+        let (h_min, h_max) = collider.hull_world_bounds(self.position, self.rotation());
+        let query_min = h_min.min(h_min + lin_disp) - Vec3::splat(rot_pad);
+        let query_max = h_max.max(h_max + lin_disp) + Vec3::splat(rot_pad);
+        let mut scratch = collider.solver_scratch();
+        let scratch = &mut *scratch;
+        obstacles.query_broadphase(query_min, query_max, &mut scratch.broadphase);
 
         // Fast path in open space: zero substep overhead, identical free motion.
-        if broadphase.trunks.is_empty() && broadphase.faces.is_empty() {
+        if scratch.broadphase.trunks.is_empty() && scratch.broadphase.faces.is_empty() {
             integrate_free(self, mid_spin, STEP);
             self.scenery_hits = 0;
             self.scenery_blocked_pose = false;
@@ -86,13 +87,12 @@ impl Car {
         }
 
         // Adaptive substepping so no corner of the convex volume moves more than ~3.5 cm per substep.
-        let max_ang = self.angular_speed.length().max(mid_spin.length());
         let max_disp = lin_disp.length() + hull_radius * max_ang * STEP;
         let sub_steps = ((max_disp / MAX_SUBSTEP_DISP).ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let sub_dt = STEP / sub_steps as f32;
 
-        let mut contacts: Vec<ContactManifoldPoint> = Vec::with_capacity(MAX_MANIFOLD_CONTACTS);
-        let mut distinct_normals: Vec<Vec3> = Vec::with_capacity(8);
+        scratch.contacts.clear();
+        scratch.distinct_normals.clear();
         let mut total_pos_correction = 0.0_f32;
         let mut had_contact = false;
 
@@ -106,27 +106,36 @@ impl Car {
             integrate_free(self, spin, sub_dt);
 
             // 2. Collect full multi-contact manifold against solid cylinders and fixed triangles.
-            obstacles.collect_contacts(collider, self.pose(), &broadphase, &mut contacts);
-            if contacts.is_empty() {
+            obstacles.collect_contacts(
+                collider,
+                self.pose(),
+                &scratch.broadphase,
+                &mut scratch.contacts,
+            );
+            if scratch.contacts.is_empty() {
                 continue;
             }
             had_contact = true;
 
-            for c in &contacts {
-                if distinct_normals.iter().all(|&n| n.dot(c.normal) <= 0.90) {
-                    distinct_normals.push(c.normal);
+            for c in &scratch.contacts {
+                if scratch
+                    .distinct_normals
+                    .iter()
+                    .all(|&n| n.dot(c.normal) <= 0.90)
+                {
+                    scratch.distinct_normals.push(c.normal);
                 }
             }
 
             // 3. Coupled 6-DOF PGS velocity solver (inelastic normal + Coulomb friction).
-            self.solve_manifold_velocities(&contacts, axles.chassis, com_local, staged);
+            self.solve_manifold_velocities(&scratch.contacts, axles.chassis, com_local, staged);
 
             // 4. Split-impulse positional projection (never injects rebound velocity).
             self.project_manifold_positions(
                 obstacles,
                 collider,
-                &broadphase,
-                &mut contacts,
+                &scratch.broadphase,
+                &mut scratch.contacts,
                 axles.chassis,
                 com_local,
                 staged,
@@ -134,8 +143,12 @@ impl Car {
             );
         }
 
-        self.scenery_hits = distinct_normals.len().min(u8::MAX as usize) as u8;
-        self.scenery_blocked_pose = obstacles.overlaps(collider, self.pose());
+        self.scenery_hits = scratch.distinct_normals.len().min(u8::MAX as usize) as u8;
+        self.scenery_blocked_pose = if had_contact {
+            obstacles.overlaps_broadphase(collider, self.pose(), &scratch.broadphase)
+        } else {
+            false
+        };
     }
 
     fn solve_manifold_velocities(
@@ -295,20 +308,34 @@ impl Car {
             let mut dtheta = Vec3::ZERO;
 
             for _ in 0..PGS_POSITION_ITERS {
-                for (i, c) in contacts[..count].iter().enumerate() {
-                    let arm = c.point - cur_com;
-                    let sep = (dp + dtheta.cross(arm)).dot(c.normal);
-                    let err = (c.depth + CONTACT_CLEARANCE) - sep;
-                    let inv_m_n = chassis.inverse_mass_at(cur_rot, arm, c.normal);
-                    if inv_m_n <= 1e-12 {
-                        continue;
+                if pass < 2 {
+                    // Pure translational split-impulse on passes 0 & 1 prevents unwanted roll/yaw
+                    // tip-outs during grazing wall slides and deep linear depenetrations.
+                    for (i, c) in contacts[..count].iter().enumerate() {
+                        let sep = dp.dot(c.normal);
+                        let err = (c.depth + CONTACT_CLEARANCE) - sep;
+                        let next_l = (lambdas[i] + err).max(0.0);
+                        let dl = next_l - lambdas[i];
+                        lambdas[i] = next_l;
+                        dp += c.normal * dl;
                     }
-                    let next_l = (lambdas[i] + err / inv_m_n).max(0.0);
-                    let dl = next_l - lambdas[i];
-                    lambdas[i] = next_l;
-                    let pseudo = c.normal * dl;
-                    dp += chassis.inverse_mass(cur_rot, pseudo);
-                    dtheta += chassis.inverse_inertia(cur_rot, arm.cross(pseudo));
+                } else {
+                    // Final 6-DOF fallback pass only runs when a residual pinch persists.
+                    for (i, c) in contacts[..count].iter().enumerate() {
+                        let arm = c.point - cur_com;
+                        let sep = (dp + dtheta.cross(arm)).dot(c.normal);
+                        let err = (c.depth + CONTACT_CLEARANCE) - sep;
+                        let inv_m_n = chassis.inverse_mass_at(cur_rot, arm, c.normal);
+                        if inv_m_n <= 1e-12 {
+                            continue;
+                        }
+                        let next_l = (lambdas[i] + err / inv_m_n).max(0.0);
+                        let dl = next_l - lambdas[i];
+                        lambdas[i] = next_l;
+                        let pseudo = c.normal * dl;
+                        dp += chassis.inverse_mass(cur_rot, pseudo);
+                        dtheta += chassis.inverse_inertia(cur_rot, arm.cross(pseudo));
+                    }
                 }
             }
 

@@ -173,6 +173,14 @@ pub(super) struct CarCollider {
     panel_transforms: [Option<Mat4>; PANEL_COUNT],
     radius: f32,
     scratch: std::cell::RefCell<SweptCarScratch>,
+    solver_scratch: std::cell::RefCell<ScenerySolverScratch>,
+}
+
+#[derive(Default)]
+pub(super) struct ScenerySolverScratch {
+    pub broadphase: SceneryBroadphase,
+    pub contacts: Vec<ContactManifoldPoint>,
+    pub distinct_normals: Vec<Vec3>,
 }
 
 #[derive(Default)]
@@ -356,7 +364,23 @@ impl CarCollider {
             panel_transforms: [Some(Mat4::IDENTITY); PANEL_COUNT],
             radius,
             scratch: std::cell::RefCell::new(SweptCarScratch::default()),
+            solver_scratch: std::cell::RefCell::new(ScenerySolverScratch::default()),
         }
+    }
+
+    pub(super) fn solver_scratch(&self) -> std::cell::RefMut<'_, ScenerySolverScratch> {
+        self.solver_scratch.borrow_mut()
+    }
+
+    pub(super) fn hull_world_bounds(&self, pos: Vec3, rot: Quat) -> (Vec3, Vec3) {
+        let mut min_p = Vec3::splat(f32::INFINITY);
+        let mut max_p = Vec3::splat(f32::NEG_INFINITY);
+        for hull in &self.rigid_hulls {
+            let (mn, mx) = hull.world_bounds(pos, rot);
+            min_p = min_p.min(mn);
+            max_p = max_p.max(mx);
+        }
+        (min_p, max_p)
     }
 
     pub(super) fn rigid_hulls(&self) -> &[ConvexHull] {
@@ -1398,6 +1422,80 @@ impl<'a> NearbyObstacles<'a> {
                 }
                 let closest = closest_point_on_triangle(point, other.triangle.vertices);
                 if closest.distance_squared(point) <= SEAM_MARGIN * SEAM_MARGIN {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn overlaps_broadphase(
+        self,
+        car: &CarCollider,
+        pose: CarPose,
+        broadphase: &SceneryBroadphase,
+    ) -> bool {
+        let hulls = car.rigid_hulls();
+        if hulls.is_empty() || (broadphase.trunks.is_empty() && broadphase.faces.is_empty()) {
+            return false;
+        }
+        let inv_rot = pose.rotation.conjugate();
+        let mut trunk_contacts = Vec::with_capacity(2);
+        for hull in hulls {
+            let (hull_min, hull_max) = hull.world_bounds(pose.position, pose.rotation);
+            let hull_bounds = Bounds {
+                min: hull_min,
+                max: hull_max,
+            };
+            for &ti in &broadphase.trunks {
+                let cyl = self.world.trunks[ti];
+                let tb = Bounds {
+                    min: vec3(cyl.base.x - cyl.radius, cyl.base.y, cyl.base.z - cyl.radius),
+                    max: vec3(cyl.base.x + cyl.radius, cyl.top_y, cyl.base.z + cyl.radius),
+                };
+                if !hull_bounds.intersects(tb) {
+                    continue;
+                }
+                trunk_contacts.clear();
+                convex_vs_cylinder_contacts(
+                    hull,
+                    pose.position,
+                    pose.rotation,
+                    cyl,
+                    &mut trunk_contacts,
+                );
+                if trunk_contacts.iter().any(|c| c.depth > 1e-4) {
+                    return true;
+                }
+            }
+            for &fi in &broadphase.faces {
+                let obstacle = &self.world.faces[fi];
+                if !hull_bounds.intersects(obstacle.bounds) {
+                    continue;
+                }
+                let transformed;
+                let fixed = if let Some(anchor) = obstacle.billboard_anchor {
+                    transformed = Triangle::new(
+                        obstacle
+                            .triangle
+                            .vertices
+                            .map(|offset| anchor + self.billboard.transform(offset)),
+                    );
+                    let Some(triangle) = &transformed else {
+                        continue;
+                    };
+                    triangle
+                } else {
+                    &obstacle.triangle
+                };
+                let tri_local = fixed.vertices.map(|v| inv_rot * (v - pose.position));
+                let tri_normal_local = (inv_rot * fixed.normal).normalize_or_zero();
+                if tri_normal_local == Vec3::ZERO {
+                    continue;
+                }
+                if let Some(sat) = convex_vs_triangle_sat(hull, tri_local, tri_normal_local)
+                    && sat.depth > 1e-4
+                {
                     return true;
                 }
             }
