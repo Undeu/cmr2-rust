@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use rodio::Source;
@@ -19,9 +20,15 @@ const HEADSET_WIDTH_GAIN: f32 = 4.6;
 /// Linear safety ceiling (never reached in normal operation thanks to headroom trim).
 const SAFETY_CLAMP: f32 = 0.99;
 
-/// Ring buffer capacity (power of two). Supports delays up to `255 / 1.62 ms ≈ 157 kHz`.
-const DELAY_BUF_LEN: usize = 256;
+/// Ring buffer capacity (power of two). Supports delays up to `511 / 1.62 ms ≈ 315 kHz`.
+const DELAY_BUF_LEN: usize = 512;
 const DELAY_BUF_MASK: usize = DELAY_BUF_LEN - 1;
+
+/// Band-limited Blackman-windowed sinc resampler configuration (16 taps, 128 phases).
+const SINC_HALF_TAPS: usize = 8;
+const SINC_TAPS: usize = SINC_HALF_TAPS * 2;
+const SINC_PHASES: usize = 128;
+const SINC_CUTOFF: f32 = 0.92;
 
 /// Ultra-short closed-cup reflection taps (seconds, weights summing to 1.0).
 const LEFT_TAPS: [(f32, f32); 3] = [(0.000_35, 0.45), (0.000_85, 0.33), (0.001_45, 0.22)];
@@ -226,6 +233,215 @@ fn sanitize(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
 }
 
+fn sinc_kernel(frac: f64, cutoff: f64) -> [f32; SINC_TAPS] {
+    let mut weights = [0.0_f32; SINC_TAPS];
+    let mut sum = 0.0_f64;
+    let half = SINC_HALF_TAPS as f64;
+    for (k, slot) in weights.iter_mut().enumerate() {
+        let offset = k as i32 - (SINC_HALF_TAPS as i32 - 1);
+        let d = frac - f64::from(offset);
+        let w = if d.abs() >= half {
+            0.0
+        } else {
+            let u = (d + half) / (2.0 * half);
+            let win =
+                0.42 - 0.5 * (std::f64::consts::TAU * u).cos() + 0.08 * (2.0 * std::f64::consts::TAU * u).cos();
+            let arg = std::f64::consts::PI * cutoff * d;
+            let sinc = if arg.abs() < 1e-8 { 1.0 } else { arg.sin() / arg };
+            sinc * win * cutoff
+        };
+        *slot = w as f32;
+        sum += w;
+    }
+    if sum.abs() > 1e-12 {
+        let inv = (1.0 / sum) as f32;
+        for w in &mut weights {
+            *w *= inv;
+        }
+    }
+    weights
+}
+
+fn upsample_lut() -> &'static [[f32; SINC_TAPS]; SINC_PHASES + 1] {
+    static LUT: OnceLock<Box<[[f32; SINC_TAPS]; SINC_PHASES + 1]>> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = Box::new([[0.0_f32; SINC_TAPS]; SINC_PHASES + 1]);
+        let cutoff = f64::from(SINC_CUTOFF);
+        for (p, row) in table.iter_mut().enumerate() {
+            let frac = p as f64 / SINC_PHASES as f64;
+            *row = sinc_kernel(frac, cutoff);
+        }
+        table
+    })
+}
+
+#[inline]
+fn resampled_frame_count(in_frames: usize, in_sr: u32, out_sr: u32) -> usize {
+    if in_frames == 0 {
+        return 0;
+    }
+    if in_sr == out_sr {
+        return in_frames;
+    }
+    let in_sr = u64::from(in_sr.max(1));
+    let out_sr = u64::from(out_sr.max(1));
+    (((in_frames as u64).saturating_mul(out_sr).saturating_add(in_sr / 2)) / in_sr).max(1) as usize
+}
+
+/// Band-limited mono resampler backed by a 16-tap Blackman-windowed sinc polyphase filter.
+///
+/// Bypasses the window buffer entirely when `input_sr == output_sr`.
+struct MonoResampler<I> {
+    input: I,
+    input_channels: usize,
+    input_sr: u32,
+    output_sr: u32,
+    window: [f32; SINC_TAPS],
+    center: usize,
+    out_frame: usize,
+    consumed_input_frames: usize,
+    total_input_frames: Option<usize>,
+}
+
+impl<I> MonoResampler<I>
+where
+    I: Source<Item = f32>,
+{
+    fn new(input: I, input_channels: usize, input_sr: u32, output_sr: u32) -> Self {
+        let mut this = Self {
+            input,
+            input_channels: input_channels.max(1),
+            input_sr: input_sr.max(1),
+            output_sr: output_sr.max(1),
+            window: [0.0; SINC_TAPS],
+            center: 0,
+            out_frame: 0,
+            consumed_input_frames: 0,
+            total_input_frames: None,
+        };
+        if this.input_sr != this.output_sr {
+            // Prime window[7..16] with the first SINC_HALF_TAPS + 1 input frames;
+            // window[0..7] stay zero-padded for offsets -7..-1.
+            for slot in &mut this.window[(SINC_HALF_TAPS - 1)..SINC_TAPS] {
+                if let Some(sample) = this.pull_input_mono() {
+                    *slot = sample;
+                    this.consumed_input_frames += 1;
+                } else {
+                    this.total_input_frames = Some(this.consumed_input_frames);
+                    break;
+                }
+            }
+        }
+        this
+    }
+
+    #[inline]
+    fn pull_input_mono(&mut self) -> Option<f32> {
+        let first = self.input.next()?;
+        if self.input_channels == 1 {
+            return Some(sanitize(first));
+        }
+        let mut sum = sanitize(first);
+        let mut count = 1usize;
+        for _ in 1..self.input_channels {
+            let Some(sample) = self.input.next() else {
+                break;
+            };
+            sum += sanitize(sample);
+            count += 1;
+        }
+        Some(sum / count as f32)
+    }
+
+    #[inline]
+    fn next_mono_frame(&mut self) -> Option<f32> {
+        if self.input_sr == self.output_sr {
+            return self.pull_input_mono();
+        }
+        if let Some(total_in) = self.total_input_frames
+            && self.out_frame >= resampled_frame_count(total_in, self.input_sr, self.output_sr)
+        {
+            return None;
+        }
+
+        let pos = (self.out_frame as f64) * f64::from(self.input_sr) / f64::from(self.output_sr);
+        let target_center = pos.floor() as usize;
+        let frac = (pos - target_center as f64) as f32;
+
+        while self.center < target_center {
+            self.window.copy_within(1..SINC_TAPS, 0);
+            self.center += 1;
+            let next_sample = if self.total_input_frames.is_none() {
+                if let Some(sample) = self.pull_input_mono() {
+                    self.consumed_input_frames += 1;
+                    sample
+                } else {
+                    self.total_input_frames = Some(self.consumed_input_frames);
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            self.window[SINC_TAPS - 1] = next_sample;
+        }
+
+        if let Some(total_in) = self.total_input_frames
+            && self.out_frame >= resampled_frame_count(total_in, self.input_sr, self.output_sr)
+        {
+            return None;
+        }
+
+        let sample = if self.output_sr > self.input_sr {
+            let lut = upsample_lut();
+            let scaled = (frac.clamp(0.0, 1.0)) * SINC_PHASES as f32;
+            let idx = (scaled.floor() as usize).min(SINC_PHASES - 1);
+            let alpha = scaled - idx as f32;
+            let row0 = &lut[idx];
+            let row1 = &lut[idx + 1];
+            let mut acc = 0.0_f32;
+            for k in 0..SINC_TAPS {
+                let w = row0[k] + (row1[k] - row0[k]) * alpha;
+                acc += self.window[k] * w;
+            }
+            acc
+        } else {
+            let cutoff = f64::from(SINC_CUTOFF) * (f64::from(self.output_sr) / f64::from(self.input_sr));
+            let weights = sinc_kernel(f64::from(frac), cutoff);
+            let mut acc = 0.0_f32;
+            for k in 0..SINC_TAPS {
+                acc += self.window[k] * weights[k];
+            }
+            acc
+        };
+
+        self.out_frame += 1;
+        Some(sanitize(sample))
+    }
+
+    #[inline]
+    fn remaining_frames_hint(&self) -> (usize, Option<usize>) {
+        if self.input_sr == self.output_sr {
+            let (min_s, max_s) = self.input.size_hint();
+            return (min_s / self.input_channels, max_s.map(|m| m / self.input_channels));
+        }
+        if let Some(total_in) = self.total_input_frames {
+            let total_out = resampled_frame_count(total_in, self.input_sr, self.output_sr);
+            let rem = total_out.saturating_sub(self.out_frame);
+            return (rem, Some(rem));
+        }
+        let (min_s, max_s) = self.input.size_hint();
+        let min_total_in = self.consumed_input_frames.saturating_add(min_s / self.input_channels);
+        let min_out = resampled_frame_count(min_total_in, self.input_sr, self.output_sr)
+            .saturating_sub(self.out_frame);
+        let max_out = max_s.map(|m| {
+            let max_total_in = self.consumed_input_frames.saturating_add(m / self.input_channels);
+            resampled_frame_count(max_total_in, self.input_sr, self.output_sr)
+                .saturating_sub(self.out_frame)
+        });
+        (min_out, max_out)
+    }
+}
+
 /// Strictly linear closed-earcup intercom DSP processor (mono in -> stereo out).
 ///
 /// Zero heap allocations, zero locks, zero non-linearities.
@@ -316,9 +532,9 @@ impl CopilotHeadsetDsp {
 /// Stereo `rodio::Source` wrapping a copilot voice stream with a linear
 /// closed-earcup rally intercom headset effect.
 pub struct CopilotHeadsetSource<I> {
-    input: I,
-    input_channels: usize,
+    resampler: MonoResampler<I>,
     sample_rate: u32,
+    base_duration: Option<Duration>,
     dsp: CopilotHeadsetDsp,
     pending_right: Option<f32>,
     tail_remaining: usize,
@@ -330,14 +546,30 @@ where
     I: Source<Item = f32>,
 {
     pub fn new(input: I) -> Self {
+        let output_sr = input.sample_rate();
+        Self::new_with_output_rate(input, output_sr)
+    }
+
+    /// Creates a stereo headset source resampled with a band-limited windowed-sinc
+    /// filter to `output_sample_rate` before applying the earcup DSP.
+    ///
+    /// Falls back to the input sample rate if `output_sample_rate == 0`.
+    pub fn new_with_output_rate(input: I, output_sample_rate: u32) -> Self {
         let input_channels = input.channels().max(1) as usize;
-        let sample_rate = input.sample_rate().max(8000);
-        let dsp = CopilotHeadsetDsp::new(sample_rate);
+        let input_sr = input.sample_rate().max(8000);
+        let output_sr = if output_sample_rate == 0 {
+            input_sr
+        } else {
+            output_sample_rate
+        };
+        let base_duration = input.total_duration();
+        let resampler = MonoResampler::new(input, input_channels, input_sr, output_sr);
+        let dsp = CopilotHeadsetDsp::new(output_sr);
         let tail_remaining = dsp.tail_len;
         Self {
-            input,
-            input_channels,
-            sample_rate,
+            resampler,
+            sample_rate: output_sr,
+            base_duration,
             dsp,
             pending_right: None,
             tail_remaining,
@@ -350,20 +582,7 @@ where
         if self.input_done {
             return None;
         }
-        let first = self.input.next()?;
-        if self.input_channels == 1 {
-            return Some(first);
-        }
-        let mut sum = sanitize(first);
-        let mut count = 1usize;
-        for _ in 1..self.input_channels {
-            let Some(sample) = self.input.next() else {
-                break;
-            };
-            sum += sanitize(sample);
-            count += 1;
-        }
-        Some(sum / count as f32)
+        self.resampler.next_mono_frame()
     }
 }
 
@@ -399,6 +618,26 @@ where
         self.pending_right = Some(r);
         Some(l)
     }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let pending = usize::from(self.pending_right.is_some());
+        if self.input_done {
+            let rem = self.tail_remaining.saturating_mul(2).saturating_add(pending);
+            return (rem, Some(rem));
+        }
+        let (min_frames, max_frames) = self.resampler.remaining_frames_hint();
+        let min = min_frames
+            .saturating_add(self.tail_remaining)
+            .saturating_mul(2)
+            .saturating_add(pending);
+        let max = max_frames.map(|f| {
+            f.saturating_add(self.tail_remaining)
+                .saturating_mul(2)
+                .saturating_add(pending)
+        });
+        (min, max)
+    }
 }
 
 impl<I> Source for CopilotHeadsetSource<I>
@@ -418,7 +657,7 @@ where
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        let base = self.input.total_duration()?;
+        let base = self.base_duration?;
         let tail = Duration::from_secs_f64(self.dsp.tail_len as f64 / self.sample_rate as f64);
         Some(base + tail)
     }
@@ -609,6 +848,175 @@ mod tests {
             CopilotHeadsetSource::new(SamplesBuffer::new(2, sr, stereo)).collect();
         let peak = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         assert!(peak < 1e-5, "opposite stereo input should cancel to silence, got {peak}");
+    }
+
+    #[test]
+    fn exact_size_hint_matches_remaining_samples_native_and_resampled() {
+        for (in_sr, out_sr, frames) in [
+            (11_025_u32, 11_025_u32, 0usize),
+            (11_025_u32, 11_025_u32, 37usize),
+            (11_025_u32, 48_000_u32, 0usize),
+            (11_025_u32, 48_000_u32, 1usize),
+            (11_025_u32, 48_000_u32, 257usize),
+            (11_025_u32, 44_100_u32, 257usize),
+        ] {
+            let input = speech_proxy(in_sr, frames);
+            let mut src = CopilotHeadsetSource::new_with_output_rate(
+                SamplesBuffer::new(1, in_sr, input),
+                out_sr,
+            );
+            let expected_frames = resampled_frame_count(frames, in_sr, out_sr);
+            let expected_tail = (out_sr as f32 * TAIL_FLUSH_S).round().max(1.0) as usize;
+            let expected_total = (expected_frames + expected_tail) * 2;
+            let mut remaining = expected_total;
+
+            loop {
+                assert_eq!(
+                    src.size_hint(),
+                    (remaining, Some(remaining)),
+                    "in_sr={in_sr} out_sr={out_sr} frames={frames} remaining={remaining}"
+                );
+                match src.next() {
+                    Some(sample) => {
+                        assert!(sample.is_finite());
+                        remaining = remaining.checked_sub(1).expect("yielded more than hinted");
+                    }
+                    None => {
+                        assert_eq!(remaining, 0, "ended early with {remaining} left");
+                        break;
+                    }
+                }
+            }
+            assert_eq!(src.size_hint(), (0, Some(0)));
+        }
+    }
+
+    #[test]
+    fn resampled_stereo_image_headroom_linearity_and_anti_imaging() {
+        for out_sr in [44_100_u32, 48_000_u32] {
+            let in_sr = 11_025_u32;
+            let input = speech_proxy(in_sr, in_sr as usize);
+            let out: Vec<f32> = CopilotHeadsetSource::new_with_output_rate(
+                SamplesBuffer::new(1, in_sr, input),
+                out_sr,
+            )
+            .collect();
+            let (l, r) = split_stereo(&out);
+            let start = (out_sr as f32 * 0.01) as usize;
+            let end = out_sr as usize - start;
+            let l_body = &l[start..end];
+            let r_body = &r[start..end];
+
+            let diff: Vec<f32> = l_body
+                .iter()
+                .zip(r_body.iter())
+                .map(|(a, b)| a - b)
+                .collect();
+            let sum: Vec<f32> = l_body
+                .iter()
+                .zip(r_body.iter())
+                .map(|(a, b)| a + b)
+                .collect();
+            let mid: Vec<f32> = sum.iter().map(|s| 0.5 * s).collect();
+
+            let width_ratio = rms(&diff) / rms(&sum).max(1e-9);
+            let corr = correlation(l_body, r_body);
+            let avg_chan_energy = 0.5 * (rms(l_body).powi(2) + rms(r_body).powi(2));
+            let mono_retention = rms(&mid).powi(2) / avg_chan_energy.max(1e-9);
+
+            assert!(
+                width_ratio > 0.05,
+                "11025->{out_sr}: width_ratio={width_ratio:.4} must exceed 0.05"
+            );
+            assert!(
+                (0.65..=0.94).contains(&corr),
+                "11025->{out_sr}: corr={corr:.4} must be within [0.65, 0.94]"
+            );
+            assert!(
+                mono_retention >= 0.80,
+                "11025->{out_sr}: mono_retention={mono_retention:.4} must be >= 0.80"
+            );
+
+            // Linearity check
+            let out_low: Vec<f32> = CopilotHeadsetSource::new_with_output_rate(
+                sine_buffer(1000.0, 0.5, in_sr, 4096),
+                out_sr,
+            )
+            .collect();
+            let out_half: Vec<f32> = CopilotHeadsetSource::new_with_output_rate(
+                sine_buffer(1000.0, 0.25, in_sr, 4096),
+                out_sr,
+            )
+            .collect();
+            for (&a, &b) in out_low.iter().zip(out_half.iter()) {
+                assert!(
+                    (a - 2.0 * b).abs() < 1e-5,
+                    "11025->{out_sr}: non-linearity {a} vs 2*{b}"
+                );
+            }
+
+            // Full-scale headroom check
+            let full_scale_proxy: Vec<f32> = speech_proxy(in_sr, in_sr as usize)
+                .into_iter()
+                .map(|s| s / 0.9)
+                .collect();
+            let out_fs: Vec<f32> = CopilotHeadsetSource::new_with_output_rate(
+                SamplesBuffer::new(1, in_sr, full_scale_proxy),
+                out_sr,
+            )
+            .collect();
+            let peak_fs = out_fs.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            assert!(
+                peak_fs < 0.98,
+                "11025->{out_sr}: full-scale speech proxy peak={peak_fs:.4} must be < 0.98"
+            );
+        }
+
+        // Anti-imaging check: 3 kHz sine @ 11,025 Hz upsampled to 48,000 Hz.
+        let out_sr = 48_000_u32;
+        let out: Vec<f32> = CopilotHeadsetSource::new_with_output_rate(
+            sine_buffer(3000.0, 0.5, 11_025, 4096),
+            out_sr,
+        )
+        .collect();
+        let (l, _) = split_stereo(&out);
+        let start = 2048usize;
+        let n = 4096usize;
+        let windowed: Vec<f64> = (0..n)
+            .map(|i| {
+                let w = 0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / n as f64).cos());
+                f64::from(l[start + i]) * w
+            })
+            .collect();
+        let mut fund_power = 0.0_f64;
+        let mut image_power = 0.0_f64;
+        for k in 1..(n / 2) {
+            let freq = k as f64 * f64::from(out_sr) / n as f64;
+            let in_fund = (2500.0..=3500.0).contains(&freq);
+            let in_image = freq > 5512.5;
+            if !in_fund && !in_image {
+                continue;
+            }
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            let step = std::f64::consts::TAU * k as f64 / n as f64;
+            for (i, &x) in windowed.iter().enumerate() {
+                let angle = step * i as f64;
+                re += x * angle.cos();
+                im -= x * angle.sin();
+            }
+            let p = re * re + im * im;
+            if in_fund {
+                fund_power += p;
+            } else {
+                image_power += p;
+            }
+        }
+        let suppression_db = 10.0 * (fund_power / image_power.max(1e-24)).log10();
+        assert!(
+            suppression_db > 40.0,
+            "expected >40 dB imaging suppression above 5.5 kHz, got {suppression_db:.1f} dB"
+        );
     }
 
     #[test]

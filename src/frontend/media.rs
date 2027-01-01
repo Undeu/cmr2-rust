@@ -5,6 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
     thread,
+    time::Duration,
 };
 
 #[cfg(windows)]
@@ -14,15 +15,99 @@ use crate::gfx::{
     BLACK, FilterMode, Rect, Texture2D, WHITE, clear_background, get_time, next_frame,
     screen_height, screen_width,
 };
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rodio::{
+    Decoder, OutputStream, OutputStreamHandle, Sink, Source,
+    cpal::traits::{DeviceTrait, HostTrait},
+};
 
 use super::assets::draw_sprite;
 use super::copilot_dsp::CopilotHeadsetSource;
 use crate::{Result, u32_at};
 
+struct PrimedSource<S: Source> {
+    first: Option<S::Item>,
+    inner: S,
+}
+
+impl<S: Source> PrimedSource<S> {
+    fn new(mut inner: S) -> Self {
+        // Pull once so SourcesQueueOutput advances past rodio's placeholder Empty
+        // (1 ch, 48 kHz) before UniformSourceIterator inspects the format.
+        let first = inner.next();
+        Self { first, inner }
+    }
+}
+
+impl<S: Source> Iterator for PrimedSource<S> {
+    type Item = S::Item;
+
+    #[inline]
+    fn next(&mut self) -> Option<S::Item> {
+        self.first.take().or_else(|| self.inner.next())
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let extra = usize::from(self.first.is_some());
+        let (min, max) = self.inner.size_hint();
+        (min.saturating_add(extra), max.map(|m| m.saturating_add(extra)))
+    }
+}
+
+impl<S: Source> Source for PrimedSource<S> {
+    #[inline]
+    fn current_frame_len(&self) -> Option<usize> {
+        let extra = usize::from(self.first.is_some());
+        self.inner
+            .current_frame_len()
+            .map(|len| len.saturating_add(extra))
+    }
+
+    #[inline]
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+}
+
+fn open_output_stream() -> Option<(OutputStream, OutputStreamHandle, u32)> {
+    let host = rodio::cpal::default_host();
+    if let Some(device) = host.default_output_device()
+        && let Ok(config) = device.default_output_config()
+    {
+        let sample_rate = config.sample_rate().0;
+        if let Ok((stream, handle)) = OutputStream::try_from_device_config(&device, config) {
+            return Some((stream, handle, sample_rate));
+        }
+    }
+    if let Ok(devices) = host.output_devices() {
+        for device in devices {
+            if let Ok(config) = device.default_output_config() {
+                let sample_rate = config.sample_rate().0;
+                if let Ok((stream, handle)) = OutputStream::try_from_device_config(&device, config)
+                {
+                    return Some((stream, handle, sample_rate));
+                }
+            }
+        }
+    }
+    OutputStream::try_default()
+        .ok()
+        .map(|(stream, handle)| (stream, handle, 48_000))
+}
+
 pub struct Media {
     ffmpeg: Option<PathBuf>,
-    output: Option<(OutputStream, OutputStreamHandle)>,
+    output: Option<(OutputStream, OutputStreamHandle, u32)>,
 }
 
 impl Media {
@@ -30,7 +115,7 @@ impl Media {
         if cfg!(feature = "demo") {
             return Self {
                 ffmpeg: None,
-                output: OutputStream::try_default().ok(),
+                output: open_output_stream(),
             };
         }
         let exe = if cfg!(windows) {
@@ -66,12 +151,12 @@ impl Media {
                 .or(beside_exe)
                 .or(path)
                 .or(local),
-            output: OutputStream::try_default().ok(),
+            output: open_output_stream(),
         }
     }
 
     pub fn play(&self, bytes: Vec<u8>, volume: f32, looped: bool) -> Option<Sink> {
-        let (_, output) = self.output.as_ref()?;
+        let (_, output, _) = self.output.as_ref()?;
         let sink = Sink::try_new(output).ok()?;
         let source = Decoder::new(io::Cursor::new(bytes)).ok()?;
         sink.set_volume(volume);
@@ -89,7 +174,7 @@ impl Media {
         samples: impl IntoIterator<Item = Vec<u8>>,
         volume: f32,
     ) -> Option<Sink> {
-        let (_, output) = self.output.as_ref()?;
+        let (_, output, _) = self.output.as_ref()?;
         let sink = Sink::try_new(output).ok()?;
         sink.set_volume(volume);
         self.append(&sink, samples);
@@ -105,13 +190,33 @@ impl Media {
         }
     }
 
-    pub fn play_copilot(&self, bytes: Vec<u8>, volume: f32) -> Option<Sink> {
-        let (_, output) = self.output.as_ref()?;
-        let sink = Sink::try_new(output).ok()?;
-        let source = Decoder::new(io::Cursor::new(bytes)).ok()?;
+    fn start_copilot_sink(
+        &self,
+        samples: impl IntoIterator<Item = Vec<u8>>,
+        volume: f32,
+    ) -> Option<Sink> {
+        let (_, output, out_sr) = self.output.as_ref()?;
+        let (sink, queue_rx) = Sink::new_idle();
         sink.set_volume(volume);
-        sink.append(CopilotHeadsetSource::new(source.convert_samples::<f32>()));
+        let mut appended = false;
+        for bytes in samples {
+            if let Ok(source) = Decoder::new(io::Cursor::new(bytes)) {
+                sink.append(CopilotHeadsetSource::new_with_output_rate(
+                    source.convert_samples::<f32>(),
+                    *out_sr,
+                ));
+                appended = true;
+            }
+        }
+        if !appended {
+            return None;
+        }
+        output.play_raw(PrimedSource::new(queue_rx)).ok()?;
         Some(sink)
+    }
+
+    pub fn play_copilot(&self, bytes: Vec<u8>, volume: f32) -> Option<Sink> {
+        self.start_copilot_sink([bytes], volume)
     }
 
     pub fn sequence_copilot(
@@ -119,17 +224,17 @@ impl Media {
         samples: impl IntoIterator<Item = Vec<u8>>,
         volume: f32,
     ) -> Option<Sink> {
-        let (_, output) = self.output.as_ref()?;
-        let sink = Sink::try_new(output).ok()?;
-        sink.set_volume(volume);
-        self.append_copilot(&sink, samples);
-        Some(sink)
+        self.start_copilot_sink(samples, volume)
     }
 
     pub fn append_copilot(&self, sink: &Sink, samples: impl IntoIterator<Item = Vec<u8>>) {
+        let out_sr = self.output.as_ref().map_or(0, |(_, _, sr)| *sr);
         for bytes in samples {
             if let Ok(sample) = Decoder::new(io::Cursor::new(bytes)) {
-                sink.append(CopilotHeadsetSource::new(sample.convert_samples::<f32>()));
+                sink.append(CopilotHeadsetSource::new_with_output_rate(
+                    sample.convert_samples::<f32>(),
+                    out_sr,
+                ));
             }
         }
     }
@@ -373,4 +478,134 @@ pub fn poll_audio(pending: &mut Option<Receiver<io::Result<Vec<u8>>>>) -> Option
     }
     *pending = None;
     result.ok()?.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::{buffer::SamplesBuffer, dynamic_mixer};
+
+    fn sine_mono(freq_hz: f32, amp: f32, sample_rate: u32, frames: usize) -> SamplesBuffer<f32> {
+        let data: Vec<f32> = (0..frames)
+            .map(|n| amp * (std::f32::consts::TAU * freq_hz * n as f32 / sample_rate as f32).sin())
+            .collect();
+        SamplesBuffer::new(1, sample_rate, data)
+    }
+
+    #[test]
+    fn primed_copilot_sink_is_smooth_across_mixer_chunk_boundaries() {
+        let in_sr = 11_025_u32;
+        let out_sr = 48_000_u32;
+        let in_frames = in_sr as usize; // 1.0 s -> 48,000 stereo frames (96,000 samples)
+
+        let (mixer_tx, mut mixer_rx) = dynamic_mixer::mixer::<f32>(2, out_sr);
+        let (sink, queue_rx) = Sink::new_idle();
+        sink.set_volume(1.0);
+        sink.append(CopilotHeadsetSource::new_with_output_rate(
+            sine_mono(1000.0, 0.5, in_sr, in_frames),
+            out_sr,
+        ));
+        let primed = PrimedSource::new(queue_rx);
+        assert_eq!(primed.channels(), 2);
+        assert_eq!(primed.sample_rate(), out_sr);
+        mixer_tx.add(primed);
+
+        let expected_out_frames = 48_000usize;
+        let max_samples = expected_out_frames * 2;
+        let mut out = Vec::with_capacity(max_samples);
+        for _ in 0..max_samples {
+            out.push(mixer_rx.next().expect("mixer ended prematurely"));
+        }
+        assert!(out.iter().all(|s| s.is_finite()));
+
+        // Verify no attack channel-swap (L0,L0,R0,R0...) in the first 1,024 samples.
+        let mut l = Vec::with_capacity(expected_out_frames);
+        let mut r = Vec::with_capacity(expected_out_frames);
+        for pair in out.chunks_exact(2) {
+            l.push(pair[0]);
+            r.push(pair[1]);
+        }
+        let attack_lr_diff: f32 = l[..512]
+            .iter()
+            .zip(r[..512].iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            attack_lr_diff > 0.005,
+            "expected genuine stereo phase difference in attack, got {attack_lr_diff}"
+        );
+
+        // Verify smooth derivatives across the full 48,000-frame stream
+        // (catches both 512-sample and 32,768-sample boundary discontinuities).
+        for (name, ch) in [("L", &l), ("R", &r)] {
+            let max_dx = ch
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0_f32, f32::max);
+            let max_ddx = ch
+                .windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_dx < 0.09,
+                "channel {name} max |dx|={max_dx:.5} indicates discontinuity"
+            );
+            assert!(
+                max_ddx < 0.03,
+                "channel {name} max |ddx|={max_ddx:.5} indicates discontinuity"
+            );
+        }
+    }
+
+    #[test]
+    fn primed_copilot_sink_handles_two_consecutive_words_smoothly() {
+        let in_sr = 11_025_u32;
+        let out_sr = 48_000_u32;
+        let word_frames = 3_000usize;
+        let tail_frames = (out_sr as f32 * 0.003).round().max(1.0) as usize;
+        let expected_word_out_frames =
+            ((word_frames as u64 * out_sr as u64 + in_sr as u64 / 2) / in_sr as u64) as usize;
+        let expected_total_frames = (expected_word_out_frames + tail_frames) * 2;
+
+        let (mixer_tx, mut mixer_rx) = dynamic_mixer::mixer::<f32>(2, out_sr);
+        let (sink, queue_rx) = Sink::new_idle();
+        sink.set_volume(1.0);
+        sink.append(CopilotHeadsetSource::new_with_output_rate(
+            sine_mono(800.0, 0.45, in_sr, word_frames),
+            out_sr,
+        ));
+        sink.append(CopilotHeadsetSource::new_with_output_rate(
+            sine_mono(1100.0, 0.45, in_sr, word_frames),
+            out_sr,
+        ));
+        let primed = PrimedSource::new(queue_rx);
+        mixer_tx.add(primed);
+
+        let mut out = Vec::with_capacity(expected_total_frames * 2);
+        for _ in 0..(expected_total_frames * 2) {
+            out.push(mixer_rx.next().expect("mixer ended prematurely during 2-word sequence"));
+        }
+        assert!(out.iter().all(|s| s.is_finite()));
+
+        let l: Vec<f32> = out.iter().step_by(2).copied().collect();
+        let r: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
+        for (name, ch) in [("L", &l), ("R", &r)] {
+            let max_dx = ch
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0_f32, f32::max);
+            let max_ddx = ch
+                .windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_dx < 0.09,
+                "2-word channel {name} max |dx|={max_dx:.5} indicates click"
+            );
+            assert!(
+                max_ddx < 0.03,
+                "2-word channel {name} max |ddx|={max_ddx:.5} indicates click"
+            );
+        }
+    }
 }
