@@ -3106,7 +3106,7 @@ fn uk10_bridge_crossing_at_120_kmh_does_not_eject_car() -> Result<()> {
         chase_camera(&car, &data.terrain),
     ));
     car.settle_at_spawn(&data.terrain, initial_nearby, &geometry.collider, axles);
-    car.velocity = vec3(-23.6, 0.0, -23.3);
+    car.set_rolling_velocity(vec3(-23.6, 0.0, -23.3), axles);
 
     let mut total_scenery_hits = 0u32;
     let mut max_abs_vy = 0.0f32;
