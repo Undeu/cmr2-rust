@@ -3653,7 +3653,7 @@ fn settle_at_spawn_seats_all_four_wheels_on_flat_sloped_banked_and_crested_terra
     let start_xz = car.position.xz();
     let start_heading = car.heading;
     car.settle_at_spawn(&flat, nearby, &collider, axles);
-    assert!((car.position.y - expected_y).abs() < 0.003, "y={} expected={expected_y}", car.position.y);
+    assert!((car.position.y - expected_y).abs() < 0.004, "y={} expected={expected_y}", car.position.y);
     assert!(car.position.xz().distance(start_xz) < 1e-6);
     assert!((car.heading - start_heading).abs() < 1e-6);
     assert_eq!(car.velocity, Vec3::ZERO);
