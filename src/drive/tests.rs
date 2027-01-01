@@ -137,6 +137,30 @@ fn peugeot_205_stays_calm_on_france_bumps_and_decel() -> Result<()> {
         car.set_rolling_velocity(Vec2::Y * (90.0 / 3.6), axles);
         car.powertrain.set_rolling([90.0 / 3.6 / package.vehicle.chassis.wheel_radius_m[0]; 4]);
 
+        let route_pts = data
+            .route
+            .as_ref()
+            .ok_or("Tracé France 1 absent")?
+            .polyline_xz();
+        let mut cursor = 0usize;
+        let follow_steer = |pos: Vec3, heading: f32, cursor: &mut usize| -> f32 {
+            let p = pos.xz();
+            while *cursor + 1 < route_pts.len()
+                && p.distance(route_pts[*cursor]) < 8.0
+            {
+                *cursor += 1;
+            }
+            let mut look = *cursor;
+            while look + 1 < route_pts.len() && p.distance(route_pts[look]) < 14.0 {
+                look += 1;
+            }
+            let target = route_pts[look] - p;
+            let fwd = vec2(heading.sin(), heading.cos());
+            let left = vec2(heading.cos(), -heading.sin());
+            let angle = target.dot(left).atan2(target.dot(fwd));
+            (angle * 2.5).clamp(-1.0, 1.0)
+        };
+
         let mut air_f = 0usize;
         let mut air_r = 0usize;
         let mut bump_ticks = 0usize;
@@ -145,26 +169,33 @@ fn peugeot_205_stays_calm_on_france_bumps_and_decel() -> Result<()> {
         let mut sa_r_decel = Vec::new();
         let mut max_sa_r_decel = 0.0_f32;
         let mut max_sa_r_brake = 0.0_f32;
+        let mut hits = 0u32;
 
-        // 3.0s straight cruise on bumpy France 1 start at ~90 km/h,
-        // 2.0s lift-off + progressive steering (0.45),
-        // 1.5s firm braking in turn (brake=0.70, steer=0.35).
+        // 3.0s cruise along France 1 tarmac at ~90 km/h (route-guided),
+        // 2.0s lift-off + progressive steering offset (+0.45),
+        // 1.5s firm braking in turn (brake=0.70, steer offset +0.35).
         for tick in 0..(360 + 240 + 180) {
+            let road_steer = follow_steer(car.position, car.heading, &mut cursor);
             let controls = if tick < 360 {
                 Controls {
-                    accelerate: 0.40,
+                    accelerate: if car.velocity.length() * 3.6 < 92.0 {
+                        0.45
+                    } else {
+                        0.12
+                    },
+                    steer: road_steer,
                     ..Controls::default()
                 }
             } else if tick < 600 {
                 let ramp = ((tick - 360) as f32 / 60.0).min(1.0);
                 Controls {
-                    steer: 0.45 * ramp,
+                    steer: (road_steer + 0.35 * ramp).clamp(-1.0, 1.0),
                     ..Controls::default()
                 }
             } else {
                 Controls {
                     brake: 0.70,
-                    steer: 0.35,
+                    steer: (road_steer + 0.25).clamp(-1.0, 1.0),
                     ..Controls::default()
                 }
             };
@@ -172,6 +203,7 @@ fn peugeot_205_stays_calm_on_france_bumps_and_decel() -> Result<()> {
                 car.step(controls, &data.terrain, nearby, &geometry.collider, axles),
                 "{label} tick {tick}"
             );
+            hits += u32::from(car.scenery_hits > 0);
             let sa_f = 0.5
                 * (car.suspension_contacts[0].tire.slip_angle.abs()
                     + car.suspension_contacts[1].tire.slip_angle.abs())
@@ -210,7 +242,9 @@ fn peugeot_205_stays_calm_on_france_bumps_and_decel() -> Result<()> {
         let air_f_pct = air_f as f32 / bump_ticks as f32 * 100.0;
         let air_r_pct = air_r as f32 / bump_ticks as f32 * 100.0;
         println!(
-            "205 {label}: bumps air F/R={air_f_pct:.1}%/{air_r_pct:.1}%, |pitch_rate|p95={:.1}°/s | decel/brake SA_F p95={:.1}°, SA_R p95={:.1}°, max_decel={max_sa_r_decel:.1}°, max_brake={max_sa_r_brake:.1}°",
+            "205 {label}: hits={hits}, end_spd={:.1}km/h, surf={}, bumps air F/R={air_f_pct:.1}%/{air_r_pct:.1}%, |pitch_rate|p95={:.1}°/s | decel/brake SA_F p95={:.1}°, SA_R p95={:.1}°, max_decel={max_sa_r_decel:.1}°, max_brake={max_sa_r_brake:.1}°",
+            car.velocity.length() * 3.6,
+            car.surface,
             p95(&pitch_rates),
             p95(&sa_f_decel),
             p95(&sa_r_decel)
