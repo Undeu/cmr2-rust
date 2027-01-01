@@ -300,6 +300,7 @@ struct MonoResampler<I> {
     center: usize,
     out_frame: usize,
     consumed_input_frames: usize,
+    initial_input_frames: Option<usize>,
     total_input_frames: Option<usize>,
 }
 
@@ -308,15 +309,21 @@ where
     I: Source<Item = f32>,
 {
     fn new(input: I, input_channels: usize, input_sr: u32, output_sr: u32) -> Self {
+        let input_channels = input_channels.max(1);
+        let (min_s, max_s) = input.size_hint();
+        // Capture exact frame count up front because rodio's SamplesBuffer::size_hint()
+        // returns total length rather than remaining length.
+        let initial_input_frames = max_s.filter(|&m| m == min_s).map(|m| m / input_channels);
         let mut this = Self {
             input,
-            input_channels: input_channels.max(1),
+            input_channels,
             input_sr: input_sr.max(1),
             output_sr: output_sr.max(1),
             window: [0.0; SINC_TAPS],
             center: 0,
             out_frame: 0,
             consumed_input_frames: 0,
+            initial_input_frames,
             total_input_frames: None,
         };
         if this.input_sr != this.output_sr {
@@ -356,7 +363,13 @@ where
     #[inline]
     fn next_mono_frame(&mut self) -> Option<f32> {
         if self.input_sr == self.output_sr {
-            return self.pull_input_mono();
+            let sample = self.pull_input_mono();
+            if sample.is_some() {
+                self.consumed_input_frames += 1;
+            } else {
+                self.total_input_frames = Some(self.consumed_input_frames);
+            }
+            return sample;
         }
         if let Some(total_in) = self.total_input_frames
             && self.out_frame >= resampled_frame_count(total_in, self.input_sr, self.output_sr)
@@ -420,14 +433,27 @@ where
 
     #[inline]
     fn remaining_frames_hint(&self) -> (usize, Option<usize>) {
-        if self.input_sr == self.output_sr {
-            let (min_s, max_s) = self.input.size_hint();
-            return (min_s / self.input_channels, max_s.map(|m| m / self.input_channels));
-        }
         if let Some(total_in) = self.total_input_frames {
+            if self.input_sr == self.output_sr {
+                let rem = total_in.saturating_sub(self.consumed_input_frames);
+                return (rem, Some(rem));
+            }
             let total_out = resampled_frame_count(total_in, self.input_sr, self.output_sr);
             let rem = total_out.saturating_sub(self.out_frame);
             return (rem, Some(rem));
+        }
+        if let Some(total_in) = self.initial_input_frames {
+            if self.input_sr == self.output_sr {
+                let rem = total_in.saturating_sub(self.consumed_input_frames);
+                return (rem, Some(rem));
+            }
+            let total_out = resampled_frame_count(total_in, self.input_sr, self.output_sr);
+            let rem = total_out.saturating_sub(self.out_frame);
+            return (rem, Some(rem));
+        }
+        if self.input_sr == self.output_sr {
+            let (min_s, max_s) = self.input.size_hint();
+            return (min_s / self.input_channels, max_s.map(|m| m / self.input_channels));
         }
         let (min_s, max_s) = self.input.size_hint();
         let min_total_in = self.consumed_input_frames.saturating_add(min_s / self.input_channels);
