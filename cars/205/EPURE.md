@@ -39,6 +39,20 @@ Le profil représente une Peugeot 205 Turbo 16 Évolution 2 (Groupe B, homologat
 - **Transmission.** Intégrale permanente centrale-arrière (`awd`, répartition de base **34 % AV / 66 % AR** via `centre_differential.front_torque_share: 0.34`, couplage visqueux `max_lock_nm: 195`, sans débrayage au frein à main). Boîte 5 rapports `2,92 / 2,06 / 1,56 / 1,24 / 1,00`, rapport final `4,65` (terre) / `4,30` (asphalte), différentiels AV `[24, 0.24, 0.05]` / `[22, 0.28, 0.04]`, AR `[46, 0.34, 0.10]` / `[50, 0.38, 0.10]`.
 - **Freinage.** `brake_torque_nm = 2 900`, répartition AV `58 %`, frein à main `1 650 N·m`.
 
+## Résultats de la cinématique
+
+Mesures issues de `peugeot_205_closes_both_trains_with_symmetry_and_ackermann` (course terre complète) :
+
+| Mesure | Avant | Arrière |
+|---|---:|---:|
+| Carrossage neutre (°) | −1,50 | −1,70 |
+| Carrossage en compression max (°) | −6,67 | −6,71 |
+| Plage de carrossage (°) | −6,67 à −0,62 | −6,71 à −1,00 |
+| Rapport de mouvement au neutre | 0,749 | 0,754 |
+| Variation max \|pince\| (°) | 0,36 | 0,40 |
+
+Braquage en butée : **31,1° / 29,4°** (Ackermann **20,5 %**).
+
 ## Vérification
 
 ```powershell
