@@ -676,8 +676,6 @@ mod tests {
             e
         };
         let mut off = make(AntiLagMode::Off);
-        let mut throttle_kick = make(AntiLagMode::ThrottleKick);
-        let mut fresh_air = make(AntiLagMode::FreshAir);
         let mut recirc = make(AntiLagMode::RecircBypass);
 
         // Pure decay check (no bang injection): RecircBypass holds boost longer than Off.
@@ -692,21 +690,24 @@ mod tests {
             off.boost
         );
 
-        // Active banging: ThrottleKick reduces off-throttle negative torque more than FreshAir & Off.
+        // Active banging at the same RPM: ThrottleKick reduces off-throttle negative torque more than FreshAir & Off.
+        let mut off_brake = make(AntiLagMode::Off);
+        let mut fresh_air = make(AntiLagMode::FreshAir);
+        let mut throttle_kick = make(AntiLagMode::ThrottleKick);
         for _ in 0..20 {
-            off.inject_als_impulse(0.8);
+            off_brake.inject_als_impulse(0.8);
             fresh_air.inject_als_impulse(0.8);
             throttle_kick.inject_als_impulse(0.8);
-            off.step(0.0, false, None);
+            off_brake.step(0.0, false, None);
             fresh_air.step(0.0, false, None);
             throttle_kick.step(0.0, false, None);
         }
         assert!(
-            throttle_kick.torque > fresh_air.torque && fresh_air.torque > off.torque,
+            throttle_kick.torque > fresh_air.torque && fresh_air.torque > off_brake.torque,
             "expected torque order throttle_kick ({:.2}) > fresh_air ({:.2}) > off ({:.2})",
             throttle_kick.torque,
             fresh_air.torque,
-            off.torque
+            off_brake.torque
         );
     }
 }

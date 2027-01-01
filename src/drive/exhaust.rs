@@ -994,24 +994,36 @@ mod tests {
 
     #[test]
     fn als_impulse_is_deterministic_and_scales_with_detonation_intensity() {
-        let low_track = DetonationTrack {
-            duration_s: 0.25,
-            events: vec![DetonationEvent {
-                time_s: 0.0,
-                intensity: 0.25,
-            }],
-        };
-        let high_track = DetonationTrack {
-            duration_s: 0.25,
-            events: vec![DetonationEvent {
-                time_s: 0.0,
-                intensity: 0.95,
-            }],
-        };
-        let mut ex_low = Exhaust::from_tracks(std::array::from_fn(|_| low_track.clone()));
-        let mut ex_high = Exhaust::from_tracks(std::array::from_fn(|_| high_track.clone()));
-        let s_low = ex_low.update_launch(true);
-        let s_high = ex_high.update_launch(true);
+        let tracks: [DetonationTrack; 5] = [
+            DetonationTrack {
+                duration_s: 0.25,
+                events: vec![DetonationEvent {
+                    time_s: 0.0,
+                    intensity: 0.25,
+                }],
+            },
+            DetonationTrack {
+                duration_s: 0.25,
+                events: vec![DetonationEvent {
+                    time_s: 0.0,
+                    intensity: 0.95,
+                }],
+            },
+            DetonationTrack::default(),
+            DetonationTrack::default(),
+            DetonationTrack::default(),
+        ];
+        let mut ex = Exhaust::from_tracks(tracks);
+        ex.start_voice(0);
+        ex.gain = 255;
+        ex.voice_elapsed_s = 0.01;
+        let s_low = ex.consume_voice_events(0.55);
+
+        ex.start_voice(1);
+        ex.gain = 255;
+        ex.voice_elapsed_s = 0.01;
+        let s_high = ex.consume_voice_events(0.55);
+
         assert!(s_low.als_impulse > 0.0, "even quiet pop must emit deterministic ALS impulse");
         assert!(
             s_high.als_impulse > s_low.als_impulse * 3.0,
