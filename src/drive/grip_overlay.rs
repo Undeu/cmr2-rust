@@ -39,8 +39,8 @@ impl GripOverlayMode {
 
     const fn full_scale(self) -> f32 {
         match self {
-            Self::Micro => 0.045,
-            Self::Off | Self::Total | Self::Macro => 0.10,
+            Self::Micro => 0.035,
+            Self::Off | Self::Total | Self::Macro => 0.065,
         }
     }
 }
@@ -244,7 +244,13 @@ fn draw_road_heatmap(camera: &Camera3D, car: &Car, terrain: &Terrain, mode: Grip
     let full_scale = mode.full_scale();
 
     for r in 0..rows {
+        let cell_lon = lon_min + (r as f32 + 0.5) * lon_step;
         for c in 0..cols {
+            let cell_lat = lat_min + (c as f32 + 0.5) * lat_step;
+            // Leave the car silhouette crisp and untinted while wheel patches remain highlighted.
+            if cell_lat.abs() < 0.88 && (-2.05..=2.05).contains(&cell_lon) {
+                continue;
+            }
             let i00 = r * nx + c;
             let i10 = i00 + 1;
             let i01 = i00 + nx;
@@ -382,16 +388,16 @@ fn draw_hud_panel(car: &Car, state: &GripOverlayState) {
         let col = solid_ramp_color(f * full_scale, full_scale);
         draw_rectangle(lx + (i as f32 / segs as f32) * lw, ly, lw / segs as f32 + 0.5, lh, col);
     }
-    let scale_pct = (full_scale * 100.0).round();
+    let scale_pct = full_scale * 100.0;
     draw_text(
-        &format!("-{scale_pct:.0}% Meuble/Glissant"),
+        &format!("-{scale_pct:.1}% Meuble/Glissant"),
         lx,
         ly + 19.0 * s,
         10.5 * s,
         text_dim,
     );
     draw_text_right(
-        &format!("+{scale_pct:.0}% Tassé/Grip"),
+        &format!("+{scale_pct:.1}% Tassé/Grip"),
         lx + lw,
         ly + 19.0 * s,
         10.5 * s,

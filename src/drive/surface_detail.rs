@@ -212,30 +212,22 @@ impl TextureDetailMap {
         }
 
         // Local 3x3 means for paint detection and roughness.
-        let mut l_loc3 = vec![0.0_f32; count];
-        let mut sat_loc3 = vec![0.0_f32; count];
         let mut micro_rough = vec![0.0_f32; count];
         let mut micro_delta = vec![0.0_f32; count];
-        let mut paint = vec![0.0_f32; count];
 
         for y in 0..gh {
             for x in 0..gw {
                 let mut sum_l3 = 0.0_f32;
-                let mut sum_s3 = 0.0_f32;
                 for dy in -1_isize..=1 {
                     let yy = (y as isize + dy).rem_euclid(gh as isize) as usize;
                     let row = yy * gw;
                     for dx in -1_isize..=1 {
                         let xx = (x as isize + dx).rem_euclid(gw as isize) as usize;
                         sum_l3 += luma[row + xx];
-                        sum_s3 += sat[row + xx];
                     }
                 }
                 let idx = y * gw + x;
                 let mean_l3 = sum_l3 / 9.0;
-                let mean_s3 = sum_s3 / 9.0;
-                l_loc3[idx] = mean_l3;
-                sat_loc3[idx] = mean_s3;
 
                 let mut var3 = 0.0_f32;
                 for dy in -1_isize..=1 {
@@ -247,8 +239,7 @@ impl TextureDetailMap {
                         var3 += d * d;
                     }
                 }
-                let rough = (var3 / 9.0).sqrt();
-                micro_rough[idx] = rough;
+                micro_rough[idx] = (var3 / 9.0).sqrt();
 
                 let mut sum_l5 = 0.0_f32;
                 for dy in -2_isize..=2 {
@@ -260,9 +251,6 @@ impl TextureDetailMap {
                     }
                 }
                 micro_delta[idx] = luma[idx] - sum_l5 / 25.0;
-                paint[idx] = smoothstep(0.62, 0.80, mean_l3)
-                    * (1.0 - smoothstep(0.10, 0.26, mean_s3))
-                    * (1.0 - smoothstep(0.035, 0.08, rough));
             }
         }
 
@@ -270,6 +258,35 @@ impl TextureDetailMap {
         let radius = (gw.max(gh) / 14).clamp(2, 9);
         let macro_luma = separable_wrap_blur_2pass(&luma, gw, gh, radius);
         let macro_green = separable_wrap_blur_2pass(&green, gw, gh, radius);
+
+        // Road-paint detector: bright, low-saturation pixels standing clearly above the local
+        // macro tarmac background (works cleanly on thin 2-3 px dashed stripes without being
+        // washed out by neighborhood averaging or edge roughness).
+        let paint_raw: Vec<f32> = (0..count)
+            .map(|i| {
+                let contrast = luma[i] - macro_luma[i];
+                smoothstep(0.55, 0.72, luma[i])
+                    * (1.0 - smoothstep(0.09, 0.22, sat[i]))
+                    * smoothstep(0.09, 0.18, contrast)
+            })
+            .collect();
+        // Slight 3x3 smoothing/dilation preserves crisp painted stripes across bilinear taps.
+        let mut paint = vec![0.0_f32; count];
+        for y in 0..gh {
+            for x in 0..gw {
+                let mut best = 0.0_f32;
+                for dy in -1_isize..=1 {
+                    let yy = (y as isize + dy).rem_euclid(gh as isize) as usize;
+                    let row = yy * gw;
+                    for dx in -1_isize..=1 {
+                        let xx = (x as isize + dx).rem_euclid(gw as isize) as usize;
+                        let w = if dx == 0 && dy == 0 { 1.0 } else { 0.85 };
+                        best = best.max(paint_raw[row + xx] * w);
+                    }
+                }
+                paint[y * gw + x] = best;
+            }
+        }
 
         let full: Vec<DetailTexel> = (0..count)
             .map(|i| DetailTexel {
