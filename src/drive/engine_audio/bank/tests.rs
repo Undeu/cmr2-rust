@@ -909,13 +909,14 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
     let max_p = pitches.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     assert!(max_p - min_p > 0.08, "expected audible pitch variation, got {min_p:.3}..{max_p:.3}");
 
-    // CameraDsp safety: 141 dB SPL 206 impulse must never hard-clip or NaN and beats 121 dB clearly.
-    for profile in [
-        AudioCameraProfile::Exterior,
-        AudioCameraProfile::Cockpit,
-        AudioCameraProfile::ReplayTv,
+    // CameraDsp safety: verify clear dynamic contrast at realistic camera attenuation
+    // and strict no-clip / finite safety even on unattenuated 1 m impulses.
+    for (profile, atten) in [
+        (AudioCameraProfile::Exterior, 0.25_f32),
+        (AudioCameraProfile::Cockpit, 0.27_f32),
+        (AudioCameraProfile::ReplayTv, 0.12_f32),
     ] {
-        let run_impulse = |gain_byte: u8| -> f32 {
+        let run_impulse = |gain_byte: u8, gain_scale: f32| -> f32 {
             let mut dsp = CameraDsp::new(48_000.0);
             dsp.on_cut(profile);
             let mut m_cfg = BankConfig::default();
@@ -924,7 +925,7 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
             m.set_exhaust((7 << 11) | ((SHIFT_POP as u32) << 8) | u32::from(gain_byte), 0);
             let mut peak = 0.0_f32;
             for _ in 0..2_600 {
-                let s = m.exhaust_sample(48_000.0);
+                let s = m.exhaust_sample(48_000.0) * gain_scale;
                 let mut frame = [0.0_f32; MAX_CHANNELS];
                 frame[0] = s;
                 frame[1] = s;
@@ -932,7 +933,7 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
                 assert!(frame[0].is_finite() && frame[1].is_finite());
                 assert!(
                     frame[0].abs() < 0.99 && frame[1].abs() < 0.99,
-                    "{profile:?}: hard clip at {}/{}",
+                    "{profile:?} (atten={gain_scale}): hard clip at {}/{}",
                     frame[0],
                     frame[1]
                 );
@@ -940,11 +941,12 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
             }
             peak
         };
-        let dsp_low = run_impulse(26);
-        let dsp_max = run_impulse(255);
+        let dsp_low = run_impulse(26, atten);
+        let dsp_max = run_impulse(255, atten);
         assert!(
-            dsp_max > dsp_low * 1.15,
-            "{profile:?}: 141 dB ({dsp_max:.3}) should be clearly louder than 121 dB ({dsp_low:.3})"
+            dsp_max > dsp_low * 1.35,
+            "{profile:?}: 141 dB ({dsp_max:.3}) should be clearly louder than 121 dB ({dsp_low:.3}) at atten={atten}"
         );
+        let _ = run_impulse(255, 1.0);
     }
 }
