@@ -84,26 +84,26 @@
     "anti_roll": {
       "bearing_mm": [
         -310,
-        24,
-        -180
+        45,
+        -215
       ],
       "drop_link_arm_mm": [
         -240,
-        -85,
-        -20
+        -100,
+        -15
       ],
       "inner_diameter_mm": 0,
       "lever_axis_mm": [
         -240,
-        24,
-        -180
+        45,
+        -215
       ],
       "lever_tip_mm": [
         -240,
-        24,
-        -20
+        45,
+        -15
       ],
-      "outer_diameter_mm": 11.4,
+      "outer_diameter_mm": 12.2,
       "shear_modulus_gpa": 79
     },
     "arm_pivots_mm": [
