@@ -589,6 +589,8 @@ pub(super) fn build_cockpit_glass_parts(
     let mut ws_verts = Vec::new();
     let mut ws_indices = Vec::new();
     let mut ws_tex_name: Option<String> = None;
+    let mut ws_untextured = false;
+    let ws_gladf_tint = color_u8!(68, 102, 98, 42);
 
     let mut sw_local = Vec::new();
     let mut sw_verts = Vec::new();
@@ -645,7 +647,10 @@ pub(super) fn build_cockpit_glass_parts(
             }
         }
         if !ws_tris.is_empty() && v_min.is_finite() && v_max.is_finite() {
-            if ws_tex_name.is_none() {
+            let is_gladf = part.texture_name.ends_with("gladf");
+            if is_gladf {
+                ws_untextured = true;
+            } else if ws_tex_name.is_none() {
                 ws_tex_name = Some(part.texture_name.clone());
             }
             let v_sum = v_min + v_max;
@@ -658,12 +663,21 @@ pub(super) fn build_cockpit_glass_parts(
                     // tubes always sit strictly inside the cabin in front of the glass.
                     let mut p = part.rest_positions[i];
                     p.z += 0.04;
-                    let uv = part.local[i].uv;
-                    // Mirror across the windshield width so the exterior sunstrip reads
-                    // left-to-right ("pas miroir") from the driver's seat.
-                    let inner_uv = vec2(uv.x, v_sum - uv.y);
-                    ws_local.push(p);
-                    ws_verts.push(Vertex::new2(p, inner_uv, WHITE));
+                    if is_gladf {
+                        p.x += p.x.signum() * 0.04;
+                        if p.y > beltline_y + 0.35 {
+                            p.y += 0.08;
+                        }
+                        ws_local.push(p);
+                        ws_verts.push(Vertex::new2(p, Vec2::ZERO, ws_gladf_tint));
+                    } else {
+                        let uv = part.local[i].uv;
+                        // Mirror across the windshield width so the exterior sunstrip reads
+                        // left-to-right ("pas miroir") from the driver's seat.
+                        let inner_uv = vec2(uv.x, v_sum - uv.y);
+                        ws_local.push(p);
+                        ws_verts.push(Vertex::new2(p, inner_uv, WHITE));
+                    }
                 }
                 // Flip winding inward toward the driver.
                 ws_indices.extend_from_slice(&[base, base + 2, base + 1]);
@@ -672,37 +686,46 @@ pub(super) fn build_cockpit_glass_parts(
     }
 
     let windshield = if !ws_indices.is_empty() {
-        ws_tex_name
-            .as_deref()
-            .and_then(|name| texture_images.get(name))
-            .map(|src| {
-                // Keep opaque colored sunstrip (e.g. blue/gold GEFCO), black gasket, and wipers
-                // crisp, convert bright neutral exterior roof/A-pillar paint on the atlas border
-                // into dark interior trim so no white exterior paint bleeds inside, and soften
-                // clear-glass alpha so the road stays vivid from inside the cockpit.
-                let mut img = src.clone();
-                for px in img.bytes.chunks_exact_mut(4) {
-                    if px[3] < 190 {
-                        px[3] = ((px[3] as f32) * 0.58).round() as u8;
-                    } else {
-                        let mn = px[0].min(px[1]).min(px[2]);
-                        let mx = px[0].max(px[1]).max(px[2]);
-                        if mn > 120 && mx - mn < 38 {
-                            px[0] = 18;
-                            px[1] = 19;
-                            px[2] = 21;
+        if ws_untextured {
+            let indices_u32: Vec<u32> = ws_indices.into_iter().map(u32::from).collect();
+            Some(CockpitPart {
+                mesh: StaticMesh::new(&ws_verts, &indices_u32, None),
+                alpha: Alpha::Glass,
+                rotates_with_wheel: false,
+            })
+        } else {
+            ws_tex_name
+                .as_deref()
+                .and_then(|name| texture_images.get(name))
+                .map(|src| {
+                    // Keep opaque colored sunstrip (e.g. blue/gold GEFCO), black gasket, and wipers
+                    // crisp, convert bright neutral exterior roof/A-pillar paint on the atlas border
+                    // into dark interior trim so no white exterior paint bleeds inside, and soften
+                    // clear-glass alpha so the road stays vivid from inside the cockpit.
+                    let mut img = src.clone();
+                    for px in img.bytes.chunks_exact_mut(4) {
+                        if px[3] < 190 {
+                            px[3] = ((px[3] as f32) * 0.58).round() as u8;
+                        } else {
+                            let mn = px[0].min(px[1]).min(px[2]);
+                            let mx = px[0].max(px[1]).max(px[2]);
+                            if mn > 120 && mx - mn < 38 {
+                                px[0] = 18;
+                                px[1] = 19;
+                                px[2] = 21;
+                            }
                         }
                     }
-                }
-                let tex = Texture2D::from_image_srgb(&img);
-                tex.set_filter(FilterMode::Linear);
-                let indices_u32: Vec<u32> = ws_indices.into_iter().map(u32::from).collect();
-                CockpitPart {
-                    mesh: StaticMesh::new(&ws_verts, &indices_u32, Some(tex)),
-                    alpha: Alpha::Glass,
-                    rotates_with_wheel: false,
-                }
-            })
+                    let tex = Texture2D::from_image_srgb(&img);
+                    tex.set_filter(FilterMode::Linear);
+                    let indices_u32: Vec<u32> = ws_indices.into_iter().map(u32::from).collect();
+                    CockpitPart {
+                        mesh: StaticMesh::new(&ws_verts, &indices_u32, Some(tex)),
+                        alpha: Alpha::Glass,
+                        rotates_with_wheel: false,
+                    }
+                })
+        }
     } else {
         None
     };

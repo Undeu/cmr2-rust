@@ -1972,6 +1972,41 @@ fn installed_sdk_exhaust_masks_remove_the_transparent_corners() -> Result<()> {
 
 #[test]
 #[ignore = "requiert les données de l’installation PC"]
+fn puma_exhaust_mask_removes_the_transparent_corners() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let package = Package::load(&game, "puma")?;
+    let (geometry, source) = package.model()?;
+    let mask = TextureMask::load(source.textures["afpdbodf.dds"])?;
+    let mut masked_faces = 0;
+    for part in geometry
+        .parts
+        .iter()
+        .filter(|part| matches!(part.alpha, Alpha::Mask))
+    {
+        assert_eq!(part.texture, "afpdbodf.dds");
+        assert!(part.mount.wheel.is_none());
+        for face in part.indices.chunks_exact(3) {
+            let triangle = std::array::from_fn(|i| {
+                let vertex = &part.vertices[usize::from(face[i])];
+                TexturedVertex {
+                    position: vertex.position,
+                    uv: vertex.uv,
+                }
+            });
+            let area = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).length();
+            let mut solid_area = 0.0;
+            mask.clip(triangle, |clipped| solid_area += area(clipped));
+            let solid_share = solid_area / area(triangle.map(|vertex| vertex.position));
+            assert!((0.35..0.8).contains(&solid_share), "puma: {solid_share}");
+            masked_faces += 1;
+        }
+    }
+    assert_eq!(masked_faces, 1, "puma");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
 fn stratos_body_lift_only_moves_visible_body_vertices() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let mut package = Package::load(&game, "stratos")?;

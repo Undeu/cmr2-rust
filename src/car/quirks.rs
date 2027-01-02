@@ -631,9 +631,9 @@ fn trim_puma_undertray(
         (0.7879, -0.5338),
         (1.9762, -0.5901),
     ];
-    let cross_sections: [(f64, f64); 14] = [
-        (-1.7846, 0.72),
-        (-1.60, 0.76),
+    let cross_sections: [(f64, f64); 15] = [
+        (-1.7846, 0.56),
+        (-1.60, 0.72),
         (-1.58, 0.51),     // Rear wheel recess (inner tire edge ~0.588 m).
         (-1.24, 0.51),
         (-0.89, 0.51),
@@ -644,8 +644,9 @@ fn trim_puma_undertray(
         (0.82, 0.48),      // Front wheel and steering clearance (inner tire edge ~0.610 m).
         (1.207, 0.48),
         (1.56, 0.48),
-        (1.62, 0.84),
-        (1.9762, 0.72),
+        (1.62, 0.76),
+        (1.78, 0.60),      // Follow curved Puma front bumper inward (v128 |y|=0.756).
+        (1.94, 0.25),      // Taper inside rounded nose (v126/v148 |y|=0.293).
     ];
 
     faces.drain(151..157);
@@ -659,7 +660,7 @@ fn trim_puma_undertray(
     let raw_v_max = 0.405;
     let x_min = anchors[0].0;
     let x_max = anchors[3].0;
-    let max_half_width = 0.84;
+    let max_half_width = 0.7625;
     for (section, (x, half_width)) in cross_sections.into_iter().enumerate() {
         let seg = anchors
             .windows(2)
