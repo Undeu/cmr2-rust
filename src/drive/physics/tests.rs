@@ -1676,7 +1676,7 @@ fn tarmac_metro_controls_bumps_braking_and_liftoff() {
     )
     .unwrap();
     base_axles.tarmac = vehicle.tarmac_suspension;
-    base_axles.wheel_widths = [0.225; 4];
+    base_axles.wheel_widths = [0.235; 4];
     base_axles.underbody = vehicle.underbody(&base_axles);
 
     let (flat_tarmac, _, _) = setup_on_surface(0.0, ASPHALT);

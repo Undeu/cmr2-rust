@@ -97,8 +97,8 @@
       1.15
     ],
     "aero_n_at_150_kmh": [
-      110,
-      180
+      75,
+      210
     ],
     "drag_area_m2": 0.84,
     "steering_compliance_scale": 0.86
@@ -107,12 +107,12 @@
     {
       "bump_mm": 116.0,
       "droop_mm": 58.0,
-      "spring_n_per_mm": 32.5,
+      "spring_n_per_mm": 34.5,
       "compression_n_s_per_m": 3400.0,
       "rebound_n_s_per_m": 5000.0,
-      "bar_diameter_mm": 22.0,
-      "camber_offset_deg": 0.95,
-      "toe_in_offset_deg": 0.05,
+      "bar_diameter_mm": 23.0,
+      "camber_offset_deg": 1.30,
+      "toe_in_offset_deg": -0.05,
       "damper": {
         "compression_knee_mps": 0.36,
         "rebound_knee_mps": 0.85,
@@ -128,12 +128,12 @@
     {
       "bump_mm": 118.0,
       "droop_mm": 58.0,
-      "spring_n_per_mm": 35.5,
+      "spring_n_per_mm": 32.5,
       "compression_n_s_per_m": 3700.0,
       "rebound_n_s_per_m": 5600.0,
       "bar_diameter_mm": 7.0,
-      "camber_offset_deg": 0.15,
-      "toe_in_offset_deg": 0.20,
+      "camber_offset_deg": -0.25,
+      "toe_in_offset_deg": 0.25,
       "damper": {
         "compression_knee_mps": 0.40,
         "rebound_knee_mps": 0.90,
