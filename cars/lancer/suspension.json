@@ -61,12 +61,12 @@
     "compression_n_s_per_m": 4250.0,
     "droop_mm": 125,
     "link_inboard_mm": [
-      -485.5,
+      -490.8,
       -9.4,
-      -82.8
+      -82.5
     ],
     "link_upright_mm": [
-      -111.0,
+      -119.5,
       -55.8,
       -142.6
     ],
