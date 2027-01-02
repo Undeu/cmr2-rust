@@ -930,6 +930,7 @@ mod cockpit_tests {
             ("206a5", true),
             ("6r4a5", false),
             ("esca5", false),
+            ("foca5", true),
             ("mina5", false),
             ("puma5", true),
             ("stra5", true),

@@ -12,6 +12,8 @@ use super::{
     BASE_FREQUENCY, EngineTransients,
     calibration::{
         DEFAULT_NOMINAL_RMS, ENGINE_FRONT_SPL_DB, EXHAUST_DAMAGE_MAX_BOOST_DB, EXHAUST_REAR_SPL_DB,
+        FOCUS_WRC_OVERRUN_PEAK_SPL_DB, FOCUS_WRC_SHIFT_POP_MAX_SPL_DB,
+        FOCUS_WRC_SHIFT_POP_MIN_SPL_DB,
         LANCER_EVO_OVERRUN_PEAK_SPL_DB, LANCER_EVO_SHIFT_POP_MAX_SPL_DB,
         LANCER_EVO_SHIFT_POP_MIN_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB,
         PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
@@ -341,7 +343,7 @@ impl EngineMixer {
                 // The game's 206, Subaru, Lancer, Cosworth, Metro and Focus turbo loop offsets are in bytes of mono PCM16
                 // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8; Lancer at 0x11f2a4 / 0x11f2dc;
                 // Cosworth at 0x11f2bc / 0x11f2f4; Metro index 9 at 0x21c0 / 0xb42 — unused for the NA 6R4;
-                // Focus at 0x11f2a0 / 0x11f2d8 — unused for the NA Escort).
+                // Focus at 0x11f2a0 / 0x11f2d8 (active for the turbo Focus WRC; unused for NA Escort/Puma).
                 let turbo = EnginePair::load(
                     entries,
                     &format!("ft-{sound}.wav"),
@@ -412,6 +414,15 @@ impl EngineMixer {
                 shift_pitch_jitter: true,
                 overrun_style: OverrunStyle::OrganicSubtleBursts,
                 overrun_flame_scale: 0.65,
+            }
+        } else if sound == "focus" {
+            BackfireProfile {
+                shift_min_spl_db: FOCUS_WRC_SHIFT_POP_MIN_SPL_DB,
+                shift_max_spl_db: FOCUS_WRC_SHIFT_POP_MAX_SPL_DB,
+                overrun_peak_spl_db: FOCUS_WRC_OVERRUN_PEAK_SPL_DB,
+                shift_pitch_jitter: true,
+                overrun_style: OverrunStyle::LegacyLoop,
+                overrun_flame_scale: 0.90,
             }
         } else {
             BackfireProfile::default()

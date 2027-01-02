@@ -91,6 +91,7 @@ $sdkCars = [ordered]@{
     '205'     = Join-Path $project 'cars/205'
     '206'     = $sdk206
     'escort'  = Join-Path $project 'cars/escort'
+    'focus'   = Join-Path $project 'cars/focus'
     'impreza' = Join-Path $project 'cars/impreza'
     'lancer'  = Join-Path $project 'cars/lancer'
     'metro'   = Join-Path $project 'cars/metro'

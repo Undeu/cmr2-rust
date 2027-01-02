@@ -10,6 +10,7 @@ pub(super) fn exhaust_tip_for_model(
         Some("206a1") => Some(("ap2dbodf", 72, &[[110, 109, 108], [108, 111, 110]])),
         Some("6r4a1") => Some(("a6rdbodf", 114, &[[164, 163, 162], [167, 166, 165]])),
         Some("esca1") => Some(("aesdbodf", 157, &[[151, 150, 149]])),
+        Some("foca1") => Some(("affdbodf", 73, &[[101, 100, 99]])),
         Some("mina1") => Some(("amcdbodf", 176, &[[208, 207, 206]])),
         Some("mita1") => Some(("amldbodf", 61, &[[99, 98, 97]])),
         Some("puma1") => Some(("afpdbodf", 44, &[[52, 51, 50]])),
@@ -33,6 +34,7 @@ pub(super) fn apply_node_quirks(
     let is_road_206 = road && exhaust_model == Some("206a1");
     let is_6r4a1 = exhaust_model == Some("6r4a1");
     let is_esca1 = exhaust_model == Some("esca1");
+    let is_foca1 = exhaust_model == Some("foca1");
     let is_mita1 = exhaust_model == Some("mita1");
     let is_puma1 = exhaust_model == Some("puma1");
     let is_siea1 = exhaust_model == Some("siea1");
@@ -64,6 +66,9 @@ pub(super) fn apply_node_quirks(
     }
     if is_esca1 && index == 8 {
         trim_escort_undertray(vertices, faces, materials)?;
+    }
+    if is_foca1 && index == 8 {
+        trim_focus_undertray(vertices, faces, materials)?;
     }
     if is_mita1 && index == 8 {
         trim_lancer_undertray(vertices, faces, materials)?;
@@ -502,6 +507,95 @@ fn trim_escort_undertray(
         let index = vertices.len();
         for y in [-half_width, half_width] {
             let u = u_min + (u_max - u_min) * ((y / max_half_width + 1.0) * 0.5);
+            vertices.push(Vertex {
+                position: [x, y, z],
+                normal: [slope / length, 0.0, -1.0 / length],
+                uv: [u, 1.0 - raw_v],
+            });
+        }
+        if section > 0 {
+            faces.extend([[index - 2, index - 1, index], [index - 1, index + 1, index]]);
+            materials.extend([floor_material, floor_material]);
+        }
+    }
+    Ok(())
+}
+
+fn trim_focus_undertray(
+    vertices: &mut Vec<Vertex>,
+    faces: &mut Vec<[usize; 3]>,
+    materials: &mut Vec<usize>,
+) -> Result<()> {
+    let floor = [
+        [169, 168, 167],
+        [170, 169, 167],
+        [172, 171, 169],
+        [170, 172, 169],
+        [168, 174, 173],
+        [167, 168, 173],
+    ];
+    if vertices.len() != 191 || faces.len() != 151 || faces.get(128..134) != Some(&floor) {
+        return Err("Fond plat de la Focus différent du modèle attendu".into());
+    }
+    let floor_material = materials[128];
+    if materials[128..134].iter().any(|&id| id != floor_material) {
+        return Err("Matériaux du fond plat Focus incohérents".into());
+    }
+
+    // Longitudinal anchors in C3D Z-up space: (x_fwd, z_up).
+    let anchors: [(f64, f64); 4] = [
+        (-1.9980, -0.3441),
+        (-1.0361, -0.5813),
+        (0.8829, -0.5812),
+        (2.0638, -0.5735),
+    ];
+    let cross_sections: [(f64, f64); 17] = [
+        (-1.9980, 0.58),
+        (-1.90, 0.68),
+        (-1.80, 0.77),
+        (-1.78, 0.54),     // Rear wheel recess (inner tire edge ~0.639 m).
+        (-1.424, 0.54),
+        (-1.06, 0.54),
+        (-1.0361, 0.8267), // Welded to node 8 sill (v20/v69).
+        (-0.6698, 0.7813), // v46/v90
+        (0.5140, 0.7908),  // v16/v65
+        (0.8829, 0.7908),  // v169/v170
+        (0.90, 0.50),      // Front wheel and steering clearance.
+        (1.239, 0.50),
+        (1.58, 0.50),
+        (1.62, 0.79),
+        (1.90, 0.71),
+        (2.00, 0.52),
+        (2.04, 0.24),
+    ];
+
+    faces.drain(128..134);
+    materials.drain(128..134);
+
+    // Map strictly into the 100%-opaque dark underbody band of affdbodf.dds
+    // (u in [0.02, 0.39], raw_v in [0.625, 0.715]; C3D uv.y = 1.0 - raw_v).
+    let u_min = 0.02;
+    let u_max = 0.39;
+    let raw_v_min = 0.625;
+    let raw_v_max = 0.715;
+    let x_min = anchors[0].0;
+    let x_max = anchors[3].0;
+    let max_half_width = 0.8267;
+    for (section, (x, half_width)) in cross_sections.into_iter().enumerate() {
+        let seg = anchors
+            .windows(2)
+            .find(|w| x <= w[1].0)
+            .unwrap_or(&anchors[2..4]);
+        let (a, b) = (seg[0], seg[1]);
+        let run = b.0 - a.0;
+        let slope = (b.1 - a.1) / run;
+        let z = a.1 + slope * (x - a.0);
+        let t_x = (x - x_min) / (x_max - x_min);
+        let u = u_min + (u_max - u_min) * t_x;
+        let length = slope.hypot(1.0);
+        let index = vertices.len();
+        for y in [-half_width, half_width] {
+            let raw_v = raw_v_min + (raw_v_max - raw_v_min) * ((y / max_half_width + 1.0) * 0.5);
             vertices.push(Vertex {
                 position: [x, y, z],
                 normal: [slope / length, 0.0, -1.0 / length],

@@ -1205,6 +1205,7 @@ impl Selection {
 
     pub fn vehicle_package(&self) -> Option<&'static str> {
         match CARS.get(self.car)?.0 {
+            "f2000" => Some("focus"),
             "strts" => Some("stratos"),
             "mini" => Some("mini"),
             "sub" => Some("impreza"),

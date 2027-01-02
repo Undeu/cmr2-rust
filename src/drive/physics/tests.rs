@@ -1657,6 +1657,282 @@ fn tarmac_escort_controls_bumps_braking_and_liftoff() {
 }
 
 #[test]
+fn tarmac_focus_controls_bumps_braking_and_liftoff() {
+    use super::super::{
+        Stage,
+        terrain::{ASPHALT, GRAVEL_ROAD_A},
+        vehicle::Vehicle,
+    };
+
+    let vehicle: Vehicle =
+        serde_json::from_str(include_str!("../../../cars/focus/car.json")).unwrap();
+    let centers = vehicle.wheel_centers_m.unwrap().map(Vec3::from_array);
+    let [fr, rr] = vehicle.chassis.wheel_radius_m;
+    let mut base_axles = Axles::from_config(
+        centers,
+        [fr, fr, rr, rr],
+        vehicle.chassis,
+        include_str!("../../../cars/focus/suspension.json"),
+    )
+    .unwrap();
+    base_axles.tarmac = vehicle.tarmac_suspension;
+    base_axles.wheel_widths = [0.225; 4];
+    base_axles.underbody = vehicle.underbody(&base_axles);
+
+    let (flat_tarmac, _, _) = setup_on_surface(0.0, ASPHALT);
+    let (flat_gravel, _, _) = setup_on_surface(0.0, GRAVEL_ROAD_A);
+    let rows = [
+        (-10.0, 0.0),
+        (4.0, 0.0),
+        (4.65, 0.035),
+        (5.3, 0.0),
+        (6.1, 0.0),
+        (6.75, 0.035),
+        (7.4, 0.0),
+        (60.0, 0.0),
+    ];
+    let bumps_tarmac = Terrain::new(CollisionMesh {
+        vertices: rows
+            .into_iter()
+            .flat_map(|(z, height)| [[-5.0, height, z], [5.0, height, z]])
+            .collect(),
+        surfaces: [(
+            ASPHALT,
+            (0..rows.len() - 1)
+                .flat_map(|row| {
+                    let a = row * 2;
+                    [[a, a + 1, a + 2], [a + 2, a + 1, a + 3]]
+                })
+                .collect(),
+        )]
+        .into(),
+    });
+
+    let prepare = |settings: CarSetup, terrain: &Terrain, speed: f32| {
+        let mut axles = base_axles;
+        axles.apply_suspension_setup(settings);
+        let ground = terrain.ground(Vec2::ZERO, 0.0).unwrap();
+        let mut car = Car::at_start_with_setup(
+            Vec3::ZERO,
+            0.0,
+            ground,
+            axles,
+            settings,
+            vehicle.powertrain(settings),
+        );
+        car.set_rolling_velocity(Vec2::Y * speed, axles);
+        (car, axles)
+    };
+
+    for (label, setup, max_unloaded) in [
+        (
+            "France stock (-24mm)",
+            Stage::FRANCE.default_car_setup(Some("focus"), Tires::DryTarmac),
+            14usize,
+        ),
+        (
+            "France low (-44mm)",
+            CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true),
+            18usize,
+        ),
+    ] {
+        // 1. Double 35mm bump at 25 m/s (90 km/h), 120 ticks.
+        let (mut bump_car, bump_axles) = prepare(setup, &bumps_tarmac, 25.0);
+        let mut unloaded = [0usize; 4];
+        let mut max_pitch_rate = 0.0_f32;
+        for _ in 0..120 {
+            run(&mut bump_car, Controls::default(), &bumps_tarmac, bump_axles, 1);
+            assert_eq!(bump_car.underbody_loads, [0.0; 3], "{label}");
+            max_pitch_rate = max_pitch_rate.max(bump_car.angular_speed.x.abs().to_degrees());
+            for (lost, contact) in unloaded.iter_mut().zip(bump_car.suspension_contacts) {
+                *lost += usize::from(contact.tire_load < 50.0);
+                assert!(contact.hard_limit_force.abs() < 1.0, "{label}");
+            }
+        }
+        println!(
+            "Focus {label} bumps: unloaded={unloaded:?}, max|pitch_rate|={max_pitch_rate:.1}°/s"
+        );
+        assert!(
+            unloaded.into_iter().all(|ticks| ticks <= max_unloaded),
+            "{label}: unloaded={unloaded:?} (limit {max_unloaded})"
+        );
+        assert!(
+            max_pitch_rate < 16.0,
+            "{label}: pitch rate {max_pitch_rate:.1}°/s"
+        );
+
+        // 2. Trail braking (brake 0.60, steer 0.10, 24 m/s, 90 ticks).
+        let (mut brk_car, brk_axles) = prepare(setup, &flat_tarmac, 24.0);
+        let mut slip_peak = 0.0_f32;
+        let mut max_sa_f = 0.0_f32;
+        let mut max_sa_r = 0.0_f32;
+        let mut max_front_ns = 0.0_f32;
+        let mut max_rear_ns = 0.0_f32;
+        let trail_brake = Controls {
+            brake: 0.60,
+            steer: 0.10,
+            ..Controls::default()
+        };
+        for _ in 0..90 {
+            run(&mut brk_car, trail_brake, &flat_tarmac, brk_axles, 1);
+            let fwd = brk_car.forward();
+            let right = vec2(fwd.y, -fwd.x);
+            let slip_deg = brk_car
+                .horizontal_velocity()
+                .dot(right)
+                .atan2(brk_car.horizontal_velocity().dot(fwd).max(1.0))
+                .to_degrees()
+                .abs();
+            slip_peak = slip_peak.max(slip_deg);
+            let sa_f = 0.5
+                * (brk_car.suspension_contacts[0].tire.slip_angle.abs()
+                    + brk_car.suspension_contacts[1].tire.slip_angle.abs())
+                    .to_degrees();
+            let sa_r = 0.5
+                * (brk_car.suspension_contacts[2].tire.slip_angle.abs()
+                    + brk_car.suspension_contacts[3].tire.slip_angle.abs())
+                    .to_degrees();
+            max_sa_f = max_sa_f.max(sa_f);
+            max_sa_r = max_sa_r.max(sa_r);
+            max_front_ns = max_front_ns.max(
+                brk_car.suspension_contacts[0]
+                    .tire
+                    .normalized_slip
+                    .max(brk_car.suspension_contacts[1].tire.normalized_slip),
+            );
+            max_rear_ns = max_rear_ns.max(
+                brk_car.suspension_contacts[2]
+                    .tire
+                    .normalized_slip
+                    .max(brk_car.suspension_contacts[3].tire.normalized_slip),
+            );
+        }
+        println!(
+            "Focus {label} trail-brake: slip_peak={slip_peak:.2}°, max_sa F={max_sa_f:.2}° R={max_sa_r:.2}°, norm_slip F={max_front_ns:.2} R={max_rear_ns:.2}"
+        );
+        assert!(slip_peak < 10.0, "{label}: trail-brake slip {slip_peak:.2}°");
+        assert!(
+            max_sa_r <= max_sa_f + 2.5,
+            "{label}: rear stepped out on braking: SA_R={max_sa_r:.2}° vs SA_F={max_sa_f:.2}°"
+        );
+        assert!(
+            max_rear_ns < 0.85,
+            "{label}: rear approached lockup on trail-brake: R={max_rear_ns:.2} (F={max_front_ns:.2})"
+        );
+
+        // 3. Slalom + lift-off recovery (24 m/s).
+        let (mut slalom_car, slalom_axles) = prepare(setup, &flat_tarmac, 24.0);
+        let mut max_roll = 0.0_f32;
+        let mut max_slip = 0.0_f32;
+        for tick in 0..240 {
+            let input = if tick < 45 {
+                Controls {
+                    accelerate: 0.50,
+                    steer: 0.22,
+                    ..Controls::default()
+                }
+            } else if tick < 95 {
+                Controls {
+                    steer: -0.22,
+                    ..Controls::default()
+                }
+            } else {
+                Controls::default()
+            };
+            run(&mut slalom_car, input, &flat_tarmac, slalom_axles, 1);
+            max_roll = max_roll.max(slalom_car.roll.abs().to_degrees());
+            let fwd = slalom_car.forward();
+            let right = vec2(fwd.y, -fwd.x);
+            let slip_deg = slalom_car
+                .horizontal_velocity()
+                .dot(right)
+                .atan2(slalom_car.horizontal_velocity().dot(fwd).max(1.0))
+                .to_degrees()
+                .abs();
+            max_slip = max_slip.max(slip_deg);
+        }
+        let settled_yaw = slalom_car.angular_speed.y.abs();
+        println!(
+            "Focus {label} slalom: max_roll={max_roll:.2}°, max_slip={max_slip:.2}°, settled_yaw={settled_yaw:.3} rad/s"
+        );
+        assert!(max_roll < 4.5, "{label}: roll {max_roll:.2}°");
+        assert!(max_slip < 12.0, "{label}: slalom slip {max_slip:.2}°");
+        assert!(settled_yaw < 0.25, "{label}: settled_yaw {settled_yaw:.3}");
+
+        // 4. Throttle-on exit (AWD throttle 0.80, steer 0.20, 20 m/s, 120 ticks).
+        let (mut exit_car, exit_axles) = prepare(setup, &flat_tarmac, 20.0);
+        let mut exit_slip = 0.0_f32;
+        for _ in 0..120 {
+            run(
+                &mut exit_car,
+                Controls {
+                    accelerate: 0.80,
+                    steer: 0.20,
+                    ..Controls::default()
+                },
+                &flat_tarmac,
+                exit_axles,
+                1,
+            );
+            let fwd = exit_car.forward();
+            let right = vec2(fwd.y, -fwd.x);
+            let slip_deg = exit_car
+                .horizontal_velocity()
+                .dot(right)
+                .atan2(exit_car.horizontal_velocity().dot(fwd).max(1.0))
+                .to_degrees()
+                .abs();
+            exit_slip = exit_slip.max(slip_deg);
+        }
+        println!("Focus {label} exit: max_slip={exit_slip:.2}°");
+        assert!(exit_slip < 16.0, "{label}: exit slip {exit_slip:.2}°");
+    }
+
+    // 5. Gravel neutral slalom + lift-off recovery (suspension=5, DryGravel, 24 m/s).
+    let gravel_setup = CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false);
+    let (mut gravel_car, gravel_axles) = prepare(gravel_setup, &flat_gravel, 24.0);
+    let mut gravel_max_slip = 0.0_f32;
+    for tick in 0..240 {
+        let input = if tick < 45 {
+            Controls {
+                accelerate: 0.50,
+                steer: 0.22,
+                ..Controls::default()
+            }
+        } else if tick < 95 {
+            Controls {
+                steer: -0.22,
+                ..Controls::default()
+            }
+        } else {
+            Controls::default()
+        };
+        run(&mut gravel_car, input, &flat_gravel, gravel_axles, 1);
+        let fwd = gravel_car.forward();
+        let right = vec2(fwd.y, -fwd.x);
+        let slip_deg = gravel_car
+            .horizontal_velocity()
+            .dot(right)
+            .atan2(gravel_car.horizontal_velocity().dot(fwd).max(1.0))
+            .to_degrees()
+            .abs();
+        gravel_max_slip = gravel_max_slip.max(slip_deg);
+    }
+    let gravel_settled_yaw = gravel_car.angular_speed.y.abs();
+    println!(
+        "Focus Gravel neutral slalom: max_slip={gravel_max_slip:.2}°, settled_yaw={gravel_settled_yaw:.3} rad/s"
+    );
+    assert!(
+        gravel_max_slip < 22.0,
+        "Gravel slalom slip {gravel_max_slip:.2}°"
+    );
+    assert!(
+        gravel_settled_yaw < 0.50,
+        "Gravel settled_yaw {gravel_settled_yaw:.3}"
+    );
+}
+
+#[test]
 fn tarmac_puma_controls_bumps_braking_and_liftoff() {
     use super::super::{
         Stage,

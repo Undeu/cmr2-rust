@@ -858,6 +858,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for dir in [
             root.join("cars/205"),
+            root.join("cars/focus"),
             root.join("cars/lancer"),
             root.join("cars/mini"),
             root.join("cars/stratos"),
@@ -1185,6 +1186,7 @@ mod tests {
         for car_path in [
             root.join("cars/205/car.json"),
             root.join("cars/escort/car.json"),
+            root.join("cars/focus/car.json"),
             root.join("cars/lancer/car.json"),
             root.join("cars/metro/car.json"),
             root.join("cars/mini/car.json"),
@@ -1205,6 +1207,7 @@ mod tests {
         for susp_path in [
             root.join("cars/205/suspension.json"),
             root.join("cars/escort/suspension.json"),
+            root.join("cars/focus/suspension.json"),
             root.join("cars/lancer/suspension.json"),
             root.join("cars/metro/suspension.json"),
             root.join("cars/mini/suspension.json"),
@@ -1419,6 +1422,34 @@ mod tests {
         assert!(tarmac_pt.spec().centre_differential.is_none());
         assert!((tarmac_pt.front_setup_shares()[0] - 1.0).abs() < 1e-6);
         assert!((tarmac_pt.front_setup_shares()[1] - 0.76).abs() < 1e-6);
+    }
+
+    #[test]
+    fn focus_selects_gravel_and_tarmac_transmissions_and_diffs() {
+        let focus: Vehicle =
+            serde_json::from_str(include_str!("../../cars/focus/car.json")).unwrap();
+        focus.validate().unwrap();
+        assert_eq!(
+            focus.drive_layout(),
+            super::super::powertrain::DriveLayout::Awd
+        );
+        assert!(focus.engine.turbo);
+
+        let gravel_pt = focus.powertrain(CarSetup::default());
+        assert_eq!(gravel_pt.spec().gear_count, 6);
+        assert!((gravel_pt.spec().final_drive - 5.55).abs() < 1e-6);
+        assert!((gravel_pt.spec().gears[0] - 3.077).abs() < 1e-6);
+        assert!(gravel_pt.spec().centre_differential.is_some());
+        assert!((gravel_pt.front_setup_shares()[0] - 0.50).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[1] - 0.61).abs() < 1e-6);
+
+        let tarmac_pt = focus.powertrain(CarSetup::france());
+        assert_eq!(tarmac_pt.spec().gear_count, 6);
+        assert!((tarmac_pt.spec().final_drive - 6.25).abs() < 1e-6);
+        assert!((tarmac_pt.spec().gears[0] - 2.923).abs() < 1e-6);
+        assert!(tarmac_pt.spec().centre_differential.is_some());
+        assert!((tarmac_pt.front_setup_shares()[0] - 0.50).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.65).abs() < 1e-6);
     }
 
     #[test]

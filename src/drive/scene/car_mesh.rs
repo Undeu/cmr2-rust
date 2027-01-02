@@ -1514,6 +1514,8 @@ mod direct_c3d_tests {
     fn alpha_for_material_detects_generic_pc_glass_suffixes() {
         assert_eq!(alpha_for_material(Some("afoglidf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("afoglodf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("affglidf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("affglodf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("afpgladf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("afpglidf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("ap2glidf")), Alpha::Glass);
