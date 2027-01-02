@@ -1032,6 +1032,11 @@ impl Exhaust {
                 }
             }
         }
+        if als.enabled {
+            // Quiet continuous Prodrive combustor/bypass sustain between audible micro-bursts.
+            let sustain_rate = (1.8 + 1.4 * rpm_frac) * (0.45 + 0.55 * self.overrun_energy);
+            step.als_impulse += sustain_rate * STEP;
+        }
         step
     }
 
@@ -1792,7 +1797,8 @@ mod tests {
 
         for seed_idx in 0..6_u64 {
             let mut ex = Exhaust::from_tracks_with_profile(tracks.clone(), BackfireProfile::subaru_impreza());
-            ex.rng = DEFAULT_RNG_SEED.wrapping_add(seed_idx * 0x9E37_79B9_7F4A_7C15 + 1);
+            ex.rng = DEFAULT_RNG_SEED
+                .wrapping_add(seed_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
             // Warm up on full throttle in 3rd gear.
             for _ in 0..80 {
                 let _ = ex.step_als(6_800.0, 7_500.0, 3, true, false, true, 0.90, als);
@@ -1872,12 +1878,12 @@ mod tests {
         for _ in 0..60 {
             let _ = ex.step_als(6_400.0, 7_500.0, 4, true, false, true, 0.85, als);
         }
-        // Coast in 4th until initial burst completes and enters InterBurstPause.
+        // Coast in 4th until initial burst completes, enters InterBurstPause, and energy decays.
         let mut paused = false;
-        for tick in 0..240 {
-            let rpm = 6_400.0 - 1_900.0 * (tick as f32 / 240.0);
+        for tick in 0..360 {
+            let rpm = 6_400.0 - 2_000.0 * (tick as f32 / 360.0);
             let _ = ex.step_als(rpm, 7_500.0, 4, false, false, true, 0.25, als);
-            if ex.overrun && ex.burst_phase == BurstPhase::InterBurstPause {
+            if ex.overrun && ex.burst_phase == BurstPhase::InterBurstPause && ex.overrun_energy < 0.50 {
                 paused = true;
                 break;
             }
