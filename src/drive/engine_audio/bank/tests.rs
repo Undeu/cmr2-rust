@@ -536,6 +536,76 @@ fn stratos_sound_bank_blends_all_three_rpm_layers_up_to_redline() -> Result<()> 
 }
 
 #[test]
+fn metro_sound_bank_blends_all_three_rpm_layers_up_to_9200_rpm() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/metro/sound");
+    let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
+    mixer.engine_idle_rpm = 1_300.0;
+    mixer.engine_redline_rpm = 9_200.0;
+    mixer.under_load = true;
+    mixer.fade_in = 1.0;
+
+    // Prelooped WAVs keep their exact sample count with restart == 0.0.
+    assert_eq!(mixer.slow.front.restart, 0.0);
+    assert_eq!(mixer.mid.front.restart, 0.0);
+    assert_eq!(mixer.turbo.front.restart, 0.0);
+
+    // Verify RMS stays smoothly bounded across 1300..9200 RPM with boost == 0.0 (N/A).
+    for rpm in [
+        1_300.0_f32,
+        2_200.0,
+        3_200.0,
+        4_200.0,
+        5_200.0,
+        6_200.0,
+        7_200.0,
+        8_200.0,
+        9_200.0,
+    ] {
+        mixer.rpm = rpm;
+        mixer.load = 1.0;
+        let mut sum_sq = 0.0_f64;
+        let frames = 2_048;
+        for _ in 0..frames {
+            let s = mixer.sample(rpm, 80.0, 0.0, 48_000.0, 1.0, false);
+            assert!(s.engine.is_finite() && s.exhaust.is_finite());
+            assert!(limit_peak(s.engine).abs() <= 1.0);
+            assert!(limit_peak(s.exhaust).abs() <= 1.0);
+            let mono = 0.5 * (s.engine + s.exhaust);
+            sum_sq += f64::from(mono * mono);
+        }
+        let rms = (sum_sq / frames as f64).sqrt() as f32;
+        assert!(rms > 0.02, "RMS trop faible à {rpm} tr/min : {rms}");
+    }
+
+    // Verify the top layer (`turbo`) is genuinely active at 9200 RPM even with boost == 0.0.
+    mixer.slow.front.pcm.samples = vec![0.0; mixer.slow.front.pcm.samples.len()].into();
+    mixer.slow.rear.pcm.samples = vec![0.0; mixer.slow.rear.pcm.samples.len()].into();
+    mixer.mid.front.pcm.samples = vec![0.0; mixer.mid.front.pcm.samples.len()].into();
+    mixer.mid.rear.pcm.samples = vec![0.0; mixer.mid.rear.pcm.samples.len()].into();
+    mixer.rpm = 9_200.0;
+    let top_peak = (0..1_024)
+        .map(|_| {
+            let s = mixer.sample(9_200.0, 140.0, 0.0, 48_000.0, 1.0, false);
+            s.engine.abs().max(s.exhaust.abs())
+        })
+        .fold(0.0_f32, f32::max);
+    assert!(top_peak > 0.15, "Couche top muette à 9200 tr/min : {top_peak}");
+
+    // Verify shift pop and limiter crack still work via ignition_crack().
+    let pop_peak = mixer.backfire[SHIFT_POP]
+        .samples
+        .iter()
+        .fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+    assert!(pop_peak > 0.10);
+    mixer.set_limiter(3);
+    let crack_peak = (0..1_600)
+        .map(|_| mixer.limiter_sample(48_000.0).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(crack_peak > 0.08);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requiert les données de l’installation PC"]
 fn stratos_sound_bank_loads_installed_whine_from_pc_archive() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
@@ -718,6 +788,13 @@ fn spl_coherence_across_all_four_bank_modes_at_5000_rpm_full_load() -> Result<()
         stratos.engine_idle_rpm = 1_050.0;
         stratos.engine_redline_rpm = 8_300.0;
         samples.push(("stratos", measure_bank_spl(&mut stratos, 5_000.0, 1.0, 4_096)));
+    }
+    let metro_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/metro/sound");
+    if metro_dir.is_dir() {
+        let mut metro = AudioSource::Folder(&metro_dir).load(Path::new("nonexistent"))?;
+        metro.engine_idle_rpm = 1_300.0;
+        metro.engine_redline_rpm = 9_200.0;
+        samples.push(("metro", measure_bank_spl(&mut metro, 5_000.0, 1.0, 4_096)));
     }
 
     for (name, (eng_spl, exh_spl)) in &samples {
