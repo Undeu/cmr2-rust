@@ -570,11 +570,15 @@ impl EngineMixer {
                     let u_tone = (h2 & 0xFFFF) as f32 / 65_535.0;
                     let gain_norm = f32::from(gain_byte) / 255.0;
                     let pitch = (0.86 + 0.08 * gain_norm + 0.20 * u_pitch).clamp(0.84, 1.18);
-                    let min_hz = 1_150.0 + 1_250.0 * gain_norm;
-                    let max_hz = 2_800.0 + 4_200.0 * gain_norm;
+                    let min_hz = 1_800.0 + 1_600.0 * gain_norm;
+                    let max_hz = 4_200.0 + 5_300.0 * gain_norm;
                     let lp_cutoff_hz = min_hz + (max_hz - min_hz) * u_tone;
-                    let gain = spl_to_linear(self.backfire_profile.overrun_peak_spl_db) * gain_norm;
                     let grain = decode_overrun_grain(idx);
+                    // Trim det2 slightly since it already carries 75% of its energy > 800 Hz.
+                    let grain_trim = if grain == 1 { 0.72 } else { 1.0 };
+                    let gain = spl_to_linear(self.backfire_profile.overrun_peak_spl_db)
+                        * gain_norm
+                        * grain_trim;
 
                     let slot = self
                         .overrun_voices
@@ -1170,7 +1174,15 @@ impl EngineMixer {
     }
 }
 
-fn slice_grain(pcm: &Pcm, start_s: f32, end_s: f32, attack_s: f32, release_s: f32) -> Pcm {
+fn slice_grain(
+    pcm: &Pcm,
+    start_s: f32,
+    end_s: f32,
+    attack_s: f32,
+    release_s: f32,
+    hp_hz: f32,
+    hi_boost: f32,
+) -> Pcm {
     let rate = pcm.rate.max(1.0);
     let len = pcm.samples.len();
     let fallback_end = len.min((0.14 * rate).round() as usize).max(1);
@@ -1184,6 +1196,22 @@ fn slice_grain(pcm: &Pcm, start_s: f32, end_s: f32, attack_s: f32, release_s: f3
     let peak = buf.iter().fold(0.0_f32, |acc, &v| acc.max(v.abs()));
     if peak < 0.01 {
         buf = pcm.samples[..fallback_end].to_vec();
+    }
+    if hp_hz > 0.0 {
+        let alpha = (std::f32::consts::TAU * hp_hz / rate).clamp(0.0, 1.0);
+        let mut lp = 0.0_f32;
+        for sample in &mut buf {
+            lp += (*sample - lp) * alpha;
+            *sample -= lp;
+        }
+    }
+    if hi_boost > 0.0 {
+        let alpha = (std::f32::consts::TAU * 950.0 / rate).clamp(0.0, 1.0);
+        let mut lp = 0.0_f32;
+        for sample in &mut buf {
+            lp += (*sample - lp) * alpha;
+            *sample += hi_boost * (*sample - lp);
+        }
     }
     let atk = ((attack_s * rate).round() as usize).min(buf.len());
     for (i, sample) in buf.iter_mut().take(atk).enumerate() {
@@ -1206,18 +1234,18 @@ fn slice_grain(pcm: &Pcm, start_s: f32, end_s: f32, attack_s: f32, release_s: f3
 
 fn extract_overrun_grains(backfire: &[Pcm; 5]) -> [Pcm; OVERRUN_GRAIN_COUNT] {
     [
-        // Grain 0: warm low boxer thump (det1)
-        slice_grain(&backfire[0], 0.000, 0.172, 0.004, 0.025),
-        // Grain 1: crisp dry snap (det2, trailing silence stripped)
-        slice_grain(&backfire[1], 0.010, 0.084, 0.002, 0.018),
+        // Grain 0: warm low boxer thump (det1), HPF + presence shelf to clear rumble
+        slice_grain(&backfire[0], 0.000, 0.172, 0.004, 0.025, 280.0, 2.5),
+        // Grain 1: crisp dry snap (det2, already 75% > 800 Hz, trailing silence stripped)
+        slice_grain(&backfire[1], 0.010, 0.084, 0.002, 0.018, 0.0, 0.0),
         // Grain 2: punchy mid-low thump (det3 transient 1)
-        slice_grain(&backfire[2], 0.000, 0.104, 0.003, 0.022),
+        slice_grain(&backfire[2], 0.000, 0.104, 0.003, 0.022, 260.0, 2.5),
         // Grain 3: soft hollow tail pop (det3 transient 2)
-        slice_grain(&backfire[2], 0.186, 0.322, 0.004, 0.028),
+        slice_grain(&backfire[2], 0.186, 0.322, 0.004, 0.028, 280.0, 2.5),
         // Grain 4: crisp mid crack (det4 main crack)
-        slice_grain(&backfire[3], 0.054, 0.186, 0.003, 0.025),
+        slice_grain(&backfire[3], 0.054, 0.186, 0.003, 0.025, 240.0, 2.0),
         // Grain 5: tiny muted burble puff (det4 initial puff)
-        slice_grain(&backfire[3], 0.000, 0.057, 0.003, 0.016),
+        slice_grain(&backfire[3], 0.000, 0.057, 0.003, 0.016, 260.0, 2.5),
     ]
 }
 

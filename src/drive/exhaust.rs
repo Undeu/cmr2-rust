@@ -88,7 +88,7 @@ impl BackfireProfile {
         Self {
             shift_min_spl_db: 117.0,
             shift_max_spl_db: 125.5,
-            overrun_peak_spl_db: 124.5,
+            overrun_peak_spl_db: 128.5,
             shift_pitch_jitter: true,
             overrun_style: OverrunStyle::OrganicSubtleBursts,
             overrun_flame_scale: 0.28,
@@ -1124,21 +1124,21 @@ impl Exhaust {
     }
 
     fn fire_subtle_pop(&mut self, rpm_frac: f32, als: ResolvedAntiLag) -> ExhaustStep {
-        let energy_fac = (0.55 + 0.45 * self.overrun_energy).clamp(0.45, 1.0);
-        let series_decay = 0.82_f32.powi(self.burst_count.min(3) as i32);
+        let energy_fac = (0.62 + 0.38 * self.overrun_energy).clamp(0.55, 1.0);
+        let series_decay = 0.86_f32.powi(self.burst_count.min(3) as i32);
         let intra_decay = if self.burst_pop_index == 0 {
-            0.90 + 0.10 * rand_unit(&mut self.rng)
+            0.92 + 0.08 * rand_unit(&mut self.rng)
         } else {
-            0.90_f32.powi(self.burst_pop_index as i32)
+            0.92_f32.powi(self.burst_pop_index as i32)
         };
         let u1 = rand_unit(&mut self.rng);
         let u2 = rand_unit(&mut self.rng);
-        let dyn_roll = 0.52 + 0.52 * (u1 * 0.60 + u2 * 0.40);
-        let raw_gain = (energy_fac * (0.75 + 0.25 * rpm_frac) * series_decay * intra_decay * dyn_roll)
-            .clamp(0.34, 1.0);
-        let gain_byte = (raw_gain * 255.0).round().clamp(88.0, 255.0) as u8;
+        let dyn_roll = 0.60 + 0.44 * (u1 * 0.60 + u2 * 0.40);
+        let raw_gain = (energy_fac * (0.80 + 0.20 * rpm_frac) * series_decay * intra_decay * dyn_roll)
+            .clamp(0.45, 1.0);
+        let gain_byte = (raw_gain * 255.0).round().clamp(115.0, 255.0) as u8;
 
-        let chosen = self.pick_subtle_grain(gain_byte >= 165);
+        let chosen = self.pick_subtle_grain(gain_byte >= 180);
         self.grain_history = [chosen as u8, self.grain_history[0]];
         self.sample = encode_overrun_grain(chosen);
         self.sequence = self.sequence.wrapping_add(1);
@@ -1904,10 +1904,10 @@ mod tests {
         let min_gain = all_gains.iter().copied().fold(f32::INFINITY, f32::min);
         let max_gain = all_gains.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let mean_gain = all_gains.iter().sum::<f32>() / all_gains.len().max(1) as f32;
-        assert!(mean_gain < 215.0, "expected subtle mean gain < 215, got {mean_gain:.1}");
+        assert!(mean_gain < 225.0, "expected subtle mean gain < 225, got {mean_gain:.1}");
         assert!(
-            max_gain - min_gain >= 35.0,
-            "expected dynamic spread >= 35, got {min_gain:.1}..{max_gain:.1}"
+            max_gain - min_gain >= 25.0,
+            "expected dynamic spread >= 25, got {min_gain:.1}..{max_gain:.1}"
         );
     }
 

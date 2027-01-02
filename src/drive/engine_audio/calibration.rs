@@ -52,8 +52,8 @@ pub(super) const PEUGEOT_206_SHIFT_POP_MAX_SPL_DB: f32 = 141.0;
 /// Crête de détonation au lever de pied sur la 206 WRC (~121 dB SPL à 1 m, -7 dB / 0.447x).
 pub(super) const PEUGEOT_206_OVERRUN_PEAK_SPL_DB: f32 = 121.0;
 
-/// Crête de détonation au lever de pied sur la Subaru Impreza WRC 2000 (~124.5 dB SPL à 1 m).
-pub(super) const SUBARU_IMPREZA_OVERRUN_PEAK_SPL_DB: f32 = 124.5;
+/// Crête de détonation au lever de pied sur la Subaru Impreza WRC 2000 (~128.5 dB SPL à 1 m).
+pub(super) const SUBARU_IMPREZA_OVERRUN_PEAK_SPL_DB: f32 = 128.5;
 
 /// Plage de crête de détonation au passage de rapport sur la Subaru Impreza WRC 2000 (~117 à 125.5 dB SPL à 1 m).
 pub(super) const SUBARU_IMPREZA_SHIFT_POP_MIN_SPL_DB: f32 = 117.0;

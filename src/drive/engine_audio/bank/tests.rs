@@ -948,7 +948,7 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
     let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
 
     assert_eq!(mixer.backfire_profile.overrun_style, OverrunStyle::OrganicSubtleBursts);
-    assert!((mixer.backfire_profile.overrun_peak_spl_db - 124.5).abs() < 1e-3);
+    assert!((mixer.backfire_profile.overrun_peak_spl_db - 128.5).abs() < 1e-3);
     for (gi, g) in mixer.overrun_grains.iter().enumerate() {
         assert!(!g.samples.is_empty(), "grain {gi} is empty");
         let dur_ms = g.samples.len() as f32 * 1000.0 / g.rate;
@@ -997,23 +997,38 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
     assert!(saw_polyphony, "expected 2 overlapping overrun grain voices");
     let peak_spl = linear_to_spl(peak);
     assert!(
-        peak_spl <= 126.5,
-        "Impreza overrun peak {peak_spl:.2} dB SPL exceeds subtle ceiling 126.5 dB"
+        peak_spl <= 131.5,
+        "Impreza overrun peak {peak_spl:.2} dB SPL exceeds subtle ceiling 131.5 dB"
     );
 
-    // Check typical subtle pop (gain_byte = 150) lands in the audible-yet-subtle 117.5..=121.5 dB band.
+    // Check typical subtle pop (gain_byte = 170 on G0) lands in 122.0..=126.5 dB SPL,
+    // and G1 (det2, already bright) is perceptually trimmed ~2.5-3.5 dB below G0.
     mixer.set_transients(EngineTransients {
         reset: 5,
         ..Default::default()
     });
-    mixer.set_exhaust((50 << 11) | (encode_overrun_grain(0) << 8) | 150, 0);
-    let typical_peak = (0..((sr * 0.20) as usize))
+    mixer.set_exhaust((50 << 11) | (encode_overrun_grain(0) << 8) | 170, 0);
+    let g0_peak = (0..((sr * 0.20) as usize))
         .map(|_| mixer.exhaust_sample(sr).abs())
         .fold(0.0_f32, f32::max);
-    let typical_spl = linear_to_spl(typical_peak);
+    let g0_spl = linear_to_spl(g0_peak);
     assert!(
-        (117.5..=121.5).contains(&typical_spl),
-        "Impreza typical subtle pop {typical_spl:.2} dB SPL outside 117.5..=121.5 dB"
+        (122.0..=126.5).contains(&g0_spl),
+        "Impreza typical subtle G0 pop {g0_spl:.2} dB SPL outside 122.0..=126.5 dB"
+    );
+    mixer.set_transients(EngineTransients {
+        reset: 6,
+        ..Default::default()
+    });
+    mixer.set_exhaust((50 << 11) | (encode_overrun_grain(1) << 8) | 170, 0);
+    let g1_peak = (0..((sr * 0.12) as usize))
+        .map(|_| mixer.exhaust_sample(sr).abs())
+        .fold(0.0_f32, f32::max);
+    let g1_spl = linear_to_spl(g1_peak);
+    let g_diff = g0_spl - g1_spl;
+    assert!(
+        (2.0..=4.0).contains(&g_diff),
+        "expected G1 trimmed 2.0..=4.0 dB below G0 (g0={g0_spl:.2}, g1={g1_spl:.2}, diff={g_diff:.2})"
     );
 
     // Check per-pop pitch & tone diversity across 16 sequences.
