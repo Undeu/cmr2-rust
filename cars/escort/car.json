@@ -70,11 +70,11 @@
     {
       "bump_mm": 114.0,
       "droop_mm": 58.0,
-      "spring_n_per_mm": 31.5,
+      "spring_n_per_mm": 34.0,
       "compression_n_s_per_m": 3150.0,
       "rebound_n_s_per_m": 4550.0,
-      "bar_diameter_mm": 16.4,
-      "camber_offset_deg": 0.15,
+      "bar_diameter_mm": 16.8,
+      "camber_offset_deg": 0.35,
       "toe_in_offset_deg": 0.06,
       "damper": {
         "compression_knee_mps": 0.32,
@@ -91,12 +91,12 @@
     {
       "bump_mm": 116.0,
       "droop_mm": 58.0,
-      "spring_n_per_mm": 27.0,
+      "spring_n_per_mm": 25.0,
       "compression_n_s_per_m": 2650.0,
       "rebound_n_s_per_m": 3800.0,
-      "bar_diameter_mm": 9.2,
-      "camber_offset_deg": -0.05,
-      "toe_in_offset_deg": 0.10,
+      "bar_diameter_mm": 8.4,
+      "camber_offset_deg": -0.25,
+      "toe_in_offset_deg": 0.20,
       "damper": {
         "compression_knee_mps": 0.40,
         "rebound_knee_mps": 0.82,
@@ -165,9 +165,9 @@
     "final_drive": 4.44
   },
   "tarmac_rear_differential": [
-    44.0,
+    42.0,
     0.28,
-    0.18
+    0.16
   ],
   "brake_torque_nm": 1650,
   "front_brake_share": 0.64,

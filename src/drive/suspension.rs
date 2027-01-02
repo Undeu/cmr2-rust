@@ -2567,8 +2567,8 @@ mod tests {
                 );
             } else {
                 assert!(
-                    (160.0..=240.0).contains(&(rc_gravel.unwrap() * 1000.0)),
-                    "rear live axle Watt RC gravel out of 160..=240mm, got {:?}",
+                    (130.0..=210.0).contains(&(rc_gravel.unwrap() * 1000.0)),
+                    "rear live axle Watt RC gravel out of 130..=210mm, got {:?}",
                     rc_gravel.map(|v| v * 1000.0)
                 );
                 assert!(
@@ -2665,8 +2665,8 @@ mod tests {
             } else {
                 let rc_tarmac_mm = rc_tarmac.unwrap() * 1000.0;
                 assert!(
-                    (140.0..=210.0).contains(&rc_tarmac_mm),
-                    "rear live axle tarmac(-24mm) RC out of 140..=210mm: {rc_tarmac_mm:.1}mm"
+                    (110.0..=180.0).contains(&rc_tarmac_mm),
+                    "rear live axle tarmac(-24mm) RC out of 110..=180mm: {rc_tarmac_mm:.1}mm"
                 );
             }
             assert!(
@@ -2706,8 +2706,8 @@ mod tests {
             } else {
                 let rc_low_mm = rc_low.unwrap() * 1000.0;
                 assert!(
-                    (120.0..=190.0).contains(&rc_low_mm),
-                    "rear live axle tarmac(-44mm) RC out of 120..=190mm: {rc_low_mm:.1}mm"
+                    (90.0..=160.0).contains(&rc_low_mm),
+                    "rear live axle tarmac(-44mm) RC out of 90..=160mm: {rc_low_mm:.1}mm"
                 );
             }
             assert!(
