@@ -27,7 +27,11 @@ use super::{
 };
 
 pub(in crate::drive::engine_audio) fn synthetic_bank(config: BankConfig) -> EngineMixer {
-    let wave: Vec<i16> = (0..1_600)
+    synthetic_bank_with_len(config, 1_600)
+}
+
+fn synthetic_bank_with_len(config: BankConfig, len: usize) -> EngineMixer {
+    let wave: Vec<i16> = (0..len)
         .map(|i| {
             let t = i as f32 / 1_600.0 * std::f32::consts::TAU * 8.0;
             (t.sin() * 16_000.0) as i16
@@ -816,7 +820,7 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
 
     let mut cfg = BankConfig::default();
     cfg.stem = Some("206".to_owned());
-    let mut mixer = synthetic_bank(cfg);
+    let mut mixer = synthetic_bank_with_len(cfg, 16_000);
     assert_eq!(
         mixer.backfire_profile.shift_min_spl_db,
         PEUGEOT_206_SHIFT_POP_MIN_SPL_DB
@@ -916,7 +920,7 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
             dsp.on_cut(profile);
             let mut m_cfg = BankConfig::default();
             m_cfg.stem = Some("206".to_owned());
-            let mut m = synthetic_bank(m_cfg);
+            let mut m = synthetic_bank_with_len(m_cfg, 16_000);
             m.set_exhaust((7 << 11) | ((SHIFT_POP as u32) << 8) | u32::from(gain_byte), 0);
             let mut peak = 0.0_f32;
             for _ in 0..2_600 {
