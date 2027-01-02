@@ -590,7 +590,7 @@ pub(super) fn build_cockpit_glass_parts(
     let mut ws_indices = Vec::new();
     let mut ws_tex_name: Option<String> = None;
     let mut ws_untextured = false;
-    let ws_gladf_tint = color_u8!(68, 102, 98, 42);
+    let ws_gladf_tint = color_u8!(48, 72, 70, 26);
 
     let mut sw_local = Vec::new();
     let mut sw_verts = Vec::new();
@@ -664,9 +664,10 @@ pub(super) fn build_cockpit_glass_parts(
                     let mut p = part.rest_positions[i];
                     p.z += 0.04;
                     if is_gladf {
+                        p.z += 0.04;
                         p.x += p.x.signum() * 0.04;
                         if p.y > beltline_y + 0.35 {
-                            p.y += 0.08;
+                            p.y += 0.06;
                         }
                         ws_local.push(p);
                         ws_verts.push(Vertex::new2(p, Vec2::ZERO, ws_gladf_tint));
