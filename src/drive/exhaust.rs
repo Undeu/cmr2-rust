@@ -83,6 +83,7 @@ impl Default for BackfireProfile {
 }
 
 impl BackfireProfile {
+    #[cfg(test)]
     pub(super) fn subaru_impreza() -> Self {
         Self {
             shift_min_spl_db: 117.0,
@@ -1138,26 +1139,19 @@ impl Exhaust {
     }
 
     fn pick_subtle_grain(&mut self, prefer_crisp: bool) -> usize {
-        const SOFT: [usize; 3] = [0, 3, 5];
         const CRISP: [usize; 3] = [1, 2, 4];
         let mut weights = [0u32; OVERRUN_GRAIN_COUNT];
         let mut total = 0u32;
         let crisp_w = if prefer_crisp { 65u32 } else { 30u32 };
         let soft_w = if prefer_crisp { 35u32 } else { 70u32 };
-        for g in 0..OVERRUN_GRAIN_COUNT {
+        for (g, slot) in weights.iter_mut().enumerate() {
             if u8::try_from(g).ok() == Some(self.grain_history[0])
                 || u8::try_from(g).ok() == Some(self.grain_history[1])
             {
                 continue;
             }
-            let w = if CRISP.contains(&g) {
-                crisp_w
-            } else if SOFT.contains(&g) {
-                soft_w
-            } else {
-                soft_w
-            };
-            weights[g] = w;
+            let w = if CRISP.contains(&g) { crisp_w } else { soft_w };
+            *slot = w;
             total += w;
         }
         if total == 0 {
