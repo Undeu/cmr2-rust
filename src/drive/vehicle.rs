@@ -1311,7 +1311,10 @@ mod tests {
         let sierra: Vehicle =
             serde_json::from_str(include_str!("../../cars/sierra/car.json")).unwrap();
         sierra.validate().unwrap();
-        assert_eq!(sierra.drive_layout(), super::powertrain::DriveLayout::Rwd);
+        assert_eq!(
+            sierra.drive_layout(),
+            super::super::powertrain::DriveLayout::Rwd
+        );
 
         let gravel_pt = sierra.powertrain(CarSetup::default());
         assert_eq!(gravel_pt.spec().gear_count, 5);
