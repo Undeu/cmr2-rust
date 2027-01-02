@@ -1850,16 +1850,6 @@ fn tarmac_metro_controls_bumps_braking_and_liftoff() {
                 .to_degrees()
                 .abs();
             max_slip = max_slip.max(slip_deg);
-            if matches!(tick, 44 | 94 | 120 | 150 | 180 | 210 | 239) {
-                println!(
-                    "  [slalom t={tick:3}] speed={:.1} steer={:.3} roll={:.2}° slip={:.2}° yaw={:.3} rad/s",
-                    slalom_car.horizontal_velocity().length(),
-                    slalom_car.steering,
-                    slalom_car.roll.to_degrees(),
-                    slip_deg,
-                    slalom_car.angular_speed.y
-                );
-            }
         }
         let settled_yaw = slalom_car.angular_speed.y.abs();
         println!(

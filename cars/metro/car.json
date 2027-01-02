@@ -229,7 +229,7 @@
   },
   "brake_torque_nm": 2450,
   "front_brake_share": 0.58,
-  "tarmac_front_brake_share": 0.65,
+  "tarmac_front_brake_share": 0.69,
   "handbrake_torque_nm": 1650,
   "underbody_clearance_m": 0.19
 }
