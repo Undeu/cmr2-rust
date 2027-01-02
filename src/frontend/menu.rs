@@ -1209,6 +1209,7 @@ impl Selection {
             "mini" => Some("mini"),
             "sub" => Some("impreza"),
             "lncer" => Some("lancer"),
+            "serra" => Some("sierra"),
             "205" => Some("205"),
             _ => None,
         }

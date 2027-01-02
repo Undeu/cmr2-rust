@@ -16,6 +16,8 @@ use super::{
         LANCER_EVO_SHIFT_POP_MIN_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB,
         PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
         PEUGEOT_206_SHIFT_POP_MAX_SPL_DB, PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
+        SIERRA_COSWORTH_OVERRUN_PEAK_SPL_DB, SIERRA_COSWORTH_SHIFT_POP_MAX_SPL_DB,
+        SIERRA_COSWORTH_SHIFT_POP_MIN_SPL_DB,
         SUBARU_IMPREZA_OVERRUN_PEAK_SPL_DB, SUBARU_IMPREZA_SHIFT_POP_MAX_SPL_DB,
         SUBARU_IMPREZA_SHIFT_POP_MIN_SPL_DB, TRANSMISSION_WHINE_SPL_DB, TURBO_CHATTER_SPL_DB,
         TURBO_SPOOL_SPL_DB, db_to_linear, nominal_spl_scale, spl_to_linear,
@@ -336,8 +338,9 @@ impl EngineMixer {
                     [0, 0],
                     prelooped,
                 )?;
-                // The game's 206, Subaru and Lancer turbo loop offsets are in bytes of mono PCM16
-                // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8; Lancer at 0x11f2a4 / 0x11f2dc).
+                // The game's 206, Subaru, Lancer and Cosworth turbo loop offsets are in bytes of mono PCM16
+                // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8; Lancer at 0x11f2a4 / 0x11f2dc;
+                // Cosworth at 0x11f2bc / 0x11f2f4).
                 let turbo = EnginePair::load(
                     entries,
                     &format!("ft-{sound}.wav"),
@@ -345,6 +348,7 @@ impl EngineMixer {
                     match sound {
                         "206" | "sub" => [0x5a08 / 2, 0x715a / 2],
                         "lancer" => [0x42d6 / 2, 0x4ec0 / 2],
+                        "cos" => [0x880 / 2, 0x5126 / 2],
                         _ => [0; 2],
                     },
                     prelooped,
@@ -396,6 +400,15 @@ impl EngineMixer {
                 shift_pitch_jitter: true,
                 overrun_style: OverrunStyle::ContinuousBed,
                 overrun_flame_scale: 1.0,
+            }
+        } else if sound == "cos" {
+            BackfireProfile {
+                shift_min_spl_db: SIERRA_COSWORTH_SHIFT_POP_MIN_SPL_DB,
+                shift_max_spl_db: SIERRA_COSWORTH_SHIFT_POP_MAX_SPL_DB,
+                overrun_peak_spl_db: SIERRA_COSWORTH_OVERRUN_PEAK_SPL_DB,
+                shift_pitch_jitter: true,
+                overrun_style: OverrunStyle::OrganicSubtleBursts,
+                overrun_flame_scale: 0.65,
             }
         } else {
             BackfireProfile::default()

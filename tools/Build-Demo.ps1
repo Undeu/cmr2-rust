@@ -93,6 +93,7 @@ $sdkCars = [ordered]@{
     'impreza' = Join-Path $project 'cars/impreza'
     'lancer'  = Join-Path $project 'cars/lancer'
     'mini'    = Join-Path $project 'cars/mini'
+    'sierra'  = Join-Path $project 'cars/sierra'
     'stratos' = Join-Path $project 'cars/stratos'
 }
 foreach ($carEntry in $sdkCars.GetEnumerator()) {

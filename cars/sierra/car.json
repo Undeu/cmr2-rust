@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "name": "Ford Sierra RS Cosworth",
+  "model": {
+    "type": "installed",
+    "stem": "siea1",
+    "wheels": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "hidden_nodes": [
+      13
+    ]
+  },
+  "wheel_variants": {
+    "texture_stem": "siea1",
+    "nodes": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "models": [
+      "siea1L",
+      "siea1S"
+    ]
+  },
+  "installed_sound": "cosworth",
+  "installed_exhaust": "sie",
+  "wheel_centers_m": [
+    [0.740, -0.367, 1.360],
+    [-0.740, -0.367, 1.360],
+    [0.740, -0.367, -1.260],
+    [-0.740, -0.367, -1.260]
+  ],
+  "body_offset_m": 0.06,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "cockpit_filter": {
+    "skip_nodes": [
+      5,
+      2,
+      3
+    ],
+    "skip_textures": [
+      "bltmir"
+    ],
+    "node_clip_rules": [
+      {
+        "node": 1,
+        "max_z": 1.05
+      },
+      {
+        "node": 4,
+        "abs_x_and_max_y": [
+          0.58,
+          0.40
+        ],
+        "min_y": 0.45
+      }
+    ]
+  },
+  "chassis": {
+    "mass_kg": 1130,
+    "front_weight_share": 0.54,
+    "unsprung_kg": [
+      34,
+      35
+    ],
+    "center_height_m": 0.45,
+    "inertia_kg_m2": [
+      1680,
+      1980,
+      535
+    ],
+    "wheel_radius_m": [
+      0.321,
+      0.321
+    ],
+    "wheel_inertia_kg_m2": [
+      1.16,
+      1.22
+    ],
+    "aero_n_at_150_kmh": [
+      95,
+      220
+    ],
+    "drag_area_m2": 0.70,
+    "steering_compliance_scale": 0.84
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 116.0,
+      "droop_mm": 58.0,
+      "spring_n_per_mm": 44.0,
+      "compression_n_s_per_m": 4400.0,
+      "rebound_n_s_per_m": 6400.0,
+      "bar_diameter_mm": 16.0,
+      "camber_offset_deg": 0.05,
+      "toe_in_offset_deg": 0.08,
+      "damper": {
+        "compression_knee_mps": 0.32,
+        "rebound_knee_mps": 0.72,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 21000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.5,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.5
+      }
+    },
+    {
+      "bump_mm": 118.0,
+      "droop_mm": 58.0,
+      "spring_n_per_mm": 47.0,
+      "compression_n_s_per_m": 4600.0,
+      "rebound_n_s_per_m": 6600.0,
+      "bar_diameter_mm": 12.8,
+      "camber_offset_deg": -0.25,
+      "toe_in_offset_deg": 0.05,
+      "damper": {
+        "compression_knee_mps": 0.42,
+        "rebound_knee_mps": 0.85,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 22000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.0,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 3.2
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1100,
+    "redline_rpm": 7800,
+    "inertia_kg_m2": 0.21,
+    "turbo": true,
+    "turbo_spool_s": 0.34,
+    "turbo_decay_s": 0.28,
+    "anti_lag": {
+      "mode": "recirc_bypass",
+      "engine_brake_reduction": 0.18,
+      "shift_pop_gain": 0.55
+    },
+    "torque_nm": [
+      [0, 0],
+      [1100, 115],
+      [2000, 165],
+      [2800, 235],
+      [3600, 355],
+      [4400, 435],
+      [5200, 445],
+      [6200, 385],
+      [7000, 338],
+      [7800, 285]
+    ]
+  },
+  "transmission": {
+    "layout": "rwd",
+    "gears": [
+      2.95,
+      1.98,
+      1.48,
+      1.18,
+      0.96,
+      0.0
+    ],
+    "gear_count": 5,
+    "reverse_ratio": -3.10,
+    "primary_ratio": 1.0,
+    "final_drive": 4.44,
+    "clutch_capacity_nm": 620,
+    "differential": [
+      [0, 0, 0],
+      [45, 0.28, 0.16]
+    ],
+    "shift_profile": {
+      "gearbox_type": "h_pattern_dog",
+      "shift_time_s": 0.145,
+      "reengage_time_s": 0.055
+    }
+  },
+  "tarmac_transmission": {
+    "gears": [
+      2.72,
+      1.90,
+      1.45,
+      1.17,
+      0.97,
+      0.0
+    ],
+    "final_drive": 4.63
+  },
+  "tarmac_rear_differential": [
+    55.0,
+    0.34,
+    0.18
+  ],
+  "brake_torque_nm": 2650,
+  "front_brake_share": 0.60,
+  "tarmac_front_brake_share": 0.65,
+  "handbrake_torque_nm": 1650,
+  "underbody_clearance_m": 0.20,
+  "exhaust_m": [-0.265, -0.400, -2.345]
+}

@@ -36,6 +36,7 @@ use super::*;
             (2, Some("lancer")),
             (4, Some("impreza")),
             (5, None),
+            (8, Some("sierra")),
             (9, Some("mini")),
             (11, Some("stratos")),
             (12, Some("205")),

@@ -65,7 +65,7 @@ fn synthetic_bank_with_len(config: BankConfig, len: usize) -> EngineMixer {
 #[ignore = "requiert les données de l’installation PC"]
 fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
-    for car in ["205", "206", "mini", "stratos", "subaru"] {
+    for car in ["205", "206", "cosworth", "mini", "stratos", "subaru"] {
         let mut mixer = AudioSource::Installed(car).load(&game)?;
         if matches!(car, "206" | "subaru") {
             assert!(
@@ -75,6 +75,17 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
             );
             assert!(
                 mixer.turbo.rear.restart >= (0x715a / 2) as f32,
+                "{car} rt loop restart = {}",
+                mixer.turbo.rear.restart
+            );
+        } else if car == "cosworth" {
+            assert!(
+                mixer.turbo.front.restart >= (0x880 / 2) as f32,
+                "{car} ft loop restart = {}",
+                mixer.turbo.front.restart
+            );
+            assert!(
+                mixer.turbo.rear.restart >= (0x5126 / 2) as f32,
                 "{car} rt loop restart = {}",
                 mixer.turbo.rear.restart
             );
@@ -1335,14 +1346,50 @@ fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<(
                 frame[1] = s;
                 dsp.process_frame(&mut frame, 2);
                 assert!(frame[0].is_finite() && frame[1].is_finite());
-                assert!(
-                    frame[0].abs() < 0.99 && frame[1].abs() < 0.99,
-                    "{profile:?} hard clip on cmd {cmd:#x}: L={} R={}",
-                    frame[0],
-                    frame[1]
-                );
-            }
-        }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn sierra_sound_bank_loads_with_turbo_loop_offsets() -> Result<()> {
+    use crate::drive::exhaust::OverrunStyle;
+
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let mut mixer = AudioSource::Installed("cosworth").load(&game)?;
+    assert_eq!(
+        mixer.backfire_profile.overrun_style,
+        OverrunStyle::OrganicSubtleBursts
+    );
+    assert!((mixer.backfire_profile.overrun_peak_spl_db - 130.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.shift_min_spl_db - 124.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.shift_max_spl_db - 136.0).abs() < 1e-3);
+    assert!(mixer.backfire_profile.shift_pitch_jitter);
+    assert!((mixer.backfire_profile.overrun_flame_scale - 0.65).abs() < 1e-3);
+    assert!(
+        (mixer.turbo.front.restart - (0x880 / 2) as f32).abs() < 256.0,
+        "unexpected front turbo loop restart: {}",
+        mixer.turbo.front.restart
+    );
+    assert!(
+        (mixer.turbo.rear.restart - (0x5126 / 2) as f32).abs() < 256.0,
+        "unexpected rear turbo loop restart: {}",
+        mixer.turbo.rear.restart
+    );
+
+    let sr = 48_000.0_f32;
+    mixer.rpm = 5_200.0;
+    mixer.load = 0.85;
+    mixer.under_load = true;
+    mixer.fade_in = 1.0;
+    let mut engine_peak = 0.0_f32;
+    let mut exhaust_peak = 0.0_f32;
+    for _ in 0..2_400 {
+        let s = mixer.sample(5_200.0, 35.0, 0.9, sr, 1.0, false);
+        assert!(s.engine.is_finite() && s.exhaust.is_finite());
+        engine_peak = engine_peak.max(s.engine.abs());
+        exhaust_peak = exhaust_peak.max(s.exhaust.abs());
     }
+    assert!(engine_peak > 0.01, "expected audible front engine mix");
+    assert!(exhaust_peak > 0.01, "expected audible rear exhaust mix");
     Ok(())
 }

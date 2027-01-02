@@ -66,6 +66,13 @@ pub(super) const LANCER_EVO_OVERRUN_PEAK_SPL_DB: f32 = 138.0;
 pub(super) const LANCER_EVO_SHIFT_POP_MIN_SPL_DB: f32 = 134.0;
 pub(super) const LANCER_EVO_SHIFT_POP_MAX_SPL_DB: f32 = 143.0;
 
+/// Crête de détonation au lever de pied sur la Ford Sierra RS Cosworth (~130 dB SPL à 1 m).
+pub(super) const SIERRA_COSWORTH_OVERRUN_PEAK_SPL_DB: f32 = 130.0;
+
+/// Plage de crête de détonation au passage de rapport sur la Ford Sierra RS Cosworth (~124 à 136 dB SPL à 1 m).
+pub(super) const SIERRA_COSWORTH_SHIFT_POP_MIN_SPL_DB: f32 = 124.0;
+pub(super) const SIERRA_COSWORTH_SHIFT_POP_MAX_SPL_DB: f32 = 136.0;
+
 /// Crête de détonation au départ lancé (~133 dB SPL à 1 m).
 pub(super) const LAUNCH_POP_PEAK_SPL_DB: f32 = 133.0;
 

@@ -1,0 +1,151 @@
+{
+  "basis": "Ford Sierra RS Cosworth (Group A 1987-1990, FR rear-wheel drive). MacPherson strut front and Motorsport 909 semi-trailing arm rear with anti-roll bars; hardpoints and rates are estimated, not factory measurements.",
+  "coordinates": "Offsets in mm from the neutral positive-X hub. X outward, Y up, Z forward. Mirror X on the opposite corner.",
+  "damper": {
+    "bump_rubber_n_per_mm2": 3.0,
+    "bump_rubber_window_mm": 24.0,
+    "compression_knee_mps": 0.85,
+    "hydraulic_knee_mps": 3.3,
+    "hydraulic_n_s_per_m": 28000.0,
+    "hydraulic_window_mm": 82.0,
+    "rebound_knee_mps": 1.65,
+    "top_out_n_per_mm2": 3.6,
+    "top_out_window_mm": 20.0
+  },
+  "front": {
+    "anti_roll": {
+      "bearing_mm": [
+        -280,
+        102,
+        -190
+      ],
+      "drop_link_arm_mm": [
+        -228,
+        -102,
+        -22
+      ],
+      "inner_diameter_mm": 0,
+      "lever_axis_mm": [
+        -228,
+        102,
+        -190
+      ],
+      "lever_tip_mm": [
+        -228,
+        102,
+        -35
+      ],
+      "outer_diameter_mm": 15.2,
+      "shear_modulus_gpa": 79,
+      "stiffness_scale": 1.25
+    },
+    "arm_pivots_mm": [
+      [
+        -445,
+        -68,
+        -130
+      ],
+      [
+        -445,
+        -50,
+        110
+      ]
+    ],
+    "ball_mm": [
+      -80,
+      -106,
+      0
+    ],
+    "bump_mm": 145,
+    "camber_deg": -1.50,
+    "compression_n_s_per_m": 3900.0,
+    "droop_mm": 120,
+    "link_inboard_mm": [
+      -488.0,
+      -10.0,
+      -82.0
+    ],
+    "link_upright_mm": [
+      -119.5,
+      -55.0,
+      -142.0
+    ],
+    "rack_half_stroke_mm": 76.0,
+    "rebound_n_s_per_m": 5200.0,
+    "spring_n_per_mm": 36.5,
+    "toe_in_deg": 0.0,
+    "top_mount_mm": [
+      -190,
+      442,
+      -54
+    ]
+  },
+  "rear": {
+    "anti_roll": {
+      "bearing_mm": [
+        -310,
+        24,
+        -180
+      ],
+      "drop_link_arm_mm": [
+        -240,
+        -85,
+        -20
+      ],
+      "inner_diameter_mm": 0,
+      "lever_axis_mm": [
+        -240,
+        24,
+        -180
+      ],
+      "lever_tip_mm": [
+        -240,
+        24,
+        -20
+      ],
+      "outer_diameter_mm": 11.4,
+      "shear_modulus_gpa": 79
+    },
+    "arm_pivots_mm": [
+      [
+        -480,
+        25,
+        305
+      ],
+      [
+        -135,
+        18,
+        385
+      ]
+    ],
+    "ball_mm": [
+      0,
+      0,
+      0
+    ],
+    "bump_mm": 145,
+    "camber_deg": -1.30,
+    "compression_n_s_per_m": 4050.0,
+    "droop_mm": 120,
+    "rack_half_stroke_mm": 0,
+    "rebound_n_s_per_m": 5350.0,
+    "spring_n_per_mm": 40.0,
+    "toe_in_deg": 0.25,
+    "top_mount_mm": [
+      -125,
+      360,
+      20
+    ],
+    "trailing_arm": {
+      "damper_arm_mm": [
+        -95,
+        -12,
+        42
+      ]
+    }
+  },
+  "steering": {
+    "linear_input_share": 0.66,
+    "response_per_s": 16.5
+  }
+}

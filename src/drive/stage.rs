@@ -354,6 +354,17 @@ impl Stage {
                     CarSetup::stock(Tires::DryGravel, -15, 5, 15, -1, false)
                 }
             },
+            Some("sierra") => match self.rally {
+                RallyCountry::France | RallyCountry::Italy => {
+                    CarSetup::stock(Tires::DryTarmac, -20, 10, 20, -1, true)
+                }
+                RallyCountry::Sweden => CarSetup::stock(Tires::Snow, -15, 4, 15, -1, false),
+                RallyCountry::Uk => CarSetup::stock(Tires::DryMud, -20, 5, 15, -1, false),
+                RallyCountry::Kenya => CarSetup::stock(Tires::DryGravel, -15, 3, 15, -1, false),
+                RallyCountry::Finland | RallyCountry::Greece | RallyCountry::Australia => {
+                    CarSetup::stock(Tires::DryGravel, -20, 5, 15, -1, false)
+                }
+            },
             Some("mini") => match self.rally {
                 RallyCountry::France | RallyCountry::Italy => {
                     CarSetup::stock(Tires::DryTarmac, -25, 5, 15, -1, false)
@@ -568,6 +579,7 @@ impl DriveData {
                         | Some("stratos")
                         | Some("impreza")
                         | Some("lancer")
+                        | Some("sierra")
                 )
             {
                 Stage::FRANCE

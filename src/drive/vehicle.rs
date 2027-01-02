@@ -1307,6 +1307,28 @@ mod tests {
     }
 
     #[test]
+    fn sierra_selects_gravel_and_tarmac_transmissions_and_diffs() {
+        let sierra: Vehicle =
+            serde_json::from_str(include_str!("../../cars/sierra/car.json")).unwrap();
+        sierra.validate().unwrap();
+        assert_eq!(sierra.drive_layout(), super::powertrain::DriveLayout::Rwd);
+
+        let gravel_pt = sierra.powertrain(CarSetup::default());
+        assert_eq!(gravel_pt.spec().gear_count, 5);
+        assert!((gravel_pt.spec().final_drive - 4.44).abs() < 1e-6);
+        assert!((gravel_pt.spec().gears[0] - 2.95).abs() < 1e-6);
+        assert!(gravel_pt.spec().centre_differential.is_none());
+        assert!((gravel_pt.front_setup_shares()[1] - 0.60).abs() < 1e-6);
+
+        let tarmac_pt = sierra.powertrain(CarSetup::france());
+        assert_eq!(tarmac_pt.spec().gear_count, 5);
+        assert!((tarmac_pt.spec().final_drive - 4.63).abs() < 1e-6);
+        assert!((tarmac_pt.spec().gears[0] - 2.72).abs() < 1e-6);
+        assert!(tarmac_pt.spec().centre_differential.is_none());
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.65).abs() < 1e-6);
+    }
+
+    #[test]
     fn resolve_root_follows_portable_priority_order() {
         let base = std::env::temp_dir().join(format!("cmr2-vehicle-root-test-{}", std::process::id()));
         let exe_dir = base.join("exe");
