@@ -190,7 +190,10 @@ impl EngineAudio {
             engine.engine_idle_rpm = idle_rpm;
             engine.engine_redline_rpm = redline_rpm;
             engine.rpm = idle_rpm;
-            *exhaust = Exhaust::from_tracks(engine.detonation_tracks());
+            *exhaust = Exhaust::from_tracks_with_profile(
+                engine.detonation_tracks(),
+                engine.backfire_profile(),
+            );
         }
         let path = game.join("Sounds/surface.bfl");
         let tires = match TireMixer::load(&path) {

@@ -17,6 +17,37 @@ pub(super) const PLAYBACK_HZ: f32 = 22_050.0;
 pub(super) const EXHAUST_TICK: f32 = 1.0 / 25.0;
 pub(super) const SHIFT_POP: usize = 4;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BackfireProfile {
+    pub shift_min_spl_db: f32,
+    pub shift_max_spl_db: f32,
+    pub overrun_peak_spl_db: f32,
+    pub shift_pitch_jitter: bool,
+}
+
+impl Default for BackfireProfile {
+    fn default() -> Self {
+        Self {
+            shift_min_spl_db: 131.0,
+            shift_max_spl_db: 131.0,
+            overrun_peak_spl_db: 128.0,
+            shift_pitch_jitter: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl BackfireProfile {
+    pub(super) fn peugeot_206() -> Self {
+        Self {
+            shift_min_spl_db: 121.0,
+            shift_max_spl_db: 141.0,
+            overrun_peak_spl_db: 121.0,
+            shift_pitch_jitter: true,
+        }
+    }
+}
+
 const FFT_SIZE: usize = 256;
 const FFT_HALF: usize = FFT_SIZE / 2;
 const HOP_SAMPLES: usize = 44; // ~2.0 ms at 22 050 Hz
@@ -320,6 +351,7 @@ fn roll_flame(intensity: f32, is_shift: bool, rng: &mut u64) -> u8 {
 
 pub(super) struct Exhaust {
     tracks: [DetonationTrack; 5],
+    profile: BackfireProfile,
     bank_norm: f32,
     overrun_gap_scale: f32,
     rng: u64,
@@ -330,6 +362,8 @@ pub(super) struct Exhaust {
     overrun_gap: f32,
     last_overrun_sample: u32,
     overrun_gain: u8,
+    shift_gain: u8,
+    shift_flame_intensity: f32,
     overrun_first_pop: bool,
     remaining: f32,
     sample: u32,
@@ -365,6 +399,13 @@ impl Exhaust {
     }
 
     pub fn from_tracks(tracks: [DetonationTrack; 5]) -> Self {
+        Self::from_tracks_with_profile(tracks, BackfireProfile::default())
+    }
+
+    pub fn from_tracks_with_profile(
+        tracks: [DetonationTrack; 5],
+        profile: BackfireProfile,
+    ) -> Self {
         let mut dur_sum = 0.0_f32;
         let mut dur_count = 0usize;
         for track in &tracks[..SHIFT_POP] {
@@ -395,6 +436,7 @@ impl Exhaust {
         };
         Self {
             tracks,
+            profile,
             bank_norm,
             overrun_gap_scale,
             rng: DEFAULT_RNG_SEED,
@@ -405,6 +447,8 @@ impl Exhaust {
             overrun_gap: 0.0,
             last_overrun_sample: u32::MAX,
             overrun_gain: 255,
+            shift_gain: 255,
+            shift_flame_intensity: 1.0,
             overrun_first_pop: false,
             remaining: 0.0,
             sample: 0,
@@ -427,8 +471,9 @@ impl Exhaust {
     pub fn reset(&mut self) {
         let sequence = self.sequence.wrapping_add(1);
         let chatter = self.chatter.wrapping_add(2) & !1;
+        let profile = self.profile;
         let tracks = std::mem::take(&mut self.tracks);
-        *self = Self::from_tracks(tracks);
+        *self = Self::from_tracks_with_profile(tracks, profile);
         self.sequence = sequence;
         self.chatter = chatter;
     }
@@ -514,12 +559,41 @@ impl Exhaust {
         }
     }
 
+    fn roll_shift_pop(&mut self, rpm: f32, redline_rpm: f32, boost: f32) -> (u8, f32) {
+        let span = self.profile.shift_max_spl_db - self.profile.shift_min_spl_db;
+        if span < 0.05 {
+            return (255, 1.0);
+        }
+        let r = (next_rand(&mut self.rng) % 10_000) as f32 / 10_000.0;
+        let u = if r < 0.18 {
+            (r / 0.18) * 0.40
+        } else if r < 0.65 {
+            0.40 + ((r - 0.18) / 0.47) * 0.425
+        } else {
+            0.825 + ((r - 0.65) / 0.35) * 0.175
+        };
+        let rpm_frac =
+            ((rpm - 0.45 * redline_rpm) / (0.45 * redline_rpm).max(1.0)).clamp(0.0, 1.0);
+        let drive_energy = (0.55 * boost.clamp(0.0, 1.0) + 0.45 * rpm_frac).clamp(0.0, 1.0);
+        let load_offset_db = -4.0 * (1.0 - drive_energy);
+        let target_db = (self.profile.shift_min_spl_db + u * span + load_offset_db)
+            .clamp(self.profile.shift_min_spl_db - 2.0, self.profile.shift_max_spl_db);
+        let linear_rel = 10.0_f32
+            .powf((target_db - self.profile.shift_max_spl_db) * 0.05)
+            .clamp(0.08, 1.0);
+        let gain_byte = (linear_rel * 255.0).round().clamp(20.0, 255.0) as u8;
+        let norm = ((target_db - self.profile.shift_min_spl_db) / span.max(1.0)).clamp(0.0, 1.0);
+        let flame_intensity = 0.22 + 0.78 * norm;
+        (gain_byte, flame_intensity)
+    }
+
     fn consume_voice_events(&mut self, shift_pop_gain: f32) -> ExhaustStep {
         let idx = (self.sample as usize).min(self.tracks.len() - 1);
         let is_shift = idx == SHIFT_POP;
         let audible = is_shift || self.gain > 0;
         let gain_norm = f32::from(self.gain) / 255.0;
         let bank_norm = self.bank_norm;
+        let shift_flame_intensity = self.shift_flame_intensity;
         let events = &self.tracks[idx].events;
         let mut max_flash = 0u8;
         let mut als_impulse = 0.0_f32;
@@ -528,7 +602,12 @@ impl Exhaust {
             let event = events[self.next_event];
             self.next_event += 1;
             if audible {
-                max_flash = max_flash.max(roll_flame(event.intensity, is_shift, &mut self.rng));
+                let flame_input = if is_shift {
+                    event.intensity * shift_flame_intensity
+                } else {
+                    event.intensity
+                };
+                max_flash = max_flash.max(roll_flame(flame_input, is_shift, &mut self.rng));
                 if is_shift {
                     als_impulse += event.intensity * shift_pop_gain;
                 } else {
@@ -584,7 +663,10 @@ impl Exhaust {
             self.overrun_first_pop = false;
             if turbo {
                 self.start_voice(SHIFT_POP);
-                self.gain = 255;
+                let (shift_gain, shift_flame) = self.roll_shift_pop(rpm, redline_rpm, boost);
+                self.shift_gain = shift_gain;
+                self.shift_flame_intensity = shift_flame;
+                self.gain = shift_gain;
                 if (self.chatter & 1 == 0) && (self.load_level > 0.05 || self.high_revs) {
                     self.chatter = (self.chatter & !1).wrapping_add(2) | 1;
                     self.chatter_played = true;
@@ -611,7 +693,11 @@ impl Exhaust {
             if self.sample != SHIFT_POP as u32 {
                 self.remaining = 0.0;
             }
-            self.gain = if self.remaining > 0.0 { 255 } else { 0 };
+            self.gain = if self.remaining > 0.0 {
+                self.shift_gain
+            } else {
+                0
+            };
             if throttle_open && !shifting {
                 self.load_level = (self.load_level + 0.35 * STEP / EXHAUST_TICK).min(1.0);
                 self.higher_gear |= gear >= 1;
@@ -1230,5 +1316,87 @@ mod tests {
         assert_eq!(tracks[SHIFT_POP].events.len(), 1);
         assert!(tracks[SHIFT_POP].events[0].time_s <= 0.020);
         Ok(())
+    }
+
+    #[test]
+    fn peugeot_206_shift_pops_have_wide_power_spread_and_higher_mean() {
+        use super::super::engine::EngineSpec;
+        let profile = BackfireProfile::peugeot_206();
+        let make_tracks = || {
+            std::array::from_fn(|_| DetonationTrack {
+                duration_s: 0.054,
+                events: vec![DetonationEvent {
+                    time_s: 0.0,
+                    intensity: 1.0,
+                }],
+            })
+        };
+        let als = EngineSpec::default().resolved_anti_lag();
+        let mut ex = Exhaust::from_tracks_with_profile(make_tracks(), profile);
+        let mut spls = Vec::with_capacity(400);
+        for _ in 0..400 {
+            ex.gear = 2;
+            let _ = ex.step_als(6_800.0, 7_650.0, 3, false, true, true, 0.95, als);
+            let rel = f32::from(ex.gain) / 255.0;
+            let spl = profile.shift_max_spl_db + 20.0 * rel.log10();
+            spls.push(spl);
+            ex.remaining = 0.0;
+            ex.sample = 0;
+        }
+        let min_spl = spls.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_spl = spls.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mean_spl = spls.iter().sum::<f32>() / spls.len() as f32;
+        let weak_count = spls.iter().filter(|&&v| v < 129.0).count();
+        let strong_count = spls.iter().filter(|&&v| v > 137.0).count();
+        assert!(min_spl <= 123.5, "min_spl={min_spl:.2} should drop <= 123.5 dB");
+        assert!(max_spl >= 139.5, "max_spl={max_spl:.2} should reach >= 139.5 dB");
+        assert!(
+            max_spl - min_spl >= 16.0,
+            "spread={:.2} should be >= 16.0 dB",
+            max_spl - min_spl
+        );
+        assert!(
+            mean_spl > 132.5,
+            "mean_spl={mean_spl:.2} should exceed 132.5 dB (old fixed 131.0 dB)"
+        );
+        assert!(weak_count >= 40, "expected >= 40 weak pops (<129 dB), got {weak_count}");
+        assert!(
+            strong_count >= 80,
+            "expected >= 80 strong pops (>137 dB), got {strong_count}"
+        );
+
+        let mut ex_low = Exhaust::from_tracks_with_profile(make_tracks(), profile);
+        let mut low_sum = 0.0_f32;
+        for _ in 0..400 {
+            ex_low.gear = 1;
+            let _ = ex_low.step_als(3_200.0, 7_650.0, 2, false, true, true, 0.15, als);
+            let rel = f32::from(ex_low.gain) / 255.0;
+            low_sum += profile.shift_max_spl_db + 20.0 * rel.log10();
+            ex_low.remaining = 0.0;
+            ex_low.sample = 0;
+        }
+        let low_mean = low_sum / 400.0;
+        assert!(
+            low_mean < mean_spl - 1.5,
+            "low-load mean ({low_mean:.2} dB) should be softer than full-load ({mean_spl:.2} dB)"
+        );
+    }
+
+    #[test]
+    fn exhaust_reset_preserves_backfire_profile() {
+        let profile = BackfireProfile::peugeot_206();
+        let mut ex = Exhaust::from_tracks_with_profile(
+            std::array::from_fn(|_| DetonationTrack {
+                duration_s: 0.054,
+                events: vec![DetonationEvent {
+                    time_s: 0.0,
+                    intensity: 1.0,
+                }],
+            }),
+            profile,
+        );
+        ex.reset();
+        assert_eq!(ex.profile, profile);
+        assert_eq!(ex.shift_gain, 255);
     }
 }

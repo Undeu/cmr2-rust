@@ -12,8 +12,10 @@ use super::{
     calibration::{
         BACKFIRE_OVERRUN_PEAK_SPL_DB, DEFAULT_NOMINAL_RMS, ENGINE_FRONT_SPL_DB,
         EXHAUST_DAMAGE_MAX_BOOST_DB, EXHAUST_REAR_SPL_DB, LAUNCH_POP_PEAK_SPL_DB,
-        LIMITER_CRACK_PEAK_SPL_DB, SHIFT_POP_PEAK_SPL_DB, TRANSMISSION_WHINE_SPL_DB,
-        TURBO_CHATTER_SPL_DB, TURBO_SPOOL_SPL_DB, db_to_linear, nominal_spl_scale, spl_to_linear,
+        LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
+        PEUGEOT_206_SHIFT_POP_MAX_SPL_DB, PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
+        SHIFT_POP_PEAK_SPL_DB, TRANSMISSION_WHINE_SPL_DB, TURBO_CHATTER_SPL_DB,
+        TURBO_SPOOL_SPL_DB, db_to_linear, nominal_spl_scale, spl_to_linear,
     },
     ramp, smoothstep,
     spatial::CarSound,
@@ -21,7 +23,7 @@ use super::{
 };
 use crate::drive::{
     engine::{IDLE_RPM, REDLINE_RPM},
-    exhaust::{DetonationTrack, PLAYBACK_HZ, SHIFT_POP, analyze_bank},
+    exhaust::{BackfireProfile, DetonationTrack, PLAYBACK_HZ, SHIFT_POP, analyze_bank},
 };
 use config::{BankConfig, BankMode, RpmLayerSpec};
 use multitrack::{CONTROL_BLOCK, MultitrackMix, RpmLayer, TurboSpool, sample_layer_stack};
@@ -149,10 +151,12 @@ pub(super) struct EngineMixer {
     whine: SampleLoop,
     chatter: Pcm,
     backfire: [Pcm; 5],
+    pub(super) backfire_profile: BackfireProfile,
     detonation: u32,
     detonation_cursor: f32,
     detonation_pitch: f32,
     detonation_env: f32,
+    shift_pop_gain: f32,
     chatter_command: u32,
     chatter_cursor: f32,
     chatter_env: f32,
@@ -339,6 +343,21 @@ impl EngineMixer {
         for pcm in &mut backfire {
             pcm.normalize_peak(1.0, 24.0);
         }
+        let backfire_profile = if sound == "206" {
+            BackfireProfile {
+                shift_min_spl_db: PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
+                shift_max_spl_db: PEUGEOT_206_SHIFT_POP_MAX_SPL_DB,
+                overrun_peak_spl_db: PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
+                shift_pitch_jitter: true,
+            }
+        } else {
+            BackfireProfile {
+                shift_min_spl_db: SHIFT_POP_PEAK_SPL_DB,
+                shift_max_spl_db: SHIFT_POP_PEAK_SPL_DB,
+                overrun_peak_spl_db: BACKFIRE_OVERRUN_PEAK_SPL_DB,
+                shift_pitch_jitter: false,
+            }
+        };
         let multitrack_norm = if config.mode == BankMode::Multitrack {
             let ref_mix = exterior_mix.as_ref().or(interior_mix.as_ref());
             if let Some(mix) = ref_mix {
@@ -380,10 +399,12 @@ impl EngineMixer {
             whine,
             chatter,
             backfire,
+            backfire_profile,
             detonation: 0,
             detonation_cursor: 0.0,
             detonation_pitch: 1.0,
             detonation_env: 0.0,
+            shift_pop_gain: 1.0,
             chatter_command: 0,
             chatter_cursor: 0.0,
             chatter_env: 0.0,
@@ -419,6 +440,10 @@ impl EngineMixer {
         analyze_bank(slices, PLAYBACK_HZ)
     }
 
+    pub(super) fn backfire_profile(&self) -> BackfireProfile {
+        self.backfire_profile
+    }
+
     pub(super) fn set_transients(&mut self, commands: EngineTransients) {
         if commands.reset != self.transient_reset {
             self.transient_reset = commands.reset;
@@ -426,6 +451,7 @@ impl EngineMixer {
             self.detonation_cursor = self.backfire[0].samples.len() as f32;
             self.detonation_pitch = 1.0;
             self.detonation_env = 0.0;
+            self.shift_pop_gain = 0.0;
             self.chatter_command = 0;
             self.chatter_cursor = self.chatter.samples.len() as f32;
             self.chatter_env = 0.0;
@@ -475,11 +501,21 @@ impl EngineMixer {
             let hash = seq.wrapping_mul(2_654_435_761) >> 16;
             let unit = (hash & 0xFFFF) as f32 / 65_535.0;
             let idx = ((detonation >> 8) & 7) as usize;
-            self.detonation_pitch = if idx == SHIFT_POP {
-                1.0
+            let gain_byte = detonation as u8;
+            if idx == SHIFT_POP {
+                self.shift_pop_gain = if gain_byte > 0 {
+                    f32::from(gain_byte) / 255.0
+                } else {
+                    1.0
+                };
+                self.detonation_pitch = if self.backfire_profile.shift_pitch_jitter {
+                    (1.06 - 0.16 * self.shift_pop_gain + (unit - 0.5) * 0.16).clamp(0.84, 1.16)
+                } else {
+                    1.0
+                };
             } else {
-                0.78 + 0.50 * unit
-            };
+                self.detonation_pitch = 0.78 + 0.50 * unit;
+            }
         }
         if chatter >> 1 != self.chatter_command >> 1 {
             self.chatter_cursor = 0.0;
@@ -932,20 +968,18 @@ impl EngineMixer {
         let pcm = &self.backfire[index];
         // Peak-normalized backfire samples scale directly to physical HDR SPL peaks.
         let gain = if index == SHIFT_POP {
-            spl_to_linear(SHIFT_POP_PEAK_SPL_DB)
+            spl_to_linear(self.backfire_profile.shift_max_spl_db) * self.shift_pop_gain
         } else {
-            spl_to_linear(BACKFIRE_OVERRUN_PEAK_SPL_DB) * f32::from(self.detonation as u8) / 255.0
+            spl_to_linear(self.backfire_profile.overrun_peak_spl_db)
+                * f32::from(self.detonation as u8)
+                / 255.0
         };
         if index == SHIFT_POP || (self.detonation as u8) > 0 {
             self.detonation_env = 1.0;
         } else {
             self.detonation_env = (self.detonation_env - 1.0 / (0.018 * sample_rate)).max(0.0);
         }
-        let pitch = if index == SHIFT_POP {
-            1.0
-        } else {
-            self.detonation_pitch
-        };
+        let pitch = self.detonation_pitch;
         if self.detonation_env > 0.0 {
             let s = pcm.at(self.detonation_cursor) * gain * self.detonation_env;
             self.detonation_cursor =

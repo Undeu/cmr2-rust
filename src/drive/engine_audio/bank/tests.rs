@@ -16,7 +16,8 @@ use super::{
         EngineTransients,
         calibration::{
             BACKFIRE_OVERRUN_PEAK_SPL_DB, ENGINE_FRONT_SPL_DB, EXHAUST_REAR_SPL_DB,
-            LAUNCH_POP_PEAK_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB, SHIFT_POP_PEAK_SPL_DB,
+            LAUNCH_POP_PEAK_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
+            PEUGEOT_206_SHIFT_POP_MAX_SPL_DB, PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
             TIRE_ASPHALT_MAX_SPL_DB, TIRE_SURFACE_MAX_SPL_DB, TURBO_CHATTER_SPL_DB,
             TURBO_SPOOL_SPL_DB, linear_to_spl, spl_to_linear,
         },
@@ -82,10 +83,12 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
             .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
             .unwrap();
         assert!((peak.abs() - 1.0).abs() < 1e-3, "{car} : {peak}");
-        mixer.set_exhaust(1 << 11 | (SHIFT_POP as u32) << 8, 0);
+        mixer.set_exhaust(1 << 11 | (SHIFT_POP as u32) << 8 | 255, 0);
         mixer.detonation_cursor = index as f32;
         assert!(
-            (mixer.exhaust_sample(48_000.0) - spl_to_linear(SHIFT_POP_PEAK_SPL_DB) * peak).abs()
+            (mixer.exhaust_sample(48_000.0)
+                - spl_to_linear(mixer.backfire_profile.shift_max_spl_db) * peak)
+                .abs()
                 < 1e-3
         );
         assert_eq!(mixer.limiter_sample(48_000.0), 0.0);
@@ -110,7 +113,7 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
 fn overrun_and_launch_play_the_boosted_rapid_pops() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
     let mut mixer = AudioSource::Installed("206").load(&game)?;
-    let overrun_gain = spl_to_linear(BACKFIRE_OVERRUN_PEAK_SPL_DB);
+    let overrun_gain = spl_to_linear(mixer.backfire_profile.overrun_peak_spl_db);
     mixer.set_exhaust(1 << 11 | 255, 0);
     for index in 0..mixer.backfire[0].samples.len() {
         let expected = mixer.backfire[0].samples[index] * overrun_gain;
@@ -805,4 +808,139 @@ fn impreza_turbo_spool_and_chatter_hit_physical_spl_on_engine_bus() -> Result<()
     assert_eq!(chatter_exh_max, 0.0, "chatter should be routed to engine bus, not exhaust");
 
     Ok(())
+}
+
+#[test]
+fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() {
+    use super::super::camera_dsp::{AudioCameraProfile, CameraDsp, MAX_CHANNELS};
+
+    let mut cfg = BankConfig::default();
+    cfg.stem = Some("206".to_owned());
+    let mut mixer = synthetic_bank(cfg);
+    assert_eq!(
+        mixer.backfire_profile.shift_min_spl_db,
+        PEUGEOT_206_SHIFT_POP_MIN_SPL_DB
+    );
+    assert_eq!(
+        mixer.backfire_profile.shift_max_spl_db,
+        PEUGEOT_206_SHIFT_POP_MAX_SPL_DB
+    );
+    assert_eq!(
+        mixer.backfire_profile.overrun_peak_spl_db,
+        PEUGEOT_206_OVERRUN_PEAK_SPL_DB
+    );
+    assert!(mixer.backfire_profile.shift_pitch_jitter);
+
+    // Overrun peak on the 206 must be less than half the legacy amplitude (-7 dB = 0.447x).
+    let expected_overrun = spl_to_linear(PEUGEOT_206_OVERRUN_PEAK_SPL_DB);
+    mixer.set_exhaust((1 << 11) | 255, 0);
+    let overrun_peak = (0..2_400)
+        .map(|_| mixer.exhaust_sample(PLAYBACK_HZ).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        overrun_peak < 0.50 * spl_to_linear(BACKFIRE_OVERRUN_PEAK_SPL_DB),
+        "206 overrun peak {overrun_peak:.3} should be < 0.5x legacy"
+    );
+    assert!(
+        (overrun_peak - expected_overrun).abs() < expected_overrun * 0.05,
+        "206 overrun peak {overrun_peak:.3} should match ~{expected_overrun:.3}"
+    );
+
+    // SHIFT_POP scales proportionally across weak (26), mid (81), and max (255) gain bytes.
+    let measure_shift_peak = |m: &mut EngineMixer, seq: u32, gain_byte: u8| -> (f32, f32) {
+        m.set_exhaust((seq << 11) | ((SHIFT_POP as u32) << 8) | u32::from(gain_byte), 0);
+        let pitch = m.detonation_pitch;
+        let peak = (0..2_600)
+            .map(|_| m.exhaust_sample(48_000.0).abs())
+            .fold(0.0_f32, f32::max);
+        (peak, pitch)
+    };
+    let (peak_low, _) = measure_shift_peak(&mut mixer, 2, 26);
+    let (peak_mid, _) = measure_shift_peak(&mut mixer, 3, 81);
+    let (peak_max, _) = measure_shift_peak(&mut mixer, 4, 255);
+    assert!(
+        (linear_to_spl(peak_low) - 121.2).abs() < 1.0,
+        "gain=26 SPL={:.2} dB (expected ~121.2 dB)",
+        linear_to_spl(peak_low)
+    );
+    assert!(
+        (linear_to_spl(peak_mid) - 131.0).abs() < 1.0,
+        "gain=81 SPL={:.2} dB (expected ~131.0 dB)",
+        linear_to_spl(peak_mid)
+    );
+    assert!(
+        (linear_to_spl(peak_max) - 141.0).abs() < 0.5,
+        "gain=255 SPL={:.2} dB (expected ~141.0 dB)",
+        linear_to_spl(peak_max)
+    );
+    assert!(peak_max > peak_mid * 2.5 && peak_mid > peak_low * 2.5);
+
+    // Dropping gain byte to 0 on the same sequence during the tail of a weak pop must not jump to 1.0.
+    mixer.set_exhaust((5 << 11) | ((SHIFT_POP as u32) << 8) | 26, 0);
+    for _ in 0..200 {
+        let _ = mixer.exhaust_sample(48_000.0);
+    }
+    mixer.set_exhaust((5 << 11) | ((SHIFT_POP as u32) << 8), 0);
+    let tail_peak = (0..2_600)
+        .map(|_| mixer.exhaust_sample(48_000.0).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        tail_peak <= peak_low * 1.05,
+        "weak shift-pop tail jumped to {tail_peak:.3} (expected <= {:.3})",
+        peak_low * 1.05
+    );
+
+    // Shift-pop pitch jitter varies across sequences and stays bounded in [0.84, 1.16].
+    let mut pitches = Vec::new();
+    for seq in 10..40 {
+        mixer.set_exhaust((seq << 11) | ((SHIFT_POP as u32) << 8) | 180, 0);
+        assert!(
+            (0.84..=1.16).contains(&mixer.detonation_pitch),
+            "pitch out of range: {}",
+            mixer.detonation_pitch
+        );
+        pitches.push(mixer.detonation_pitch);
+    }
+    let min_p = pitches.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_p = pitches.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(max_p - min_p > 0.08, "expected audible pitch variation, got {min_p:.3}..{max_p:.3}");
+
+    // CameraDsp safety: 141 dB SPL 206 impulse must never hard-clip or NaN and beats 121 dB clearly.
+    for profile in [
+        AudioCameraProfile::Exterior,
+        AudioCameraProfile::Cockpit,
+        AudioCameraProfile::ReplayTv,
+    ] {
+        let run_impulse = |gain_byte: u8| -> f32 {
+            let mut dsp = CameraDsp::new(48_000.0);
+            dsp.on_cut(profile);
+            let mut m_cfg = BankConfig::default();
+            m_cfg.stem = Some("206".to_owned());
+            let mut m = synthetic_bank(m_cfg);
+            m.set_exhaust((7 << 11) | ((SHIFT_POP as u32) << 8) | u32::from(gain_byte), 0);
+            let mut peak = 0.0_f32;
+            for _ in 0..2_600 {
+                let s = m.exhaust_sample(48_000.0);
+                let mut frame = [0.0_f32; MAX_CHANNELS];
+                frame[0] = s;
+                frame[1] = s;
+                dsp.process_frame(&mut frame, 2);
+                assert!(frame[0].is_finite() && frame[1].is_finite());
+                assert!(
+                    frame[0].abs() < 0.99 && frame[1].abs() < 0.99,
+                    "{profile:?}: hard clip at {}/{}",
+                    frame[0],
+                    frame[1]
+                );
+                peak = peak.max(frame[0].abs());
+            }
+            peak
+        };
+        let dsp_low = run_impulse(26);
+        let dsp_max = run_impulse(255);
+        assert!(
+            dsp_max > dsp_low * 1.15,
+            "{profile:?}: 141 dB ({dsp_max:.3}) should be clearly louder than 121 dB ({dsp_low:.3})"
+        );
+    }
 }

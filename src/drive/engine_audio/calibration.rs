@@ -45,6 +45,13 @@ pub(super) const BACKFIRE_OVERRUN_PEAK_SPL_DB: f32 = 128.0;
 /// Crête de détonation au passage de rapport (~131 dB SPL à 1 m).
 pub(super) const SHIFT_POP_PEAK_SPL_DB: f32 = 131.0;
 
+/// Plage de crête de détonation au passage de rapport sur la 206 WRC (~121 à 141 dB SPL à 1 m).
+pub(super) const PEUGEOT_206_SHIFT_POP_MIN_SPL_DB: f32 = 121.0;
+pub(super) const PEUGEOT_206_SHIFT_POP_MAX_SPL_DB: f32 = 141.0;
+
+/// Crête de détonation au lever de pied sur la 206 WRC (~121 dB SPL à 1 m, -7 dB / 0.447x).
+pub(super) const PEUGEOT_206_OVERRUN_PEAK_SPL_DB: f32 = 121.0;
+
 /// Crête de détonation au départ lancé (~133 dB SPL à 1 m).
 pub(super) const LAUNCH_POP_PEAK_SPL_DB: f32 = 133.0;
 
