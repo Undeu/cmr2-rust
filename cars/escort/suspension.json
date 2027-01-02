@@ -35,7 +35,7 @@
         98,
         -35
       ],
-      "outer_diameter_mm": 14.8,
+      "outer_diameter_mm": 14.2,
       "shear_modulus_gpa": 79,
       "stiffness_scale": 1.15
     },
@@ -103,7 +103,7 @@
         0,
         -10
       ],
-      "outer_diameter_mm": 8.8,
+      "outer_diameter_mm": 9.8,
       "shear_modulus_gpa": 79
     },
     "arm_pivots_mm": [
@@ -141,7 +141,8 @@
         -110,
         -15,
         18
-      ]
+      ],
+      "live_axle_rc_y_mm": -100.0
     }
   },
   "steering": {

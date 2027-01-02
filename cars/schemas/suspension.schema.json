@@ -73,7 +73,8 @@
       "additionalProperties": false,
       "required": ["damper_arm_mm"],
       "properties": {
-        "damper_arm_mm": { "$ref": "#/$defs/vec3" }
+        "damper_arm_mm": { "$ref": "#/$defs/vec3" },
+        "live_axle_rc_y_mm": { "type": ["number", "null"] }
       }
     },
     "rubber_cone": {

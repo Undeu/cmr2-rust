@@ -291,9 +291,10 @@ impl Car {
     }
 
     pub(in crate::drive) fn update_wheel_poses(&mut self, axles: Axles) {
+        let travel = self.wheels.map(|wheel| wheel.travel);
         self.wheel_poses = std::array::from_fn(|i| {
             let wheel = self.wheels[i];
-            let mut pose = axles.wheels[i].pose(wheel.travel, self.steering);
+            let mut pose = axles.wheel_pose(i, travel, self.steering);
             pose.offset += self.wheel_damage_offset(i);
             pose.rotation = self.wheel_damage_rotation(i) * pose.rotation;
             pose.rotation *= Quat::from_rotation_x(wheel.spin);
@@ -776,9 +777,8 @@ impl Car {
                 suspension.total -= delta;
             }
             let radius = strut.free_radius + tarmac_hard::RADIUS_GROWTH * wheel.spin_rate.abs();
-            let pose = strut.pose(wheel.travel, self.steering);
+            let (pose, jac) = axles.wheel_pose_and_jacobian(i, travel, self.steering);
             let damage_rot = self.wheel_damage_rotation(i);
-            let jac = strut.jacobian(wheel.travel, self.steering);
             let j_hub = body_rotation * jac.hub;
             let omega_q = body_rotation * (damage_rot * jac.upright_omega);
             let m_eff = (strut.setup.unsprung_mass * j_hub.length_squared()).max(1e-3);

@@ -56,6 +56,8 @@ pub(super) struct UpperArmData {
 #[serde(deny_unknown_fields)]
 pub(super) struct TrailingArmData {
     pub damper_arm_mm: [f32; 3],
+    #[serde(default)]
+    pub live_axle_rc_y_mm: Option<f32>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -216,7 +218,12 @@ impl Profile {
                     && b.lever_axis_mm[1..] == b.bearing_mm[1..]
             });
             let links_valid = match (a.trailing_arm, a.link_inboard_mm, a.link_upright_mm) {
-                (Some(arm), None, None) => arm.damper_arm_mm.into_iter().all(f32::is_finite),
+                (Some(arm), None, None) => {
+                    arm.damper_arm_mm.into_iter().all(f32::is_finite)
+                        && arm
+                            .live_axle_rc_y_mm
+                            .is_none_or(|y| y.is_finite() && (-350.0..=200.0).contains(&y))
+                }
                 (None, Some(inner), Some(outer)) => {
                     inner.into_iter().chain(outer).all(f32::is_finite)
                 }

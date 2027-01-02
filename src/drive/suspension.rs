@@ -554,8 +554,66 @@ impl Axles {
         -self.wheels[0].rack_travel * command
     }
 
+    pub fn wheel_pose(self, i: usize, travel: [f32; 4], steering: f32) -> WheelPose {
+        if i >= 2
+            && let Some(rc_y_offset) = self.wheels[i].live_axle_rc_y
+        {
+            let y_l = self.wheels[2].pose(travel[2], 0.0).offset.y;
+            let y_r = self.wheels[3].pose(travel[3], 0.0).offset.y;
+            let track = (self.wheels[2].hub.x - self.wheels[3].hub.x)
+                .abs()
+                .max(0.2);
+            let phi = (y_l - y_r).atan2(track);
+            let rc_y_local = rc_y_offset - 0.5 * (y_l + y_r);
+            let mut pose = self.wheels[i].pose(travel[i], 0.0);
+            pose.rotation = Quat::from_rotation_z(phi) * pose.rotation;
+            pose.offset.x += rc_y_local * phi.sin();
+            return pose;
+        }
+        self.wheels[i].pose(travel[i], steering)
+    }
+
+    pub fn wheel_pose_and_jacobian(
+        self,
+        i: usize,
+        travel: [f32; 4],
+        steering: f32,
+    ) -> (WheelPose, WheelJacobian) {
+        if i >= 2
+            && let Some(rc_y_offset) = self.wheels[i].live_axle_rc_y
+        {
+            let y_l = self.wheels[2].pose(travel[2], 0.0).offset.y;
+            let y_r = self.wheels[3].pose(travel[3], 0.0).offset.y;
+            let track = (self.wheels[2].hub.x - self.wheels[3].hub.x)
+                .abs()
+                .max(0.2);
+            let phi = (y_l - y_r).atan2(track);
+            let rc_y_local = rc_y_offset - 0.5 * (y_l + y_r);
+            let mut pose = self.wheels[i].pose(travel[i], 0.0);
+            pose.rotation = Quat::from_rotation_z(phi) * pose.rotation;
+            pose.offset.x += rc_y_local * phi.sin();
+            let mut jac = self.wheels[i].jacobian(travel[i], 0.0);
+            let dphi_dq = self.wheels[i].side * jac.hub.y / track;
+            jac.upright_omega.z += dphi_dq;
+            jac.hub.x += rc_y_local * dphi_dq;
+            return (pose, jac);
+        }
+        (
+            self.wheels[i].pose(travel[i], steering),
+            self.wheels[i].jacobian(travel[i], steering),
+        )
+    }
+
     /// Front-view projection above the line joining the two tyre contacts.
     pub fn roll_center_height(self, axle: usize, travel: [f32; 4]) -> Option<f32> {
+        if axle == 1
+            && let Some(rc_y_offset) = self.wheels[2].live_axle_rc_y
+        {
+            let y_l = self.wheels[2].pose(travel[2], 0.0).offset.y;
+            let y_r = self.wheels[3].pose(travel[3], 0.0).offset.y;
+            let height = self.wheels[2].static_radius() + rc_y_offset - 0.5 * (y_l + y_r);
+            return height.is_finite().then_some(height);
+        }
         let i = 2 * axle;
         let (left, left_swing) = self.wheels[i].front_view_swing(travel[i]);
         let (right, right_swing) = self.wheels[i + 1].front_view_swing(travel[i + 1]);
@@ -691,6 +749,7 @@ pub(super) struct Strut {
     upper_arm: Option<UpperArm>,
     inverted_arm: Option<InvertedArm>,
     trailing_damper: Option<Vec3>,
+    live_axle_rc_y: Option<f32>,
     rubber_cone: Option<RubberCone>,
 }
 
@@ -984,6 +1043,10 @@ impl Strut {
             )
         });
         let trailing_damper = data.trailing_arm.map(|arm| anchor(arm.damper_arm_mm));
+        let live_axle_rc_y = data
+            .trailing_arm
+            .and_then(|arm| arm.live_axle_rc_y_mm)
+            .map(|mm| mm * 0.001);
         let rubber_cone = data.rubber_cone.map(|cone| {
             let chassis = anchor(cone.chassis_mm);
             let attachment = anchor(cone.arm_mm);
@@ -1027,6 +1090,7 @@ impl Strut {
             upper_arm,
             inverted_arm,
             trailing_damper,
+            live_axle_rc_y,
             rubber_cone,
         };
         if let Some(arm) = inverted_arm {
@@ -2503,8 +2567,9 @@ mod tests {
                 );
             } else {
                 assert!(
-                    rc_gravel.is_none_or(|v| v.abs() < 0.005),
-                    "rear live axle modeled as pure transverse trailing_arm should have near-zero RC, got {rc_gravel:?}"
+                    (160.0..=240.0).contains(&(rc_gravel.unwrap() * 1000.0)),
+                    "rear live axle Watt RC gravel out of 160..=240mm, got {:?}",
+                    rc_gravel.map(|v| v * 1000.0)
                 );
                 assert!(
                     camber_span < 0.12,
@@ -2598,9 +2663,10 @@ mod tests {
                     "front tarmac(-24mm) RC should be > 45.0mm, got {rc_tarmac_mm:.1}mm"
                 );
             } else {
+                let rc_tarmac_mm = rc_tarmac.unwrap() * 1000.0;
                 assert!(
-                    rc_tarmac.is_none_or(|v| v.abs() < 0.005),
-                    "rear live axle tarmac(-24mm) RC out of range: {rc_tarmac:?}"
+                    (140.0..=210.0).contains(&rc_tarmac_mm),
+                    "rear live axle tarmac(-24mm) RC out of 140..=210mm: {rc_tarmac_mm:.1}mm"
                 );
             }
             assert!(
@@ -2638,14 +2704,29 @@ mod tests {
                     "front tarmac(-44mm) RC should be > 15.0mm, got {rc_low_mm:.1}mm"
                 );
             } else {
+                let rc_low_mm = rc_low.unwrap() * 1000.0;
                 assert!(
-                    rc_low.is_none_or(|v| v.abs() < 0.005),
-                    "rear live axle tarmac(-44mm) RC out of range: {rc_low:?}"
+                    (120.0..=190.0).contains(&rc_low_mm),
+                    "rear live axle tarmac(-44mm) RC out of 120..=190mm: {rc_low_mm:.1}mm"
                 );
             }
             assert!(
                 zero_spring > 100.0,
                 "axle {axle} tarmac(-44mm) spring unseated at 0mm travel: {zero_spring:.1}N"
+            );
+        }
+
+        // Verify live-axle roll coupling keeps both rear wheels tilted with the solid beam.
+        let roll_travel = [0.0, 0.0, 0.04, -0.04];
+        let expected_phi_deg = (0.08_f32).atan2(1.430).to_degrees();
+        for idx in [2, 3] {
+            let uncoupled = axles.wheels[idx].pose(roll_travel[idx], 0.0).rotation;
+            let coupled = axles.wheel_pose(idx, roll_travel, 0.0).rotation;
+            let (_, _, delta_roll) = (coupled * uncoupled.conjugate()).to_euler(EulerRot::YXZ);
+            assert!(
+                (delta_roll.to_degrees() - expected_phi_deg).abs() < 0.15,
+                "rear wheel {idx} live-axle roll angle {:.2}° != expected {expected_phi_deg:.2}°",
+                delta_roll.to_degrees()
             );
         }
     }
