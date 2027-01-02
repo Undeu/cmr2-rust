@@ -1112,19 +1112,20 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
 #[test]
 #[ignore = "requiert les données de l’installation PC"]
 fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<()> {
-    use crate::drive::exhaust::{OverrunStyle, encode_overrun_grain};
+    use super::super::camera_dsp::{AudioCameraProfile, CameraDsp, MAX_CHANNELS};
+    use crate::drive::exhaust::{OverrunStyle, SHIFT_POP};
 
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     let mut mixer = AudioSource::Installed("lancer").load(&game)?;
     assert_eq!(
         mixer.backfire_profile.overrun_style,
-        OverrunStyle::OrganicSubtleBursts
+        OverrunStyle::LegacyLoop
     );
-    assert!((mixer.backfire_profile.overrun_peak_spl_db - 127.0).abs() < 1e-3);
-    assert!((mixer.backfire_profile.shift_min_spl_db - 122.0).abs() < 1e-3);
-    assert!((mixer.backfire_profile.shift_max_spl_db - 136.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.overrun_peak_spl_db - 138.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.shift_min_spl_db - 134.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.shift_max_spl_db - 143.0).abs() < 1e-3);
     assert!(mixer.backfire_profile.shift_pitch_jitter);
-    assert!((mixer.backfire_profile.overrun_flame_scale - 0.55).abs() < 1e-3);
+    assert!((mixer.backfire_profile.overrun_flame_scale - 1.0).abs() < 1e-3);
     assert!(
         (mixer.turbo.front.restart - (0x42d6 / 2) as f32).abs() < 256.0,
         "unexpected front turbo loop restart: {}",
@@ -1152,10 +1153,60 @@ fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<(
     assert!(engine_peak > 0.01, "expected audible front engine mix");
     assert!(exhaust_peak > 0.01, "expected audible rear exhaust mix");
 
-    mixer.set_exhaust((1 << 11) | (encode_overrun_grain(0) << 8) | 190, 0);
-    let pop_peak = (0..4_800)
+    // Full overrun detonation (det1, idx = 0, gain = 255)
+    mixer.set_exhaust((1 << 11) | 255, 0);
+    let overrun_peak = (0..((sr * 0.75) as usize))
         .map(|_| mixer.exhaust_sample(sr).abs())
         .fold(0.0_f32, f32::max);
-    assert!(pop_peak.is_finite() && pop_peak > 0.1, "expected audible overrun pop");
+    let overrun_spl = linear_to_spl(overrun_peak);
+    assert!(
+        overrun_spl > 135.0,
+        "expected apocalyptic overrun detonation > 135 dB SPL, got {overrun_spl:.2} dB SPL"
+    );
+
+    // Full shift pop (idx = SHIFT_POP, gain = 255)
+    mixer.set_exhaust((2 << 11) | ((SHIFT_POP as u32) << 8) | 255, 0);
+    let shift_peak = (0..((sr * 0.15) as usize))
+        .map(|_| mixer.exhaust_sample(sr).abs())
+        .fold(0.0_f32, f32::max);
+    let shift_spl = linear_to_spl(shift_peak);
+    assert!(
+        shift_spl > 140.0,
+        "expected apocalyptic shift pop > 140 dB SPL, got {shift_spl:.2} dB SPL"
+    );
+
+    // CameraDsp safety: finite samples and zero hard clipping (< 0.99) at 138/143 dB SPL.
+    for profile in [
+        AudioCameraProfile::Exterior,
+        AudioCameraProfile::Cockpit,
+        AudioCameraProfile::ReplayTv,
+    ] {
+        let mut dsp = CameraDsp::new(sr);
+        dsp.on_cut(profile);
+        for (seq, cmd) in [
+            (10_u32, (10_u32 << 11) | 255),
+            (11_u32, (11_u32 << 11) | ((SHIFT_POP as u32) << 8) | 255),
+        ] {
+            mixer.set_transients(EngineTransients {
+                reset: seq,
+                ..Default::default()
+            });
+            mixer.set_exhaust(cmd, 0);
+            for _ in 0..((sr * 0.20) as usize) {
+                let s = mixer.exhaust_sample(sr);
+                let mut frame = [0.0_f32; MAX_CHANNELS];
+                frame[0] = s;
+                frame[1] = s;
+                dsp.process_frame(&mut frame, 2);
+                assert!(frame[0].is_finite() && frame[1].is_finite());
+                assert!(
+                    frame[0].abs() < 0.99 && frame[1].abs() < 0.99,
+                    "{profile:?} hard clip on cmd {cmd:#x}: L={} R={}",
+                    frame[0],
+                    frame[1]
+                );
+            }
+        }
+    }
     Ok(())
 }

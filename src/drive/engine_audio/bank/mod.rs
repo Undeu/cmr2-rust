@@ -389,8 +389,8 @@ impl EngineMixer {
                 shift_max_spl_db: LANCER_EVO_SHIFT_POP_MAX_SPL_DB,
                 overrun_peak_spl_db: LANCER_EVO_OVERRUN_PEAK_SPL_DB,
                 shift_pitch_jitter: true,
-                overrun_style: OverrunStyle::OrganicSubtleBursts,
-                overrun_flame_scale: 0.55,
+                overrun_style: OverrunStyle::LegacyLoop,
+                overrun_flame_scale: 1.0,
             }
         } else {
             BackfireProfile::default()
