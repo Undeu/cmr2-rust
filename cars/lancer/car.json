@@ -60,6 +60,15 @@
         ],
         "min_y": 0.45
       }
+    ],
+    "mirror_left_rules": [
+      {
+        "node": 0,
+        "texture": "amlint02",
+        "min_x": 0.50,
+        "max_y_offset": 0.62,
+        "min_y_offset": 0.16
+      }
     ]
   },
   "chassis": {
