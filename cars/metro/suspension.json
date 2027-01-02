@@ -35,7 +35,7 @@
         98,
         -35
       ],
-      "outer_diameter_mm": 16.5,
+      "outer_diameter_mm": 17.5,
       "shear_modulus_gpa": 79,
       "stiffness_scale": 1.15
     },
@@ -84,68 +84,68 @@
     "anti_roll": {
       "bearing_mm": [
         -270,
-        110,
-        170
+        100,
+        185
       ],
       "drop_link_arm_mm": [
-        -229,
-        -105,
-        22
+        -220,
+        -98,
+        20
       ],
       "inner_diameter_mm": 0,
       "lever_axis_mm": [
-        -229,
-        110,
-        170
+        -220,
+        100,
+        185
       ],
       "lever_tip_mm": [
-        -229,
-        110,
-        10
+        -220,
+        100,
+        35
       ],
-      "outer_diameter_mm": 9.6,
+      "outer_diameter_mm": 8.5,
       "shear_modulus_gpa": 79,
       "stiffness_scale": 1.0
     },
     "arm_pivots_mm": [
       [
-        -484,
-        -54.4,
-        -104
+        -430,
+        -66,
+        -125
       ],
       [
-        -484,
-        -67.6,
-        136
+        -430,
+        -48,
+        105
       ]
     ],
     "ball_mm": [
-      -79,
-      -108,
+      -78,
+      -104,
       0
     ],
     "bump_mm": 150,
-    "camber_deg": -1.65,
+    "camber_deg": -1.75,
     "compression_n_s_per_m": 4100.0,
     "droop_mm": 120,
     "link_inboard_mm": [
-      -459,
-      -27,
-      -124
+      -473.0,
+      -9.0,
+      -76.0
     ],
     "link_upright_mm": [
-      -54,
-      -65,
-      -138
+      -118.0,
+      -54.0,
+      -138.0
     ],
     "rack_half_stroke_mm": 0,
     "rebound_n_s_per_m": 5300.0,
-    "spring_n_per_mm": 39.5,
+    "spring_n_per_mm": 38.0,
     "toe_in_deg": 0.35,
     "top_mount_mm": [
-      -175,
-      440,
-      20
+      -185,
+      430,
+      52
     ]
   },
   "steering": {
