@@ -16,7 +16,7 @@ use super::{
         EngineTransients,
         calibration::{
             BACKFIRE_OVERRUN_PEAK_SPL_DB, ENGINE_FRONT_SPL_DB, EXHAUST_REAR_SPL_DB,
-            LAUNCH_POP_PEAK_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
+            LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
             PEUGEOT_206_SHIFT_POP_MAX_SPL_DB, PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
             TIRE_ASPHALT_MAX_SPL_DB, TIRE_SURFACE_MAX_SPL_DB, TURBO_CHATTER_SPL_DB,
             TURBO_SPOOL_SPL_DB, linear_to_spl, spl_to_linear,
@@ -123,19 +123,6 @@ fn overrun_and_launch_play_the_boosted_rapid_pops() -> Result<()> {
         let expected = mixer.backfire[0].samples[index] * overrun_gain;
         assert!((mixer.exhaust_sample(PLAYBACK_HZ) - expected).abs() < 1e-4);
     }
-
-    let launch_gain = spl_to_linear(LAUNCH_POP_PEAK_SPL_DB);
-    let expected: Vec<_> = mixer.backfire[..SHIFT_POP]
-        .iter()
-        .flat_map(|pcm| pcm.samples.iter().map(|sample| sample * launch_gain))
-        .collect();
-    assert!(expected.iter().any(|sample| sample.abs() > 1.0));
-    mixer.set_launch(true);
-    for sample in expected.iter().cycle().take(expected.len() * 2) {
-        assert!((mixer.launch_sample(PLAYBACK_HZ) - sample).abs() < 1e-4);
-    }
-    mixer.set_launch(false);
-    assert_eq!(mixer.launch_sample(PLAYBACK_HZ), 0.0);
     Ok(())
 }
 
@@ -961,7 +948,7 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
     let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
 
     assert_eq!(mixer.backfire_profile.overrun_style, OverrunStyle::OrganicSubtleBursts);
-    assert!((mixer.backfire_profile.overrun_peak_spl_db - 116.5).abs() < 1e-3);
+    assert!((mixer.backfire_profile.overrun_peak_spl_db - 124.5).abs() < 1e-3);
     for (gi, g) in mixer.overrun_grains.iter().enumerate() {
         assert!(!g.samples.is_empty(), "grain {gi} is empty");
         let dur_ms = g.samples.len() as f32 * 1000.0 / g.rate;
@@ -1010,8 +997,23 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
     assert!(saw_polyphony, "expected 2 overlapping overrun grain voices");
     let peak_spl = linear_to_spl(peak);
     assert!(
-        peak_spl <= 118.5,
-        "Impreza overrun peak {peak_spl:.2} dB SPL exceeds subtle ceiling 118.5 dB"
+        peak_spl <= 126.5,
+        "Impreza overrun peak {peak_spl:.2} dB SPL exceeds subtle ceiling 126.5 dB"
+    );
+
+    // Check typical subtle pop (gain_byte = 150) lands in the audible-yet-subtle 117.5..=121.5 dB band.
+    mixer.set_transients(EngineTransients {
+        reset: 5,
+        ..Default::default()
+    });
+    mixer.set_exhaust((50 << 11) | (encode_overrun_grain(0) << 8) | 150, 0);
+    let typical_peak = (0..((sr * 0.20) as usize))
+        .map(|_| mixer.exhaust_sample(sr).abs())
+        .fold(0.0_f32, f32::max);
+    let typical_spl = linear_to_spl(typical_peak);
+    assert!(
+        (117.5..=121.5).contains(&typical_spl),
+        "Impreza typical subtle pop {typical_spl:.2} dB SPL outside 117.5..=121.5 dB"
     );
 
     // Check per-pop pitch & tone diversity across 16 sequences.

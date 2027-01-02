@@ -11,7 +11,7 @@ use super::{
     BASE_FREQUENCY, EngineTransients,
     calibration::{
         DEFAULT_NOMINAL_RMS, ENGINE_FRONT_SPL_DB, EXHAUST_DAMAGE_MAX_BOOST_DB, EXHAUST_REAR_SPL_DB,
-        LAUNCH_POP_PEAK_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
+        LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
         PEUGEOT_206_SHIFT_POP_MAX_SPL_DB, PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
         SUBARU_IMPREZA_OVERRUN_PEAK_SPL_DB, SUBARU_IMPREZA_SHIFT_POP_MAX_SPL_DB,
         SUBARU_IMPREZA_SHIFT_POP_MIN_SPL_DB, TRANSMISSION_WHINE_SPL_DB, TURBO_CHATTER_SPL_DB,
@@ -199,7 +199,6 @@ pub(super) struct EngineMixer {
     limiter: u32,
     limiter_cursor: f32,
     transient_reset: u32,
-    launch_voice: Option<(usize, f32)>,
     firing: f32,
     exhaust_damage: f32,
     pub(super) target_exhaust_damage: f32,
@@ -479,7 +478,6 @@ impl EngineMixer {
             limiter: 0,
             limiter_cursor: f32::INFINITY,
             transient_reset: 0,
-            launch_voice: None,
             firing: 1.0,
             exhaust_damage: 0.0,
             target_exhaust_damage: 0.0,
@@ -539,14 +537,6 @@ impl EngineMixer {
         self.limiter = command;
     }
 
-    pub(super) fn set_launch(&mut self, active: bool) {
-        if active {
-            self.launch_voice.get_or_insert((0, 0.0));
-        } else {
-            self.launch_voice = None;
-        }
-    }
-
     pub(super) fn set_exhaust(&mut self, detonation: u32, chatter: u32) {
         if self.backfire_profile.overrun_style == OverrunStyle::OrganicSubtleBursts {
             let seq = detonation >> 11;
@@ -580,8 +570,8 @@ impl EngineMixer {
                     let u_tone = (h2 & 0xFFFF) as f32 / 65_535.0;
                     let gain_norm = f32::from(gain_byte) / 255.0;
                     let pitch = (0.86 + 0.08 * gain_norm + 0.20 * u_pitch).clamp(0.84, 1.18);
-                    let min_hz = 850.0 + 1_100.0 * gain_norm;
-                    let max_hz = 2_400.0 + 4_100.0 * gain_norm;
+                    let min_hz = 1_150.0 + 1_250.0 * gain_norm;
+                    let max_hz = 2_800.0 + 4_200.0 * gain_norm;
                     let lp_cutoff_hz = min_hz + (max_hz - min_hz) * u_tone;
                     let gain = spl_to_linear(self.backfire_profile.overrun_peak_spl_db) * gain_norm;
                     let grain = decode_overrun_grain(idx);
@@ -734,9 +724,7 @@ impl EngineMixer {
         let pops = if paused {
             0.0
         } else {
-            self.exhaust_sample(sample_rate)
-                + self.limiter_sample(sample_rate)
-                + self.launch_sample(sample_rate)
+            self.exhaust_sample(sample_rate) + self.limiter_sample(sample_rate)
         };
         let chatter = if paused {
             0.0
@@ -1179,20 +1167,6 @@ impl EngineMixer {
         self.limiter_cursor += 1.22 * PLAYBACK_HZ / sample_rate;
         let release = (1.0 - ramp(position, 240.0, 680.0)).powi(2);
         self.backfire[SHIFT_POP].at(position) * spl_to_linear(LIMITER_CRACK_PEAK_SPL_DB) * release
-    }
-
-    pub(super) fn launch_sample(&mut self, sample_rate: f32) -> f32 {
-        let Some((index, cursor)) = &mut self.launch_voice else {
-            return 0.0;
-        };
-        let pcm = &self.backfire[*index];
-        let sample = pcm.at(*cursor);
-        *cursor += PLAYBACK_HZ / sample_rate;
-        if *cursor >= pcm.samples.len() as f32 {
-            *index = (*index + 1) % SHIFT_POP;
-            *cursor = 0.0;
-        }
-        spl_to_linear(LAUNCH_POP_PEAK_SPL_DB) * sample
     }
 }
 

@@ -334,13 +334,15 @@ pub(super) fn step_race_physics(
                     &session.scene.collider,
                     session.scene.axles,
                 );
-                let launch_step = session.audio_fx.exhaust.update_launch(
-                    session
-                        .sim
-                        .car
-                        .powertrain
-                        .holding_launch_rpm(input.accelerate),
-                );
+                let holding_launch = session
+                    .sim
+                    .car
+                    .powertrain
+                    .holding_launch_rpm(input.accelerate);
+                let launch_step = session
+                    .audio_fx
+                    .exhaust
+                    .update_launch(holding_launch, &session.sim.car.powertrain);
                 session
                     .sim
                     .car
@@ -383,7 +385,10 @@ pub(super) fn step_race_physics(
                 if session.replay.route.is_some() {
                     session.replay.replay = Some(Replay::new(session.sim.car));
                 }
-                let _ = session.audio_fx.exhaust.update_launch(false);
+                let _ = session
+                    .audio_fx
+                    .exhaust
+                    .update_launch(false, &session.sim.car.powertrain);
                 session.sim.car.powertrain.release_start();
             }
         }

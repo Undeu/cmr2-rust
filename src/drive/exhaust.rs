@@ -88,7 +88,7 @@ impl BackfireProfile {
         Self {
             shift_min_spl_db: 117.0,
             shift_max_spl_db: 125.5,
-            overrun_peak_spl_db: 116.5,
+            overrun_peak_spl_db: 124.5,
             shift_pitch_jitter: true,
             overrun_style: OverrunStyle::OrganicSubtleBursts,
             overrun_flame_scale: 0.28,
@@ -437,9 +437,6 @@ pub(super) struct Exhaust {
     load_level: f32,
     chatter: u32,
     launch_active: bool,
-    launch_track: usize,
-    launch_elapsed_s: f32,
-    launch_next_event: usize,
     burst_phase: BurstPhase,
     burst_timer_s: f32,
     burst_pops_left: u8,
@@ -530,9 +527,6 @@ impl Exhaust {
             load_level: 0.0,
             chatter: 0,
             launch_active: false,
-            launch_track: 0,
-            launch_elapsed_s: 0.0,
-            launch_next_event: 0,
             burst_phase: BurstPhase::Idle,
             burst_timer_s: 0.0,
             burst_pops_left: 0,
@@ -580,58 +574,86 @@ impl Exhaust {
         )
     }
 
-    /// Mirrors `EngineMixer::launch_sample`, cycling through `0..SHIFT_POP`
-    /// while anti-lag launch control is held at the start line.
-    pub fn update_launch(&mut self, launching: bool) -> ExhaustStep {
+    /// Routes start-line launch-control holding through the exact same ALS
+    /// overrun system used while driving (no separate looping launch engine).
+    pub fn update_launch(&mut self, launching: bool, powertrain: &Powertrain) -> ExhaustStep {
+        let engine = &powertrain.engine;
+        let als = engine.spec.resolved_anti_lag();
+        self.step_launch_als(
+            launching,
+            engine.rpm(),
+            engine.spec.redline_rpm,
+            engine.spec.turbo,
+            engine.boost,
+            als,
+        )
+    }
+
+    pub(super) fn step_launch_als(
+        &mut self,
+        launching: bool,
+        rpm: f32,
+        redline_rpm: f32,
+        turbo: bool,
+        boost: f32,
+        als: ResolvedAntiLag,
+    ) -> ExhaustStep {
         if !launching {
+            if self.launch_active {
+                self.launch_active = false;
+                self.overrun = false;
+                self.remaining = 0.0;
+                self.gain = 0;
+                self.burst_phase = BurstPhase::Idle;
+                self.burst_pops_left = 0;
+                self.burst_pop_index = 0;
+                self.burst_count = 0;
+            }
+            return ExhaustStep::default();
+        }
+        if !turbo || !als.enabled {
             self.launch_active = false;
-            self.launch_track = 0;
-            self.launch_elapsed_s = 0.0;
-            self.launch_next_event = 0;
+            self.gain = 0;
             return ExhaustStep::default();
         }
         if !self.launch_active {
             self.launch_active = true;
-            self.launch_track = 0;
-            self.launch_elapsed_s = 0.0;
-            self.launch_next_event = 0;
+            self.load_level = 1.0;
+            self.overrun_energy = self.overrun_energy.max(0.75);
         }
-        if !self.tracks[..SHIFT_POP].iter().any(|t| t.duration_s > 0.0) {
-            return ExhaustStep::default();
-        }
-        self.launch_elapsed_s += STEP;
-        let mut max_flash = 0u8;
-        let mut als_impulse = 0.0_f32;
-        let mut wraps = 0usize;
-        while wraps <= SHIFT_POP {
-            let track = &self.tracks[self.launch_track];
-            if track.duration_s <= 0.0 {
-                self.launch_track = (self.launch_track + 1) % SHIFT_POP;
-                self.launch_elapsed_s = 0.0;
-                self.launch_next_event = 0;
-                wraps += 1;
-                continue;
+        let low_rpm = als.cutoff_rpm.min((rpm - 100.0).max(1_000.0));
+        let high_rpm = low_rpm;
+        match self.profile.overrun_style {
+            OverrunStyle::OrganicSubtleBursts => {
+                // Keep manifold energy topped up while holding the launch limiter so
+                // organic micro-bursts continue naturally throughout the countdown.
+                self.overrun_energy = (self.overrun_energy
+                    + (0.78 - self.overrun_energy) * (1.0 - (-STEP / 0.45).exp()))
+                .max(0.55);
+                self.burst_count = self.burst_count.min(1);
+                self.step_organic_subtle_overrun(
+                    rpm,
+                    redline_rpm,
+                    high_rpm,
+                    low_rpm,
+                    false,
+                    false,
+                    boost.max(0.55),
+                    als,
+                )
             }
-            while self.launch_next_event < track.events.len()
-                && track.events[self.launch_next_event].time_s < self.launch_elapsed_s
-            {
-                let event = track.events[self.launch_next_event];
-                self.launch_next_event += 1;
-                max_flash = max_flash.max(roll_flame(event.intensity, false, &mut self.rng));
-                als_impulse += event.intensity * self.bank_norm;
+            OverrunStyle::LegacyLoop => {
+                self.remaining = (self.remaining - STEP).max(0.0);
+                self.step_legacy_overrun(
+                    rpm,
+                    high_rpm,
+                    low_rpm,
+                    false,
+                    boost.max(0.55),
+                    als,
+                    als.shift_pop_gain,
+                )
             }
-            if self.launch_elapsed_s >= track.duration_s {
-                self.launch_elapsed_s -= track.duration_s;
-                self.launch_track = (self.launch_track + 1) % SHIFT_POP;
-                self.launch_next_event = 0;
-                wraps += 1;
-            } else {
-                break;
-            }
-        }
-        ExhaustStep {
-            flash: max_flash,
-            als_impulse,
         }
     }
 
@@ -834,77 +856,15 @@ impl Exhaust {
                 als,
             )
         } else {
-            let quiet_rpm = low_rpm + 700.0;
-            self.timer -= STEP;
-            if self.timer <= 0.0 {
-                self.quiet = !self.quiet && rpm < quiet_rpm;
-                self.timer = if self.quiet {
-                    0.10
-                } else {
-                    (5 + next_rand(&mut self.rng) % 10) as f32 * 0.01
-                };
-            }
-
-            if self.overrun {
-                self.overrun = rpm >= low_rpm && !throttle_open;
-            } else if !throttle_open
-                && rpm > high_rpm
-                && (self.load_level > 0.05 || boost > 0.15 || rpm > high_rpm + 1_300.0)
-            {
-                self.overrun = true;
-                self.overrun_first_pop = true;
-                self.quiet = false;
-                self.overrun_gap = 0.0;
-                self.overrun_gain = 255;
-                self.timer = (10 + next_rand(&mut self.rng) % 10) as f32 * 0.01;
-            }
-            if self.overrun && !self.quiet && self.remaining == 0.0 {
-                self.overrun_gap = (self.overrun_gap - STEP).max(0.0);
-                if self.overrun_gap <= 0.0 {
-                    let mut idx = (next_rand(&mut self.rng) % SHIFT_POP as u32) as usize;
-                    if SHIFT_POP > 1 && idx as u32 == self.last_overrun_sample {
-                        idx = (idx
-                            + 1
-                            + (next_rand(&mut self.rng) % (SHIFT_POP as u32 - 1)) as usize)
-                            % SHIFT_POP;
-                    }
-                    self.last_overrun_sample = idx as u32;
-                    let first_pop = self.overrun_first_pop;
-                    self.overrun_first_pop = false;
-                    self.overrun_gain = if first_pop {
-                        255
-                    } else {
-                        (105 + (next_rand(&mut self.rng) % 151)) as u8
-                    };
-                    self.start_voice(idx);
-                    // Bimodal irregular timing: tight staccato cluster or organic pause,
-                    // adapted smoothly for shorter dry-bang banks (e.g. Impreza).
-                    let raw_gap = if next_rand(&mut self.rng) % 100 < 45 {
-                        (25 + next_rand(&mut self.rng) % 70) as f32 * 0.001
-                    } else {
-                        (110 + next_rand(&mut self.rng) % 170) as f32 * 0.001
-                    };
-                    self.overrun_gap = raw_gap * self.overrun_gap_scale;
-                }
-            }
-            if !self.overrun && !throttle_open {
-                self.remaining = 0.0;
-            }
-            self.gain = if self.remaining > 0.0 && (!self.overrun || !self.quiet) {
-                self.overrun_gain
-            } else {
-                0
-            };
-            let mut step = if self.remaining > 0.0 {
-                self.voice_elapsed_s += STEP;
-                self.consume_voice_events(shift_pop_gain)
-            } else {
-                ExhaustStep::default()
-            };
-            if !als.enabled {
-                step.als_impulse = 0.0;
-            }
-            step
+            self.step_legacy_overrun(
+                rpm,
+                high_rpm,
+                low_rpm,
+                throttle_open,
+                boost,
+                als,
+                shift_pop_gain,
+            )
         };
 
         // Trigger the dump valve / turbo flutter immediately on lift-off with
@@ -922,6 +882,90 @@ impl Exhaust {
             self.load_level = 0.0;
             self.higher_gear = false;
             self.high_revs = false;
+        }
+        step
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_legacy_overrun(
+        &mut self,
+        rpm: f32,
+        high_rpm: f32,
+        low_rpm: f32,
+        throttle_open: bool,
+        boost: f32,
+        als: ResolvedAntiLag,
+        shift_pop_gain: f32,
+    ) -> ExhaustStep {
+        let quiet_rpm = low_rpm + 700.0;
+        self.timer -= STEP;
+        if self.timer <= 0.0 {
+            self.quiet = !self.quiet && rpm < quiet_rpm;
+            self.timer = if self.quiet {
+                0.10
+            } else {
+                (5 + next_rand(&mut self.rng) % 10) as f32 * 0.01
+            };
+        }
+
+        if self.overrun {
+            self.overrun = rpm >= low_rpm && !throttle_open;
+        } else if !throttle_open
+            && rpm > high_rpm
+            && (self.load_level > 0.05 || boost > 0.15 || rpm > high_rpm + 1_300.0)
+        {
+            self.overrun = true;
+            self.overrun_first_pop = true;
+            self.quiet = false;
+            self.overrun_gap = 0.0;
+            self.overrun_gain = 255;
+            self.timer = (10 + next_rand(&mut self.rng) % 10) as f32 * 0.01;
+        }
+        if self.overrun && !self.quiet && self.remaining == 0.0 {
+            self.overrun_gap = (self.overrun_gap - STEP).max(0.0);
+            if self.overrun_gap <= 0.0 {
+                let mut idx = (next_rand(&mut self.rng) % SHIFT_POP as u32) as usize;
+                if SHIFT_POP > 1 && idx as u32 == self.last_overrun_sample {
+                    idx = (idx
+                        + 1
+                        + (next_rand(&mut self.rng) % (SHIFT_POP as u32 - 1)) as usize)
+                        % SHIFT_POP;
+                }
+                self.last_overrun_sample = idx as u32;
+                let first_pop = self.overrun_first_pop;
+                self.overrun_first_pop = false;
+                self.overrun_gain = if first_pop {
+                    255
+                } else {
+                    (105 + (next_rand(&mut self.rng) % 151)) as u8
+                };
+                self.start_voice(idx);
+                // Bimodal irregular timing: tight staccato cluster or organic pause,
+                // adapted smoothly for shorter dry-bang banks (e.g. Impreza).
+                let raw_gap = if next_rand(&mut self.rng) % 100 < 45 {
+                    (25 + next_rand(&mut self.rng) % 70) as f32 * 0.001
+                } else {
+                    (110 + next_rand(&mut self.rng) % 170) as f32 * 0.001
+                };
+                self.overrun_gap = raw_gap * self.overrun_gap_scale;
+            }
+        }
+        if !self.overrun && !throttle_open {
+            self.remaining = 0.0;
+        }
+        self.gain = if self.remaining > 0.0 && (!self.overrun || !self.quiet) {
+            self.overrun_gain
+        } else {
+            0
+        };
+        let mut step = if self.remaining > 0.0 {
+            self.voice_elapsed_s += STEP;
+            self.consume_voice_events(shift_pop_gain)
+        } else {
+            ExhaustStep::default()
+        };
+        if !als.enabled {
+            step.als_impulse = 0.0;
         }
         step
     }
@@ -1080,21 +1124,21 @@ impl Exhaust {
     }
 
     fn fire_subtle_pop(&mut self, rpm_frac: f32, als: ResolvedAntiLag) -> ExhaustStep {
-        let energy_fac = (0.35 + 0.65 * self.overrun_energy).clamp(0.25, 1.0);
-        let series_decay = 0.72_f32.powi(self.burst_count.min(3) as i32);
+        let energy_fac = (0.55 + 0.45 * self.overrun_energy).clamp(0.45, 1.0);
+        let series_decay = 0.82_f32.powi(self.burst_count.min(3) as i32);
         let intra_decay = if self.burst_pop_index == 0 {
-            0.88 + 0.12 * rand_unit(&mut self.rng)
+            0.90 + 0.10 * rand_unit(&mut self.rng)
         } else {
-            0.86_f32.powi(self.burst_pop_index as i32)
+            0.90_f32.powi(self.burst_pop_index as i32)
         };
         let u1 = rand_unit(&mut self.rng);
         let u2 = rand_unit(&mut self.rng);
-        let dyn_roll = 0.36 + 0.68 * (u1 * 0.60 + u2 * 0.40);
-        let raw_gain = (energy_fac * (0.65 + 0.35 * rpm_frac) * series_decay * intra_decay * dyn_roll)
-            .clamp(0.16, 1.0);
-        let gain_byte = (raw_gain * 255.0).round().clamp(40.0, 255.0) as u8;
+        let dyn_roll = 0.52 + 0.52 * (u1 * 0.60 + u2 * 0.40);
+        let raw_gain = (energy_fac * (0.75 + 0.25 * rpm_frac) * series_decay * intra_decay * dyn_roll)
+            .clamp(0.34, 1.0);
+        let gain_byte = (raw_gain * 255.0).round().clamp(88.0, 255.0) as u8;
 
-        let chosen = self.pick_subtle_grain(gain_byte >= 145);
+        let chosen = self.pick_subtle_grain(gain_byte >= 165);
         self.grain_history = [chosen as u8, self.grain_history[0]];
         self.sample = encode_overrun_grain(chosen);
         self.sequence = self.sequence.wrapping_add(1);
@@ -1239,6 +1283,8 @@ mod tests {
 
     #[test]
     fn flame_probability_increases_monotonically_with_intensity() {
+        use super::super::engine::{AntiLagMode, REDLINE_RPM};
+        let als = AntiLagMode::ThrottleKick.defaults();
         let mut exhaust_low = Exhaust::from_tracks(std::array::from_fn(|_| DetonationTrack {
             duration_s: 0.1,
             events: vec![DetonationEvent {
@@ -1256,14 +1302,22 @@ mod tests {
         let mut low_hits = 0usize;
         let mut high_hits = 0usize;
         for _ in 0..400 {
-            if exhaust_low.update_launch(true).flash > 0 {
+            if exhaust_low
+                .step_launch_als(true, 4_200.0, REDLINE_RPM, true, 0.7, als)
+                .flash
+                > 0
+            {
                 low_hits += 1;
             }
-            let _ = exhaust_low.update_launch(false);
-            if exhaust_high.update_launch(true).flash > 0 {
+            let _ = exhaust_low.step_launch_als(false, 4_200.0, REDLINE_RPM, true, 0.7, als);
+            if exhaust_high
+                .step_launch_als(true, 4_200.0, REDLINE_RPM, true, 0.7, als)
+                .flash
+                > 0
+            {
                 high_hits += 1;
             }
-            let _ = exhaust_high.update_launch(false);
+            let _ = exhaust_high.step_launch_als(false, 4_200.0, REDLINE_RPM, true, 0.7, als);
         }
         assert!(
             high_hits > low_hits * 3,
@@ -1850,11 +1904,70 @@ mod tests {
         let min_gain = all_gains.iter().copied().fold(f32::INFINITY, f32::min);
         let max_gain = all_gains.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let mean_gain = all_gains.iter().sum::<f32>() / all_gains.len().max(1) as f32;
-        assert!(mean_gain < 185.0, "expected subtle mean gain < 185, got {mean_gain:.1}");
+        assert!(mean_gain < 215.0, "expected subtle mean gain < 215, got {mean_gain:.1}");
         assert!(
-            max_gain - min_gain >= 40.0,
-            "expected dynamic spread >= 40, got {min_gain:.1}..{max_gain:.1}"
+            max_gain - min_gain >= 35.0,
+            "expected dynamic spread >= 35, got {min_gain:.1}..{max_gain:.1}"
         );
+    }
+
+    #[test]
+    fn launch_uses_same_als_system_as_overrun_for_subaru_and_legacy() {
+        use super::super::engine::AntiLagMode;
+        let tracks: [DetonationTrack; 5] = std::array::from_fn(|_| DetonationTrack {
+            duration_s: 0.20,
+            events: vec![DetonationEvent {
+                time_s: 0.0,
+                intensity: 1.0,
+            }],
+        });
+        let als_on = AntiLagMode::ThrottleKick.defaults();
+        let als_off = AntiLagMode::Off.defaults();
+
+        // Subaru: holding launch RPM runs the exact same organic subtle micro-bursts.
+        let mut sub = Exhaust::from_tracks_with_profile(tracks.clone(), BackfireProfile::subaru_impreza());
+        let mut last_seq = sub.sequence;
+        let mut grains = Vec::new();
+        let mut impulse_sum = 0.0_f32;
+        for _ in 0..360 {
+            let s = sub.step_launch_als(true, 4_118.0, 7_500.0, true, 0.7, als_on);
+            impulse_sum += s.als_impulse;
+            if sub.sequence != last_seq {
+                last_seq = sub.sequence;
+                grains.push(decode_overrun_grain(sub.sample as usize));
+            }
+        }
+        assert!(!grains.is_empty(), "Subaru launch should emit organic subtle micro-bursts");
+        assert!(grains.len() <= 16, "Subaru launch should stay subtle, got {} pops in 3 s", grains.len());
+        assert!(impulse_sum > 1.0, "Subaru launch should retain mechanical ALS impulse");
+        for i in 1..grains.len() {
+            assert_ne!(grains[i], grains[i - 1], "no immediate grain repeat at launch");
+            if i >= 2 {
+                assert_ne!(grains[i], grains[i - 2], "no 2-step grain repeat at launch");
+            }
+        }
+        let _ = sub.step_launch_als(false, 4_118.0, 7_500.0, true, 0.7, als_on);
+        assert_eq!(sub.gain, 0);
+        assert!(!sub.overrun);
+
+        // ALS Off / NA: launch produces zero pops, flames, or ALS impulse.
+        let mut na = Exhaust::from_tracks_with_profile(tracks.clone(), BackfireProfile::subaru_impreza());
+        for _ in 0..120 {
+            let s = na.step_launch_als(true, 4_200.0, 7_500.0, false, 0.0, als_off);
+            assert_eq!(s, ExhaustStep::default());
+            assert_eq!(na.gain, 0);
+        }
+
+        // LegacyLoop (206): launch triggers the unified legacy overrun scheduler and cuts cleanly.
+        let mut leg = Exhaust::from_tracks_with_profile(tracks, BackfireProfile::peugeot_206());
+        let leg_seq0 = leg.sequence;
+        let _ = leg.step_launch_als(true, 4_200.0, 7_650.0, true, 0.7, als_on);
+        assert!(leg.overrun);
+        assert!(leg.sequence > leg_seq0);
+        assert!(leg.gain > 0);
+        let _ = leg.step_launch_als(false, 4_200.0, 7_650.0, true, 0.7, als_on);
+        assert_eq!(leg.gain, 0);
+        assert!(!leg.overrun);
     }
 
     #[test]

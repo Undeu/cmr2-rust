@@ -586,7 +586,6 @@ impl Renderer {
             engine.target_interior = interior;
             engine.target_cone_angle = cone_angle_deg;
             engine.target_listener_distance = listener_distance_m;
-            engine.set_launch(throttle & 4 != 0);
             engine.target_exhaust_damage = exhaust_damage;
             if let Some(transients) = target.transients.try_load() {
                 engine.set_transients(transients);
