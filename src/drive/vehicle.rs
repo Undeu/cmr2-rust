@@ -1467,7 +1467,13 @@ mod tests {
         assert!(focus99.engine.turbo);
         assert_eq!(focus99.chassis.aero_n_at_150_kmh, [215.0, 330.0]);
         assert!((focus99.chassis.drag_area_m2.unwrap() - 0.76).abs() < 1e-6);
-        assert!((focus99.engine.peak_torque().1 - 530.0).abs() < 1e-6);
+        let peak_nm = focus99
+            .engine
+            .torque_nm
+            .iter()
+            .map(|&[_, nm]| nm)
+            .fold(0.0_f32, f32::max);
+        assert!((peak_nm - 530.0).abs() < 1e-6);
 
         let gravel_pt = focus99.powertrain(CarSetup::default());
         assert_eq!(gravel_pt.spec().gear_count, 6);
