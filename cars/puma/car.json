@@ -116,10 +116,10 @@
     {
       "bump_mm": 116.0,
       "droop_mm": 58.0,
-      "spring_n_per_mm": 30.0,
-      "compression_n_s_per_m": 3050.0,
-      "rebound_n_s_per_m": 4300.0,
-      "bar_diameter_mm": 14.5,
+      "spring_n_per_mm": 24.5,
+      "compression_n_s_per_m": 2650.0,
+      "rebound_n_s_per_m": 3750.0,
+      "bar_diameter_mm": 13.5,
       "camber_offset_deg": -0.35,
       "toe_in_offset_deg": 0.15,
       "damper": {
