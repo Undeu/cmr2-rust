@@ -61,14 +61,14 @@
     "compression_n_s_per_m": 3900.0,
     "droop_mm": 120,
     "link_inboard_mm": [
-      -488.0,
-      -10.0,
-      -82.0
+      -490.5,
+      -9.0,
+      -82.5
     ],
     "link_upright_mm": [
       -119.5,
-      -55.0,
-      -142.0
+      -55.8,
+      -142.6
     ],
     "rack_half_stroke_mm": 76.0,
     "rebound_n_s_per_m": 5200.0,
