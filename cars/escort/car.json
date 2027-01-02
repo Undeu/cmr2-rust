@@ -73,7 +73,7 @@
       "spring_n_per_mm": 31.5,
       "compression_n_s_per_m": 3150.0,
       "rebound_n_s_per_m": 4550.0,
-      "bar_diameter_mm": 16.8,
+      "bar_diameter_mm": 17.2,
       "camber_offset_deg": 0.25,
       "toe_in_offset_deg": 0.06,
       "damper": {
@@ -94,7 +94,7 @@
       "spring_n_per_mm": 27.0,
       "compression_n_s_per_m": 2650.0,
       "rebound_n_s_per_m": 3800.0,
-      "bar_diameter_mm": 8.6,
+      "bar_diameter_mm": 8.2,
       "camber_offset_deg": -0.25,
       "toe_in_offset_deg": 0.05,
       "damper": {
@@ -162,7 +162,7 @@
       1.00,
       0.0
     ],
-    "final_drive": 4.44
+    "final_drive": 4.11
   },
   "tarmac_rear_differential": [
     38.0,
