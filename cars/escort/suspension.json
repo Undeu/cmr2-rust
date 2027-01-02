@@ -35,7 +35,7 @@
         98,
         -35
       ],
-      "outer_diameter_mm": 14.2,
+      "outer_diameter_mm": 13.6,
       "shear_modulus_gpa": 79,
       "stiffness_scale": 1.15
     },
@@ -58,7 +58,7 @@
     ],
     "bump_mm": 140,
     "camber_deg": -1.40,
-    "compression_n_s_per_m": 2950.0,
+    "compression_n_s_per_m": 2800.0,
     "droop_mm": 115,
     "link_inboard_mm": [
       -473.0,
@@ -71,8 +71,8 @@
       -138.0
     ],
     "rack_half_stroke_mm": 74.0,
-    "rebound_n_s_per_m": 4050.0,
-    "spring_n_per_mm": 27.0,
+    "rebound_n_s_per_m": 3700.0,
+    "spring_n_per_mm": 26.0,
     "toe_in_deg": 0.0,
     "top_mount_mm": [
       -185,
@@ -103,7 +103,7 @@
         0,
         -10
       ],
-      "outer_diameter_mm": 11.8,
+      "outer_diameter_mm": 10.8,
       "shear_modulus_gpa": 79
     },
     "arm_pivots_mm": [
@@ -125,11 +125,11 @@
     ],
     "bump_mm": 140,
     "camber_deg": -0.20,
-    "compression_n_s_per_m": 3050.0,
+    "compression_n_s_per_m": 2350.0,
     "droop_mm": 115,
     "rack_half_stroke_mm": 0,
-    "rebound_n_s_per_m": 4200.0,
-    "spring_n_per_mm": 28.5,
+    "rebound_n_s_per_m": 3100.0,
+    "spring_n_per_mm": 22.5,
     "toe_in_deg": 0.15,
     "top_mount_mm": [
       -110,
