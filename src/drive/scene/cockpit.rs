@@ -647,7 +647,7 @@ pub(super) fn build_cockpit_glass_parts(
             }
         }
         if !ws_tris.is_empty() && v_min.is_finite() && v_max.is_finite() {
-            let is_gladf = part.texture_name.ends_with("gladf");
+            let is_gladf = part.texture_name.contains("gladf");
             if is_gladf {
                 ws_untextured = true;
             } else if ws_tex_name.is_none() {
