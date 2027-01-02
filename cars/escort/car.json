@@ -96,7 +96,7 @@
       "rebound_n_s_per_m": 3800.0,
       "bar_diameter_mm": 8.2,
       "camber_offset_deg": -0.25,
-      "toe_in_offset_deg": 0.05,
+      "toe_in_offset_deg": 0.15,
       "damper": {
         "compression_knee_mps": 0.40,
         "rebound_knee_mps": 0.82,
@@ -156,10 +156,10 @@
   "tarmac_transmission": {
     "gears": [
       2.68,
-      1.88,
-      1.44,
-      1.16,
-      1.00,
+      1.72,
+      1.32,
+      1.09,
+      0.96,
       0.0
     ],
     "final_drive": 4.44
@@ -171,7 +171,7 @@
   ],
   "brake_torque_nm": 1650,
   "front_brake_share": 0.64,
-  "tarmac_front_brake_share": 0.77,
+  "tarmac_front_brake_share": 0.76,
   "handbrake_torque_nm": 1350,
   "underbody_clearance_m": 0.19,
   "exhaust_m": [0.349, -0.394, -1.982]

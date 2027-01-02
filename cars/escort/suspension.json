@@ -146,6 +146,6 @@
   },
   "steering": {
     "linear_input_share": 0.66,
-    "response_per_s": 17.5
+    "response_per_s": 16.5
   }
 }
