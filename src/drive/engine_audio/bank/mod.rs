@@ -421,7 +421,7 @@ impl EngineMixer {
                 shift_max_spl_db: FOCUS_WRC_SHIFT_POP_MAX_SPL_DB,
                 overrun_peak_spl_db: FOCUS_WRC_OVERRUN_PEAK_SPL_DB,
                 shift_pitch_jitter: true,
-                overrun_style: OverrunStyle::LegacyLoop,
+                overrun_style: OverrunStyle::ContinuousBed,
                 overrun_flame_scale: 0.90,
             }
         } else {

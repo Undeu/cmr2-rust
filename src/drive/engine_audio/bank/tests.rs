@@ -1624,7 +1624,24 @@ fn focus_sound_bank_loads_with_turbo_and_als() -> Result<()> {
     assert!((profile.shift_min_spl_db - 126.0).abs() < 1e-4);
     assert!((profile.shift_max_spl_db - 138.0).abs() < 1e-4);
     assert!(profile.shift_pitch_jitter);
-    assert_eq!(profile.overrun_style, crate::drive::exhaust::OverrunStyle::LegacyLoop);
+    assert_eq!(profile.overrun_style, crate::drive::exhaust::OverrunStyle::ContinuousBed);
+
+    // Verify all 4 RMS-equalized bed clips match RMS within 0.1 dB.
+    assert_eq!(mixer.overrun_bed.active_indices.len(), 4);
+    let clip_rms: Vec<f32> = mixer
+        .overrun_bed
+        .clips
+        .iter()
+        .map(|c| c.pcm.rms())
+        .collect();
+    let ref_rms = clip_rms[0];
+    for (i, &r) in clip_rms.iter().enumerate() {
+        let diff_db = 20.0 * (r / ref_rms).log10();
+        assert!(
+            diff_db.abs() <= 0.1,
+            "bed clip {i} RMS diff {diff_db:+.3} dB exceeds ±0.1 dB (rms={r:.4}, ref={ref_rms:.4})"
+        );
+    }
 
     let sr = 48_000.0_f32;
     mixer.rpm = 5_500.0;
@@ -1641,5 +1658,71 @@ fn focus_sound_bank_loads_with_turbo_and_als() -> Result<()> {
     }
     assert!(engine_peak > 0.01, "expected audible turbo front engine mix");
     assert!(exhaust_peak > 0.01, "expected audible turbo rear exhaust mix");
+
+    // 3.0 s sustained overrun sweep (6500 -> 2800 RPM): gap-free continuity & peak SPL.
+    let render_bed_sweep = |reset: u32, m: &mut EngineMixer| -> Vec<f32> {
+        m.set_transients(EngineTransients {
+            reset,
+            ..Default::default()
+        });
+        m.engine_redline_rpm = 7_500.0;
+        let frames = (sr * 3.0) as usize;
+        let mut out = Vec::with_capacity(frames);
+        m.set_exhaust((1 << 11) | 255, 0);
+        for i in 0..frames {
+            let t = i as f32 / frames as f32;
+            m.rpm = 6_500.0 - 3_700.0 * t;
+            out.push(m.exhaust_sample(sr));
+        }
+        out
+    };
+    let sweep1 = render_bed_sweep(1, &mut mixer);
+    let sweep2 = render_bed_sweep(2, &mut mixer);
+    assert_eq!(sweep1, sweep2, "real focus bed sweep must be deterministic after reset");
+
+    let overrun_peak = sweep1.iter().copied().fold(0.0_f32, |acc, v| acc.max(v.abs()));
+    let overrun_spl = linear_to_spl(overrun_peak);
+    assert!(
+        overrun_spl > 130.0,
+        "expected Focus overrun detonation > 130 dB SPL, got {overrun_spl:.2} dB SPL"
+    );
+    let max_allowed_peak = spl_to_linear(mixer.backfire_profile.overrun_peak_spl_db) * 1.05;
+    assert!(
+        overrun_peak <= max_allowed_peak,
+        "unexpected seam spike: overrun_peak={overrun_peak:.3} > 1.05x target ({max_allowed_peak:.3})"
+    );
+
+    // Every 100 ms window after the initial 100 ms attack must stay continuous.
+    let win = (sr * 0.100) as usize;
+    let mut win_rmss: Vec<f32> = sweep1[win..]
+        .chunks_exact(win)
+        .map(|chunk| {
+            let sq: f64 = chunk.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+            (sq / win as f64).sqrt() as f32
+        })
+        .collect();
+    win_rmss.sort_by(f32::total_cmp);
+    let min_rms = win_rmss[0];
+    let median_rms = win_rmss[win_rmss.len() / 2];
+    let max_rms = *win_rmss.last().unwrap();
+    println!(
+        "Focus ContinuousBed 3s sweep: peak={overrun_spl:.2} dB SPL | 100ms RMS min={min_rms:.2} med={median_rms:.2} max={max_rms:.2} (ratio={:.3})",
+        min_rms / median_rms
+    );
+    assert!(
+        min_rms > 0.35 * median_rms,
+        "gap/dropout detected in ContinuousBed: min_rms={min_rms:.3}, median_rms={median_rms:.3}"
+    );
+
+    // Smooth release fades completely to 0.0 within 45 ms when gain drops to 0.
+    mixer.set_exhaust(1 << 11, 0);
+    for _ in 0..((sr * 0.045) as usize) {
+        let _ = mixer.exhaust_sample(sr);
+    }
+    assert_eq!(
+        mixer.exhaust_sample(sr),
+        0.0,
+        "ContinuousBed must reach 0.0 within 45 ms after release"
+    );
     Ok(())
 }
