@@ -858,6 +858,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for dir in [
             root.join("cars/205"),
+            root.join("cars/lancer"),
             root.join("cars/mini"),
             root.join("cars/stratos"),
         ] {
@@ -1183,6 +1184,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for car_path in [
             root.join("cars/205/car.json"),
+            root.join("cars/lancer/car.json"),
             root.join("cars/mini/car.json"),
             root.join("cars/stratos/car.json"),
             root.join("cars/impreza/car.json"),
@@ -1198,6 +1200,7 @@ mod tests {
 
         for susp_path in [
             root.join("cars/205/suspension.json"),
+            root.join("cars/lancer/suspension.json"),
             root.join("cars/mini/suspension.json"),
             root.join("cars/stratos/suspension.json"),
             root.join("cars/impreza/suspension.json"),
@@ -1282,6 +1285,25 @@ mod tests {
         let tarmac = impreza.powertrain(CarSetup::france()).spec();
         assert!((tarmac.final_drive - 6.55).abs() < 1e-6);
         assert!((tarmac.gears[0] - 2.923).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lancer_selects_gravel_and_tarmac_transmissions_and_diffs() {
+        let lancer: Vehicle =
+            serde_json::from_str(include_str!("../../cars/lancer/car.json")).unwrap();
+        lancer.validate().unwrap();
+
+        let gravel_pt = lancer.powertrain(CarSetup::default());
+        assert!((gravel_pt.spec().final_drive - 5.50).abs() < 1e-6);
+        assert!((gravel_pt.spec().gears[0] - 3.083).abs() < 1e-6);
+        assert!((gravel_pt.spec().centre_differential.unwrap().max_lock_nm - 195.0).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[1] - 0.63).abs() < 1e-6);
+
+        let tarmac_pt = lancer.powertrain(CarSetup::france());
+        assert!((tarmac_pt.spec().final_drive - 6.20).abs() < 1e-6);
+        assert!((tarmac_pt.spec().gears[0] - 2.917).abs() < 1e-6);
+        assert!((tarmac_pt.spec().centre_differential.unwrap().max_lock_nm - 180.0).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.67).abs() < 1e-6);
     }
 
     #[test]

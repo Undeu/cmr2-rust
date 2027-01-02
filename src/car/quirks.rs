@@ -9,6 +9,7 @@ pub(super) fn exhaust_tip_for_model(
         Some("205a1") => Some(("ap5dbodf", 98, &[[131, 130, 129]])),
         Some("206a1") => Some(("ap2dbodf", 72, &[[110, 109, 108], [108, 111, 110]])),
         Some("mina1") => Some(("amcdbodf", 176, &[[208, 207, 206]])),
+        Some("mita1") => Some(("amldbodf", 61, &[[99, 98, 97]])),
         Some("stra1") => Some(("alsdbodf", 145, &[[186, 185, 184], [189, 188, 187]])),
         Some("suba1") => Some(("asidbodf", 81, &[[111, 110, 109]])),
         _ => None,
@@ -26,6 +27,7 @@ pub(super) fn apply_node_quirks(
 ) -> Result<()> {
     let is_205a1 = exhaust_model == Some("205a1");
     let is_road_206 = road && exhaust_model == Some("206a1");
+    let is_mita1 = exhaust_model == Some("mita1");
     let is_suba1 = exhaust_model == Some("suba1");
 
     if is_205a1 && index == 8 {
@@ -48,6 +50,9 @@ pub(super) fn apply_node_quirks(
     }
     if is_road_206 && index == 5 {
         adjust_headlamp_uvs(vertices, faces)?;
+    }
+    if is_mita1 && index == 8 {
+        trim_lancer_undertray(vertices, faces, materials)?;
     }
     if is_suba1 && index == 7 {
         remove_impreza_rear_inner_glass(vertices, faces, materials, textures)?;
@@ -314,6 +319,93 @@ fn trim_undertray(vertices: &mut Vec<Vertex>, faces: &mut Vec<[usize; 3]>) -> Re
         }
         if section > 0 {
             faces.extend([[index - 2, index - 1, index], [index - 1, index + 1, index]]);
+        }
+    }
+    Ok(())
+}
+
+fn trim_lancer_undertray(
+    vertices: &mut Vec<Vertex>,
+    faces: &mut Vec<[usize; 3]>,
+    materials: &mut Vec<usize>,
+) -> Result<()> {
+    let floor = [
+        [140, 139, 138],
+        [143, 142, 141],
+        [142, 144, 141],
+        [143, 138, 145],
+        [138, 139, 145],
+        [143, 145, 142],
+    ];
+    if vertices.len() != 146 || faces.len() != 116 || faces.get(110..116) != Some(&floor) {
+        return Err("Fond plat de la Lancer différent du modèle attendu".into());
+    }
+    let floor_material = materials[110];
+    if materials[110..116].iter().any(|&id| id != floor_material) {
+        return Err("Matériaux du fond plat Lancer incohérents".into());
+    }
+
+    // Longitudinal anchors in C3D Z-up space: (x_fwd, z_up).
+    let anchors: [(f64, f64); 4] = [
+        (-2.0489, -0.3243),
+        (-0.8079, -0.5492),
+        (0.9797, -0.5411),
+        (2.1384, -0.5453),
+    ];
+    let cross_sections: [(f64, f64); 14] = [
+        (-2.0489, 0.72),
+        (-1.60, 0.82),
+        (-1.54, 0.54), // Rear wheel recess (inner tire edge ~0.614 m).
+        (-1.172, 0.54),
+        (-0.82, 0.54),
+        (-0.8079, 0.907), // Welded to node 8 sill.
+        (-0.2323, 0.907),
+        (0.9797, 0.907),
+        (0.99, 0.50), // Front wheel and steering clearance.
+        (1.338, 0.50),
+        (1.68, 0.50),
+        (1.75, 0.82),
+        (2.00, 0.78),
+        (2.1384, 0.64),
+    ];
+
+    faces.drain(110..116);
+    materials.drain(110..116);
+
+    // Map strictly into the 100%-opaque dark underbody band of amldbodf.dds
+    // (u in [0.51, 0.59], raw_v in [0.42, 0.80]; C3D uv.y = 1.0 - raw_v).
+    let u_min = 0.51;
+    let u_max = 0.59;
+    let raw_v_rear = 0.80;
+    let raw_v_front = 0.42;
+    let x_min = anchors[0].0;
+    let x_max = anchors[3].0;
+    let max_half_width = 0.907;
+    for (section, (x, half_width)) in cross_sections.into_iter().enumerate() {
+        let seg = anchors
+            .windows(2)
+            .find(|w| x <= w[1].0)
+            .unwrap_or(&anchors[2..4]);
+        let (a, b) = (seg[0], seg[1]);
+        let run = b.0 - a.0;
+        let slope = (b.1 - a.1) / run;
+        let z = a.1 + slope * (x - a.0);
+        let t_x = (x - x_min) / (x_max - x_min);
+        let raw_v = raw_v_rear + (raw_v_front - raw_v_rear) * t_x;
+        let uv_y = 1.0 - raw_v;
+        let length = slope.hypot(1.0);
+        let index = vertices.len();
+        for y in [-half_width, half_width] {
+            let u = u_min + (u_max - u_min) * ((y / max_half_width + 1.0) * 0.5);
+            vertices.push(Vertex {
+                position: [x, y, z],
+                normal: [slope / length, 0.0, -1.0 / length],
+                uv: [u, uv_y],
+            });
+        }
+        if section > 0 {
+            faces.extend([[index - 2, index - 1, index], [index - 1, index + 1, index]]);
+            materials.extend([floor_material, floor_material]);
         }
     }
     Ok(())

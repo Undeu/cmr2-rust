@@ -11,7 +11,9 @@ use super::{
     BASE_FREQUENCY, EngineTransients,
     calibration::{
         DEFAULT_NOMINAL_RMS, ENGINE_FRONT_SPL_DB, EXHAUST_DAMAGE_MAX_BOOST_DB, EXHAUST_REAR_SPL_DB,
-        LIMITER_CRACK_PEAK_SPL_DB, PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
+        LANCER_EVO_OVERRUN_PEAK_SPL_DB, LANCER_EVO_SHIFT_POP_MAX_SPL_DB,
+        LANCER_EVO_SHIFT_POP_MIN_SPL_DB, LIMITER_CRACK_PEAK_SPL_DB,
+        PEUGEOT_206_OVERRUN_PEAK_SPL_DB,
         PEUGEOT_206_SHIFT_POP_MAX_SPL_DB, PEUGEOT_206_SHIFT_POP_MIN_SPL_DB,
         SUBARU_IMPREZA_OVERRUN_PEAK_SPL_DB, SUBARU_IMPREZA_SHIFT_POP_MAX_SPL_DB,
         SUBARU_IMPREZA_SHIFT_POP_MIN_SPL_DB, TRANSMISSION_WHINE_SPL_DB, TURBO_CHATTER_SPL_DB,
@@ -330,16 +332,16 @@ impl EngineMixer {
                     [0, 0],
                     prelooped,
                 )?;
-                // The game's 206 and Subaru turbo loop offsets are in bytes of mono PCM16
-                // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8).
+                // The game's 206, Subaru and Lancer turbo loop offsets are in bytes of mono PCM16
+                // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8; Lancer at 0x11f2a4 / 0x11f2dc).
                 let turbo = EnginePair::load(
                     entries,
                     &format!("ft-{sound}.wav"),
                     &format!("rt-{sound}.wav"),
-                    if matches!(sound, "206" | "sub") {
-                        [0x5a08 / 2, 0x715a / 2]
-                    } else {
-                        [0; 2]
+                    match sound {
+                        "206" | "sub" => [0x5a08 / 2, 0x715a / 2],
+                        "lancer" => [0x42d6 / 2, 0x4ec0 / 2],
+                        _ => [0; 2],
                     },
                     prelooped,
                 )?;
@@ -380,6 +382,15 @@ impl EngineMixer {
                 shift_pitch_jitter: true,
                 overrun_style: OverrunStyle::OrganicSubtleBursts,
                 overrun_flame_scale: 0.28,
+            }
+        } else if sound == "lancer" {
+            BackfireProfile {
+                shift_min_spl_db: LANCER_EVO_SHIFT_POP_MIN_SPL_DB,
+                shift_max_spl_db: LANCER_EVO_SHIFT_POP_MAX_SPL_DB,
+                overrun_peak_spl_db: LANCER_EVO_OVERRUN_PEAK_SPL_DB,
+                shift_pitch_jitter: true,
+                overrun_style: OverrunStyle::OrganicSubtleBursts,
+                overrun_flame_scale: 0.55,
             }
         } else {
             BackfireProfile::default()

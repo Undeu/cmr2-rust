@@ -25,7 +25,7 @@ Réimplémentation native en **Rust (édition 2024)** du moteur de *Colin McRae 
 ### Physique, suspensions et dégâts (`src/drive/`)
 - **Boucle physique fixe 120 Hz** interpolée (châssis, roues, caméra, ombres, télémétrie) et replay automatique en fin de spéciale.
 - **Pneus & transmission** : loi combinée SCTM commune aux deux essieux sur le maillage HPC, AWD/RWD/FWD, boîtes jusqu'à 6 rapports et différentiels réglables.
-- **Épures de suspension réalistes** : solveur cinématique MacPherson, double triangle (`upper_arm`) et triangle inversé (`inverted_arm`) configurés en millimètres (`cars/*/suspension.json`), avec butées hydrauliques. Profils : `206` (terre & asphalte), `impreza` ([épure](cars/impreza/EPURE.md)), `stratos` ([épure](cars/stratos/EPURE.md)), `mini` ([épure](cars/mini/EPURE.md)).
+- **Épures de suspension réalistes** : solveur cinématique MacPherson, double triangle (`upper_arm`) et triangle inversé (`inverted_arm`) configurés en millimètres (`cars/*/suspension.json`), avec butées hydrauliques. Profils : `206` (terre & asphalte), `impreza` ([épure](cars/impreza/EPURE.md)), `lancer` ([épure](cars/lancer/EPURE.md)), `stratos` ([épure](cars/stratos/EPURE.md)), `mini` ([épure](cars/mini/EPURE.md)).
 - **Collisions, dégâts & tissu** : déformation de coque énergétique (modèle Campbell), dégâts mécaniques réparables à l'assistance, bris de vitres, ouvrants articulés/arrachables et simulation de tissu pour les banderoles (`src/drive/cloth/`).
 
 ### Audio spatialisé (`src/drive/engine_audio/`) & manettes
@@ -46,7 +46,7 @@ Réimplémentation native en **Rust (édition 2024)** du moteur de *Colin McRae 
 |---|---|
 | `src/` | Sources du moteur : `drive/` (physique, `race_loop.rs`, `engine_audio/`, `scene/vehicle_lights/`, dégâts, ciel, effets), `gfx/` (`wgpu`, HDR, RT, shaders WGSL), `frontend/` (menus, service, course), `storage.rs` (chemins `My Games`) |
 | `crates/cmr2-formats/` | Crate autonome de parsing des formats PC (`CMPR`, `BFL`, `MS-ADPCM` et `wrap_pcm_wav`) |
-| `cars/` | Profils véhicules (`206`, `impreza`, `stratos`, `mini`), schémas JSON et dossiers `EPURE.md` |
+| `cars/` | Profils véhicules (`205`, `206`, `impreza`, `lancer`, `stratos`, `mini`), schémas JSON et dossiers `EPURE.md` |
 | `maps/schemas/` | Schéma JSON du format de spéciale SDK (`stage.schema.json`) |
 | `data/` | Calendrier WRC 2000, métadonnées et surfaces des spéciales (`stages_meta.json`, `stage_surfaces.json`), catalogue d'étoiles `stars_bsc5.bin` |
 | `tools/` | Validation (`Check-Repo.ps1`), synchro build (`Sync-Build.ps1`), revue (`Run-Review.ps1`), build démo (`Build-Demo.ps1`), SDK Python (`map_sdk.py`, `car_sdk.py`), assets célestes et tests Python |
@@ -91,7 +91,7 @@ target\release\cmr2-import.exe --drive --manual
 | Commande (`cmr2-import.exe`) | Action |
 |---|---|
 | `--play [--skip-intro]` | Menus complets, aire de service et courses |
-| `--drive [--manual] [--stage finland-1\|france-1\|sweden-1] [--car 206\|impreza\|stratos\|mini]` | Roulage libre avec HUD et menu pause |
+| `--drive [--manual] [--stage finland-1\|france-1\|sweden-1] [--car 205\|206\|impreza\|lancer\|stratos\|mini]` | Roulage libre avec HUD et menu pause |
 | `--sdk` | Sélecteur de voitures SDK sur Finlande 1 |
 | `--cars` / `--check-car <id>` | Liste ou valide les profils sous `cars/` (ou `CMR2_CARS`) |
 | `--check-map <dir> [--json]` | Audite une spéciale SDK (format, textures, marches chaussée, gabarit obstacles, pentes/dévers) |

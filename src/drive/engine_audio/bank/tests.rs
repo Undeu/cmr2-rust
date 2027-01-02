@@ -1108,3 +1108,43 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<()> {
+    use crate::drive::exhaust::{OverrunStyle, encode_overrun_grain};
+
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let mut mixer = AudioSource::Installed("lancer").load(&game)?;
+    assert_eq!(
+        mixer.backfire_profile.overrun_style,
+        OverrunStyle::OrganicSubtleBursts
+    );
+    assert!((mixer.backfire_profile.overrun_peak_spl_db - 127.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.shift_min_spl_db - 122.0).abs() < 1e-3);
+    assert!((mixer.backfire_profile.shift_max_spl_db - 136.0).abs() < 1e-3);
+    assert!(mixer.backfire_profile.shift_pitch_jitter);
+    assert!((mixer.backfire_profile.overrun_flame_scale - 0.55).abs() < 1e-3);
+    assert_eq!(mixer.turbo.front.loop_start, 0x42d6 / 2);
+    assert_eq!(mixer.turbo.rear.loop_start, 0x4ec0 / 2);
+
+    let sr = 48_000.0_f32;
+    mixer.set_target(5_400.0, 0.85, 0.9, 1.0, 0.0, 2.0, 0.0);
+    let mut engine_peak = 0.0_f32;
+    let mut exhaust_peak = 0.0_f32;
+    for _ in 0..2_400 {
+        let s = mixer.sample(sr);
+        assert!(s[0].is_finite() && s[1].is_finite());
+        engine_peak = engine_peak.max(s[0].abs());
+        exhaust_peak = exhaust_peak.max(s[1].abs());
+    }
+    assert!(engine_peak > 0.01, "expected audible front engine mix");
+    assert!(exhaust_peak > 0.01, "expected audible rear exhaust mix");
+
+    mixer.set_exhaust((1 << 11) | (encode_overrun_grain(0) << 8) | 190, 0);
+    let pop_peak = (0..4_800)
+        .map(|_| mixer.exhaust_sample(sr).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(pop_peak.is_finite() && pop_peak > 0.1, "expected audible overrun pop");
+    Ok(())
+}

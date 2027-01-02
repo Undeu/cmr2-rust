@@ -59,6 +59,13 @@ pub(super) const SUBARU_IMPREZA_OVERRUN_PEAK_SPL_DB: f32 = 128.5;
 pub(super) const SUBARU_IMPREZA_SHIFT_POP_MIN_SPL_DB: f32 = 117.0;
 pub(super) const SUBARU_IMPREZA_SHIFT_POP_MAX_SPL_DB: f32 = 125.5;
 
+/// Crête de détonation au lever de pied sur la Mitsubishi Lancer Evo VI (~127 dB SPL à 1 m).
+pub(super) const LANCER_EVO_OVERRUN_PEAK_SPL_DB: f32 = 127.0;
+
+/// Plage de crête de détonation au passage de rapport sur la Mitsubishi Lancer Evo VI (~122 à 136 dB SPL à 1 m).
+pub(super) const LANCER_EVO_SHIFT_POP_MIN_SPL_DB: f32 = 122.0;
+pub(super) const LANCER_EVO_SHIFT_POP_MAX_SPL_DB: f32 = 136.0;
+
 /// Crête de détonation au départ lancé (~133 dB SPL à 1 m).
 pub(super) const LAUNCH_POP_PEAK_SPL_DB: f32 = 133.0;
 

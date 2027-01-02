@@ -1,0 +1,235 @@
+{
+  "version": 1,
+  "name": "Mitsubishi Lancer Evolution VI",
+  "model": {
+    "type": "installed",
+    "stem": "mita1",
+    "wheels": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "hidden_nodes": [
+      13
+    ]
+  },
+  "wheel_variants": {
+    "texture_stem": "mita1",
+    "nodes": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "models": [
+      "mita1L",
+      "mita1S"
+    ]
+  },
+  "installed_sound": "lancer",
+  "installed_exhaust": "mit",
+  "wheel_centers_m": [
+    [0.755, -0.370, 1.338],
+    [-0.755, -0.370, 1.338],
+    [0.7525, -0.370, -1.172],
+    [-0.7525, -0.370, -1.172]
+  ],
+  "body_offset_m": 0.06,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "cockpit_filter": {
+    "skip_nodes": [
+      5,
+      2,
+      3
+    ],
+    "skip_textures": [
+      "bltmir"
+    ],
+    "node_clip_rules": [
+      {
+        "node": 1,
+        "max_z": 1.05
+      },
+      {
+        "node": 4,
+        "abs_x_and_max_y": [
+          0.58,
+          0.40
+        ],
+        "min_y": 0.45
+      }
+    ]
+  },
+  "chassis": {
+    "mass_kg": 1230,
+    "front_weight_share": 0.58,
+    "unsprung_kg": [
+      36,
+      35
+    ],
+    "center_height_m": 0.46,
+    "inertia_kg_m2": [
+      1720,
+      2020,
+      580
+    ],
+    "wheel_radius_m": [
+      0.327,
+      0.327
+    ],
+    "wheel_inertia_kg_m2": [
+      1.24,
+      1.24
+    ],
+    "aero_n_at_150_kmh": [
+      230,
+      380
+    ],
+    "drag_area_m2": 0.75,
+    "steering_compliance_scale": 0.78
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 114.0,
+      "droop_mm": 56.0,
+      "spring_n_per_mm": 48.5,
+      "compression_n_s_per_m": 4750.0,
+      "rebound_n_s_per_m": 6850.0,
+      "bar_diameter_mm": 16.4,
+      "camber_offset_deg": 0.55,
+      "toe_in_offset_deg": 0.10,
+      "damper": {
+        "compression_knee_mps": 0.30,
+        "rebound_knee_mps": 0.70,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 23000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.8,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.8
+      }
+    },
+    {
+      "bump_mm": 116.0,
+      "droop_mm": 56.0,
+      "spring_n_per_mm": 54.0,
+      "compression_n_s_per_m": 5400.0,
+      "rebound_n_s_per_m": 7600.0,
+      "bar_diameter_mm": 14.0,
+      "camber_offset_deg": 0.25,
+      "toe_in_offset_deg": 0.05,
+      "damper": {
+        "compression_knee_mps": 0.45,
+        "rebound_knee_mps": 0.90,
+        "hydraulic_window_mm": 30.0,
+        "hydraulic_n_s_per_m": 26000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.0,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 3.4
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1100,
+    "redline_rpm": 7500,
+    "inertia_kg_m2": 0.22,
+    "turbo": true,
+    "turbo_spool_s": 0.16,
+    "turbo_decay_s": 0.22,
+    "anti_lag": {
+      "mode": "fresh_air",
+      "trigger_rpm": 3500,
+      "cutoff_rpm": 2300,
+      "impulse_gain": 0.74,
+      "max_boost": 0.84,
+      "decay_scale": 1.30,
+      "engine_brake_reduction": 0.14,
+      "shift_pop_gain": 0.62
+    },
+    "torque_nm": [
+      [0, 0],
+      [1100, 145],
+      [1800, 265],
+      [2600, 410],
+      [3500, 515],
+      [4000, 505],
+      [4600, 468],
+      [5300, 412],
+      [6200, 342],
+      [7500, 252]
+    ]
+  },
+  "transmission": {
+    "layout": "awd",
+    "gears": [
+      3.083,
+      2.235,
+      1.750,
+      1.429,
+      1.192,
+      1.000
+    ],
+    "gear_count": 6,
+    "reverse_ratio": -3.15,
+    "primary_ratio": 1.0,
+    "final_drive": 5.50,
+    "clutch_capacity_nm": 780,
+    "differential": [
+      [22, 0.24, 0.05],
+      [40, 0.30, 0.09]
+    ],
+    "shift_profile": {
+      "gearbox_type": "sequential_dog",
+      "shift_time_s": 0.082,
+      "reengage_time_s": 0.028
+    },
+    "centre_differential": {
+      "front_torque_share": 0.50,
+      "max_lock_nm": 195.0,
+      "base_pressure": 0.12,
+      "throttle_gain": 0.72,
+      "brake_release": 0.85,
+      "handbrake_disconnect": true
+    }
+  },
+  "tarmac_transmission": {
+    "gears": [
+      2.917,
+      2.125,
+      1.700,
+      1.409,
+      1.192,
+      1.000
+    ],
+    "final_drive": 6.20
+  },
+  "tarmac_front_differential": [
+    20.0,
+    0.28,
+    0.04
+  ],
+  "tarmac_rear_differential": [
+    44.0,
+    0.34,
+    0.08
+  ],
+  "tarmac_centre_differential": {
+    "front_torque_share": 0.50,
+    "max_lock_nm": 180.0,
+    "base_pressure": 0.14,
+    "throttle_gain": 0.65,
+    "brake_release": 0.88,
+    "handbrake_disconnect": true
+  },
+  "brake_torque_nm": 3250,
+  "front_brake_share": 0.63,
+  "tarmac_front_brake_share": 0.67,
+  "handbrake_torque_nm": 1550,
+  "underbody_clearance_m": 0.21,
+  "exhaust_m": [0.477, -0.399, -2.072]
+}

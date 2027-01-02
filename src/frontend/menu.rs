@@ -1208,6 +1208,7 @@ impl Selection {
             "strts" => Some("stratos"),
             "mini" => Some("mini"),
             "sub" => Some("impreza"),
+            "lncer" => Some("lancer"),
             "205" => Some("205"),
             _ => None,
         }

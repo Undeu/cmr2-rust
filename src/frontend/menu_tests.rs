@@ -33,6 +33,7 @@ use super::*;
             credits: String::new(),
         };
         for (car, id) in [
+            (2, Some("lancer")),
             (4, Some("impreza")),
             (5, None),
             (9, Some("mini")),
