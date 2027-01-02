@@ -1029,7 +1029,7 @@ impl Exhaust {
             let flame_in = (raw_int * self.profile.overrun_flame_scale).clamp(0.0, 1.0);
             step.flash = step.flash.max(roll_flame(flame_in, false, &mut self.rng));
             if als.enabled {
-                step.als_impulse += 0.25 * raw_int;
+                step.als_impulse += 0.32 * raw_int;
             }
         }
         step
