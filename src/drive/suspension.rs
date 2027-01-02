@@ -2745,8 +2745,8 @@ mod tests {
         let [front, _, rear, _] = axles.wheels;
         assert!(!front.linkage(0.0, 0.0).trailing_arm);
         assert!(!rear.linkage(0.0, 0.0).trailing_arm);
-        assert!(front.linkage(0.0, 0.0).upper_arm.is_none());
-        assert!(rear.linkage(0.0, 0.0).upper_arm.is_none());
+        assert!(front.linkage(0.0, 0.0).upper_pivots.is_none());
+        assert!(rear.linkage(0.0, 0.0).upper_pivots.is_none());
         for (axle, strut) in [(0, front), (1, rear)] {
             let other = axles.wheels[axle * 2 + 1];
             let mut min_camber = f32::INFINITY;

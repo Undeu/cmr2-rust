@@ -1379,7 +1379,7 @@ mod tests {
         assert!((gravel_pt.spec().final_drive - 5.30).abs() < 1e-6);
         assert!((gravel_pt.spec().gears[0] - 2.88).abs() < 1e-6);
         let gravel_cd = gravel_pt.spec().centre_differential.unwrap();
-        assert!((gravel_cd.front_torque_share - 0.35).abs() < 1e-6);
+        assert!((gravel_cd.front_torque_share.unwrap() - 0.35).abs() < 1e-6);
         assert!((gravel_pt.front_setup_shares()[1] - 0.58).abs() < 1e-6);
 
         let tarmac_pt = metro.powertrain(CarSetup::france());
@@ -1387,7 +1387,7 @@ mod tests {
         assert!((tarmac_pt.spec().final_drive - 5.50).abs() < 1e-6);
         assert!((tarmac_pt.spec().gears[0] - 2.65).abs() < 1e-6);
         let tarmac_cd = tarmac_pt.spec().centre_differential.unwrap();
-        assert!((tarmac_cd.front_torque_share - 0.38).abs() < 1e-6);
+        assert!((tarmac_cd.front_torque_share.unwrap() - 0.38).abs() < 1e-6);
         assert!((tarmac_pt.front_setup_shares()[1] - 0.65).abs() < 1e-6);
     }
 
