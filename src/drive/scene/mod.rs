@@ -1935,6 +1935,7 @@ fn installed_sdk_exhaust_masks_remove_the_transparent_corners() -> Result<()> {
         ("escort", "aesdbodf.dds", 1),
         ("metro", "a6rdbodf.dds", 2),
         ("mini", "amcdbodf.dds", 1),
+        ("puma", "afpdbodf.dds", 1),
         ("stratos", "alsdbodf.dds", 2),
     ] {
         let package = Package::load(&game, id)?;

@@ -1188,6 +1188,7 @@ mod tests {
             root.join("cars/lancer/car.json"),
             root.join("cars/metro/car.json"),
             root.join("cars/mini/car.json"),
+            root.join("cars/puma/car.json"),
             root.join("cars/sierra/car.json"),
             root.join("cars/stratos/car.json"),
             root.join("cars/impreza/car.json"),
@@ -1207,6 +1208,7 @@ mod tests {
             root.join("cars/lancer/suspension.json"),
             root.join("cars/metro/suspension.json"),
             root.join("cars/mini/suspension.json"),
+            root.join("cars/puma/suspension.json"),
             root.join("cars/sierra/suspension.json"),
             root.join("cars/stratos/suspension.json"),
             root.join("cars/impreza/suspension.json"),
@@ -1389,6 +1391,34 @@ mod tests {
         let tarmac_cd = tarmac_pt.spec().centre_differential.unwrap();
         assert!((tarmac_cd.front_torque_share.unwrap() - 0.40).abs() < 1e-6);
         assert!((tarmac_pt.front_setup_shares()[1] - 0.69).abs() < 1e-6);
+    }
+
+    #[test]
+    fn puma_selects_gravel_and_tarmac_transmissions_and_diffs() {
+        let puma: Vehicle =
+            serde_json::from_str(include_str!("../../cars/puma/car.json")).unwrap();
+        puma.validate().unwrap();
+        assert_eq!(
+            puma.drive_layout(),
+            super::super::powertrain::DriveLayout::Fwd
+        );
+        assert!(!puma.engine.turbo);
+
+        let gravel_pt = puma.powertrain(CarSetup::default());
+        assert_eq!(gravel_pt.spec().gear_count, 6);
+        assert!((gravel_pt.spec().final_drive - 5.75).abs() < 1e-6);
+        assert!((gravel_pt.spec().gears[0] - 2.92).abs() < 1e-6);
+        assert!(gravel_pt.spec().centre_differential.is_none());
+        assert!((gravel_pt.front_setup_shares()[0] - 1.0).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[1] - 0.70).abs() < 1e-6);
+
+        let tarmac_pt = puma.powertrain(CarSetup::france());
+        assert_eq!(tarmac_pt.spec().gear_count, 6);
+        assert!((tarmac_pt.spec().final_drive - 5.55).abs() < 1e-6);
+        assert!((tarmac_pt.spec().gears[0] - 2.75).abs() < 1e-6);
+        assert!(tarmac_pt.spec().centre_differential.is_none());
+        assert!((tarmac_pt.front_setup_shares()[0] - 1.0).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.76).abs() < 1e-6);
     }
 
     #[test]

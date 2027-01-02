@@ -931,6 +931,7 @@ mod cockpit_tests {
             ("6r4a5", false),
             ("esca5", false),
             ("mina5", false),
+            ("puma5", true),
             ("stra5", true),
         ] {
             let model_bytes = crate::decode(&game.join("Game/Cars").join(format!("{stem}.c3d")))?;

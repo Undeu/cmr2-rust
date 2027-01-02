@@ -41,6 +41,7 @@ use super::*;
             (10, Some("metro")),
             (11, Some("stratos")),
             (12, Some("205")),
+            (13, Some("puma")),
             (14, Some("escort")),
         ] {
             let mut selection = Selection {
@@ -67,7 +68,7 @@ use super::*;
         }
         assert!(
             !Selection {
-                car: 13,
+                car: 7,
                 ..Selection::default()
             }
             .playable()

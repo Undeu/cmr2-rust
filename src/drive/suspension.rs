@@ -2732,6 +2732,235 @@ mod tests {
     }
 
     #[test]
+    fn puma_closes_both_trains_with_symmetry_and_ackermann() {
+        let puma: super::super::vehicle::Vehicle =
+            serde_json::from_str(include_str!("../../cars/puma/car.json")).unwrap();
+        let profile = include_str!("../../cars/puma/suspension.json");
+        let centers = puma.wheel_centers_m.unwrap().map(Vec3::from_array);
+        let [front_radius, rear_radius] = puma.chassis.wheel_radius_m;
+        let mut axles = Axles::new(centers, [front_radius, front_radius, rear_radius, rear_radius])
+            .with_vehicle_and_profile(puma.chassis, puma.tarmac_suspension, profile)
+            .unwrap();
+        axles.apply_suspension_setup(CarSetup::with_tires(puma.tires));
+        let [front, _, rear, _] = axles.wheels;
+        assert!(!front.linkage(0.0, 0.0).trailing_arm);
+        assert!(rear.linkage(0.0, 0.0).trailing_arm);
+        for (axle, strut) in [(0, front), (1, rear)] {
+            let other = axles.wheels[axle * 2 + 1];
+            let mut min_camber = f32::INFINITY;
+            let mut max_camber = f32::NEG_INFINITY;
+            let mut min_toe = f32::INFINITY;
+            let mut max_toe = f32::NEG_INFINITY;
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!(
+                    (left.camber_deg - right.camber_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric camber"
+                );
+                assert!(
+                    (left.steer_deg + right.steer_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric toe"
+                );
+                let bar = axles.anti_roll([travel; 4])[axle].twist;
+                assert!(bar.abs() < 1e-5, "axle {axle} step {step}: non-zero bar {bar}");
+                min_camber = min_camber.min(left.camber_deg);
+                max_camber = max_camber.max(left.camber_deg);
+                min_toe = min_toe.min(left.toe_in_deg);
+                max_toe = max_toe.max(left.toe_in_deg);
+            }
+            let neutral = strut.alignment(Wheel::default(), 0.0);
+            let bump = strut.alignment(
+                Wheel {
+                    travel: strut.setup.bump,
+                    ..Default::default()
+                },
+                0.0,
+            );
+            let rc_gravel = axles.roll_center_height(axle, [0.0; 4]);
+            let camber_span = max_camber - min_camber;
+            let toe_span = max_toe - min_toe;
+            println!(
+                "Puma gravel axle {axle}: neutral camber={:.2}°, bump camber={:.2}°, range=[{min_camber:.2}, {max_camber:.2}]° (span={camber_span:.2}°), motion_ratio={:.3}, toe={:.2}° ([{min_toe:.2}, {max_toe:.2}]°, span={toe_span:.2}°), RC={:?}",
+                neutral.camber_deg,
+                bump.camber_deg,
+                neutral.motion_ratio,
+                neutral.toe_in_deg,
+                rc_gravel.map(|v| v * 1000.0)
+            );
+            if axle == 0 {
+                let rc_gravel_mm = rc_gravel.unwrap() * 1000.0;
+                assert!(
+                    bump.camber_deg < neutral.camber_deg,
+                    "front axle should gain negative camber in bump ({:.2}° -> {:.2}°)",
+                    neutral.camber_deg,
+                    bump.camber_deg
+                );
+                assert!(
+                    rc_gravel_mm > 75.0,
+                    "front gravel RC should be > 75.0mm, got {rc_gravel_mm:.1}mm"
+                );
+                assert!(
+                    toe_span < 0.25,
+                    "front gravel toe span too high: {toe_span:.2}°"
+                );
+            } else {
+                assert!(
+                    (130.0..=210.0).contains(&(rc_gravel.unwrap() * 1000.0)),
+                    "rear twist-beam RC gravel out of 130..=210mm, got {:?}",
+                    rc_gravel.map(|v| v * 1000.0)
+                );
+                assert!(
+                    camber_span < 0.15,
+                    "rear twist-beam camber span too high: {camber_span:.3}°"
+                );
+                assert!(
+                    toe_span < 0.05,
+                    "rear twist-beam toe span too high: {toe_span:.3}°"
+                );
+                assert!(
+                    neutral.motion_ratio > 0.85,
+                    "rear damper motion ratio too low: {:.3}",
+                    neutral.motion_ratio
+                );
+            }
+        }
+        let lock = [0, 1].map(|i| {
+            axles.wheels[i]
+                .alignment(Wheel::default(), STEERING_LOCK)
+                .steer_deg
+        });
+        let ackermann = axles.ackermann_percent(lock).unwrap();
+        println!("Puma: full lock {lock:?} deg, Ackermann {ackermann:.1}%");
+        assert!(lock[0].abs().min(lock[1].abs()) > 28.0);
+        assert!(lock[0] > lock[1]);
+        assert!(
+            (15.0..=25.0).contains(&ackermann),
+            "Puma Ackermann out of 15..=25%: {ackermann:.1}%"
+        );
+
+        let france_setup = super::super::Stage::FRANCE.default_car_setup(Some("puma"), puma.tires);
+        assert!(france_setup.is_tarmac_suspension());
+        assert_eq!(france_setup.ride_height_mm(), -24);
+        axles.apply_suspension_setup(france_setup);
+        let static_travel = axles.wheels.map(|wheel| wheel.static_travel);
+        for (axle, strut) in [(0, axles.wheels[0]), (1, axles.wheels[2])] {
+            let other = axles.wheels[axle * 2 + 1];
+            let mut min_toe = f32::INFINITY;
+            let mut max_toe = f32::NEG_INFINITY;
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!((left.camber_deg - right.camber_deg).abs() < 1e-3);
+                assert!((left.steer_deg + right.steer_deg).abs() < 1e-3);
+                min_toe = min_toe.min(left.toe_in_deg);
+                max_toe = max_toe.max(left.toe_in_deg);
+            }
+            let tarmac_static = strut.alignment(
+                Wheel {
+                    travel: strut.static_travel,
+                    ..Default::default()
+                },
+                0.0,
+            );
+            let rc_tarmac = axles.roll_center_height(axle, static_travel);
+            let droop_spring = strut
+                .suspension_force(
+                    Wheel {
+                        travel: -0.020,
+                        ..Default::default()
+                    },
+                    0.0,
+                )
+                .spring;
+            println!(
+                "Puma tarmac(-24mm) axle {axle}: static travel={:.1}mm, camber={:.2}°, toe={:.2}° ([{min_toe:.2}, {max_toe:.2}]°), motion_ratio={:.3}, RC={:?}, spring@-20mm={droop_spring:.0}N",
+                strut.static_travel * 1000.0,
+                tarmac_static.camber_deg,
+                tarmac_static.toe_in_deg,
+                tarmac_static.motion_ratio,
+                rc_tarmac.map(|v| v * 1000.0)
+            );
+            if axle == 0 {
+                let rc_tarmac_mm = rc_tarmac.unwrap() * 1000.0;
+                assert!(
+                    rc_tarmac_mm > 45.0,
+                    "front tarmac(-24mm) RC should be > 45.0mm, got {rc_tarmac_mm:.1}mm"
+                );
+            } else {
+                let rc_tarmac_mm = rc_tarmac.unwrap() * 1000.0;
+                assert!(
+                    (110.0..=180.0).contains(&rc_tarmac_mm),
+                    "rear twist-beam tarmac(-24mm) RC out of 110..=180mm: {rc_tarmac_mm:.1}mm"
+                );
+            }
+            assert!(
+                droop_spring > 100.0,
+                "axle {axle} tarmac(-24mm) spring unseated at -20mm droop: {droop_spring:.1}N"
+            );
+        }
+
+        let low_setup = CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true);
+        assert_eq!(low_setup.ride_height_mm(), -44);
+        axles.apply_suspension_setup(low_setup);
+        let low_travel = axles.wheels.map(|wheel| wheel.static_travel);
+        for (axle, strut) in [(0, axles.wheels[0]), (1, axles.wheels[2])] {
+            let rc_low = axles.roll_center_height(axle, low_travel);
+            let zero_spring = strut.suspension_force(Wheel::default(), 0.0).spring;
+            println!(
+                "Puma tarmac(-44mm) axle {axle}: static travel={:.1}mm, RC={:?}, spring@0mm={zero_spring:.0}N",
+                strut.static_travel * 1000.0,
+                rc_low.map(|v| v * 1000.0)
+            );
+            if axle == 0 {
+                let rc_low_mm = rc_low.unwrap() * 1000.0;
+                assert!(
+                    rc_low_mm > 15.0,
+                    "front tarmac(-44mm) RC should be > 15.0mm, got {rc_low_mm:.1}mm"
+                );
+            } else {
+                let rc_low_mm = rc_low.unwrap() * 1000.0;
+                assert!(
+                    (90.0..=160.0).contains(&rc_low_mm),
+                    "rear twist-beam tarmac(-44mm) RC out of 90..=160mm: {rc_low_mm:.1}mm"
+                );
+            }
+            assert!(
+                zero_spring > 100.0,
+                "axle {axle} tarmac(-44mm) spring unseated at 0mm travel: {zero_spring:.1}N"
+            );
+        }
+
+        // Verify twist-beam roll coupling keeps both rear wheels tilted with the beam.
+        let roll_travel = [0.0, 0.0, 0.04, -0.04];
+        let expected_phi_deg = (0.08_f32).atan2(1.436).to_degrees();
+        for idx in [2, 3] {
+            let uncoupled = axles.wheels[idx].pose(roll_travel[idx], 0.0).rotation;
+            let coupled = axles.wheel_pose(idx, roll_travel, 0.0).rotation;
+            let (_, _, delta_roll) = (coupled * uncoupled.conjugate()).to_euler(EulerRot::YXZ);
+            assert!(
+                (delta_roll.to_degrees() - expected_phi_deg).abs() < 0.15,
+                "rear wheel {idx} twist-beam roll angle {:.2}° != expected {expected_phi_deg:.2}°",
+                delta_roll.to_degrees()
+            );
+        }
+    }
+
+    #[test]
     fn metro_closes_both_trains_with_symmetry_and_ackermann() {
         let metro: super::super::vehicle::Vehicle =
             serde_json::from_str(include_str!("../../cars/metro/car.json")).unwrap();

@@ -597,7 +597,10 @@ pub(super) fn build_cockpit_glass_parts(
 
     for part in parts
         .iter()
-        .filter(|p| p.alpha == Alpha::Glass && p.texture_name.contains("glodf"))
+        .filter(|p| {
+            p.alpha == Alpha::Glass
+                && (p.texture_name.contains("glodf") || p.texture_name.contains("gladf"))
+        })
     {
         // Collect windshield triangles first so we know their exact V span for non-mirrored sunstrip UVs.
         let mut ws_tris = Vec::new();

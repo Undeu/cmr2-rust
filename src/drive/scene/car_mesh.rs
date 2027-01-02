@@ -284,7 +284,9 @@ pub(in crate::drive) fn alternate_wheels_from_parsed(
 fn alpha_for_material(name: Option<&str>) -> Alpha {
     match name {
         Some("sdk_glass") => Alpha::Glass,
-        Some(n) if n.ends_with("glidf") || n.ends_with("glodf") => Alpha::Glass,
+        Some(n) if n.ends_with("glidf") || n.ends_with("glodf") || n.ends_with("gladf") => {
+            Alpha::Glass
+        }
         Some(crate::car::EXHAUST_MATERIAL | "ap2intdf") => Alpha::Mask,
         _ => Alpha::Opaque,
     }
@@ -1512,6 +1514,8 @@ mod direct_c3d_tests {
     fn alpha_for_material_detects_generic_pc_glass_suffixes() {
         assert_eq!(alpha_for_material(Some("afoglidf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("afoglodf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("afpgladf")), Alpha::Glass);
+        assert_eq!(alpha_for_material(Some("afpglidf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("ap2glidf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("asiglodf")), Alpha::Glass);
         assert_eq!(alpha_for_material(Some("sdk_glass")), Alpha::Glass);

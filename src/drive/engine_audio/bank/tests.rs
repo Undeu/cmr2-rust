@@ -1569,3 +1569,37 @@ fn metro_sound_bank_loads_without_turbo_boost() -> Result<()> {
     assert!(exhaust_peak > 0.01, "expected audible NA rear exhaust mix");
     Ok(())
 }
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn puma_sound_bank_loads_without_turbo_boost() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let mut mixer = AudioSource::Installed("focus").load(&game)?;
+    assert!(
+        (mixer.turbo.front.restart - (0x32a8 / 2) as f32).abs() < 256.0,
+        "unexpected front turbo loop restart: {}",
+        mixer.turbo.front.restart
+    );
+    assert!(
+        (mixer.turbo.rear.restart - (0x486a / 2) as f32).abs() < 256.0,
+        "unexpected rear turbo loop restart: {}",
+        mixer.turbo.rear.restart
+    );
+
+    let sr = 48_000.0_f32;
+    mixer.rpm = 9_000.0;
+    mixer.load = 1.0;
+    mixer.under_load = true;
+    mixer.fade_in = 1.0;
+    let mut engine_peak = 0.0_f32;
+    let mut exhaust_peak = 0.0_f32;
+    for _ in 0..2_400 {
+        let s = mixer.sample(9_000.0, 35.0, 0.0, sr, 1.0, false);
+        assert!(s.engine.is_finite() && s.exhaust.is_finite());
+        engine_peak = engine_peak.max(s.engine.abs());
+        exhaust_peak = exhaust_peak.max(s.exhaust.abs());
+    }
+    assert!(engine_peak > 0.01, "expected audible NA front engine mix");
+    assert!(exhaust_peak > 0.01, "expected audible NA rear exhaust mix");
+    Ok(())
+}

@@ -18,6 +18,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         ("sierra", DriveLayout::Rwd),
         ("escort", DriveLayout::Rwd),
         ("metro", DriveLayout::Awd),
+        ("puma", DriveLayout::Fwd),
         ("205", DriveLayout::Awd),
     ] {
         let package = vehicle::Package::load(&game, id)?;
@@ -32,6 +33,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
             "sierra" => [1.480, 1.480, 2.620],
             "escort" => [1.430, 1.430, 2.482],
             "metro" => [1.384, 1.545, 2.463],
+            "puma" => [1.482, 1.436, 2.447],
             _ => [1.478, 1.478, 2.520],
         };
         let [fl, fr, rl, rr] = axles.wheels.map(|wheel| wheel.hub);
