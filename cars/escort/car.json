@@ -169,9 +169,9 @@
     0.30,
     0.16
   ],
-  "brake_torque_nm": 1950,
-  "front_brake_share": 0.58,
-  "tarmac_front_brake_share": 0.64,
+  "brake_torque_nm": 1900,
+  "front_brake_share": 0.62,
+  "tarmac_front_brake_share": 0.70,
   "handbrake_torque_nm": 1350,
   "underbody_clearance_m": 0.19,
   "exhaust_m": [0.349, -0.394, -1.982]
