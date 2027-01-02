@@ -1110,6 +1110,70 @@ fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Resul
 }
 
 #[test]
+fn continuous_bed_crossfades_smoothly_and_is_deterministic_on_synthetic_bank() {
+    use crate::drive::exhaust::OverrunStyle;
+
+    let mut cfg = BankConfig::default();
+    cfg.stem = Some("lancer".to_owned());
+    let mut mixer = synthetic_bank_with_len(cfg, 1_600);
+    assert_eq!(mixer.backfire_profile.overrun_style, OverrunStyle::ContinuousBed);
+    assert!(mixer.overrun_bed.has_audio());
+
+    let sr = 48_000.0_f32;
+    let render_stream = |reset: u32, m: &mut EngineMixer| -> Vec<f32> {
+        m.set_transients(EngineTransients {
+            reset,
+            ..Default::default()
+        });
+        m.rpm = 5_800.0;
+        m.engine_redline_rpm = 7_500.0;
+        m.set_exhaust((1 << 11) | 220, 0);
+        let mut out = Vec::with_capacity((sr * 0.60) as usize);
+        for i in 0..((sr * 0.60) as usize) {
+            let t = i as f32 / (sr * 0.60);
+            m.rpm = 6_200.0 - 3_000.0 * t;
+            // Change gain smoothly inside the same episode seq; must not restart bed.
+            if i == (sr * 0.25) as usize {
+                m.set_exhaust((1 << 11) | 200, 0);
+            }
+            let s = m.exhaust_sample(sr);
+            assert!(s.is_finite(), "non-finite sample at {i}");
+            out.push(s);
+        }
+        out
+    };
+
+    let r1 = render_stream(1, &mut mixer);
+    let r2 = render_stream(2, &mut mixer);
+    assert_eq!(r1, r2, "ContinuousBed must be bit-identical after transient_reset");
+
+    // No dead silence dropouts across the 0.60 s continuous sweep.
+    let win = (sr * 0.050) as usize;
+    let mut rms_windows = Vec::new();
+    for chunk in r1.chunks_exact(win).skip(1) {
+        let sq: f64 = chunk.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+        rms_windows.push((sq / win as f64).sqrt() as f32);
+    }
+    let min_rms = rms_windows.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_rms = rms_windows.iter().copied().fold(0.0_f32, f32::max);
+    assert!(
+        min_rms > 0.30 * max_rms,
+        "unexpected dropout in synthetic ContinuousBed: min_rms={min_rms:.3}, max_rms={max_rms:.3}"
+    );
+
+    // Smooth release fades completely to 0.0 within 45 ms.
+    mixer.set_exhaust(1 << 11, 0);
+    for _ in 0..((sr * 0.045) as usize) {
+        let _ = mixer.exhaust_sample(sr);
+    }
+    assert_eq!(
+        mixer.exhaust_sample(sr),
+        0.0,
+        "ContinuousBed must fade to 0.0 within 45 ms on release"
+    );
+}
+
+#[test]
 #[ignore = "requiert les données de l’installation PC"]
 fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<()> {
     use super::super::camera_dsp::{AudioCameraProfile, CameraDsp, MAX_CHANNELS};
@@ -1119,7 +1183,7 @@ fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<(
     let mut mixer = AudioSource::Installed("lancer").load(&game)?;
     assert_eq!(
         mixer.backfire_profile.overrun_style,
-        OverrunStyle::LegacyLoop
+        OverrunStyle::ContinuousBed
     );
     assert!((mixer.backfire_profile.overrun_peak_spl_db - 138.0).abs() < 1e-3);
     assert!((mixer.backfire_profile.shift_min_spl_db - 134.0).abs() < 1e-3);
@@ -1137,6 +1201,23 @@ fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<(
         mixer.turbo.rear.restart
     );
 
+    // Verify all 4 RMS-equalized bed clips match RMS within 0.1 dB.
+    assert_eq!(mixer.overrun_bed.active_indices.len(), 4);
+    let clip_rms: Vec<f32> = mixer
+        .overrun_bed
+        .clips
+        .iter()
+        .map(|c| c.pcm.rms())
+        .collect();
+    let ref_rms = clip_rms[0];
+    for (i, &r) in clip_rms.iter().enumerate() {
+        let diff_db = 20.0 * (r / ref_rms).log10();
+        assert!(
+            diff_db.abs() <= 0.1,
+            "bed clip {i} RMS diff {diff_db:+.3} dB exceeds ±0.1 dB (rms={r:.4}, ref={ref_rms:.4})"
+        );
+    }
+
     let sr = 48_000.0_f32;
     mixer.rpm = 5_400.0;
     mixer.load = 0.85;
@@ -1153,15 +1234,70 @@ fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<(
     assert!(engine_peak > 0.01, "expected audible front engine mix");
     assert!(exhaust_peak > 0.01, "expected audible rear exhaust mix");
 
-    // Full overrun detonation (det1, idx = 0, gain = 255)
-    mixer.set_exhaust((1 << 11) | 255, 0);
-    let overrun_peak = (0..((sr * 0.75) as usize))
-        .map(|_| mixer.exhaust_sample(sr).abs())
-        .fold(0.0_f32, f32::max);
+    // 3.0 s sustained overrun sweep (6500 -> 2800 RPM): gap-free continuity & peak SPL.
+    let render_bed_sweep = |reset: u32, m: &mut EngineMixer| -> Vec<f32> {
+        m.set_transients(EngineTransients {
+            reset,
+            ..Default::default()
+        });
+        m.engine_redline_rpm = 7_500.0;
+        let frames = (sr * 3.0) as usize;
+        let mut out = Vec::with_capacity(frames);
+        m.set_exhaust((1 << 11) | 255, 0);
+        for i in 0..frames {
+            let t = i as f32 / frames as f32;
+            m.rpm = 6_500.0 - 3_700.0 * t;
+            out.push(m.exhaust_sample(sr));
+        }
+        out
+    };
+    let sweep1 = render_bed_sweep(1, &mut mixer);
+    let sweep2 = render_bed_sweep(2, &mut mixer);
+    assert_eq!(sweep1, sweep2, "real lancer bed sweep must be deterministic after reset");
+
+    let overrun_peak = sweep1.iter().copied().fold(0.0_f32, |acc, v| acc.max(v.abs()));
     let overrun_spl = linear_to_spl(overrun_peak);
     assert!(
         overrun_spl > 135.0,
         "expected apocalyptic overrun detonation > 135 dB SPL, got {overrun_spl:.2} dB SPL"
+    );
+    let max_allowed_peak = spl_to_linear(mixer.backfire_profile.overrun_peak_spl_db) * 1.05;
+    assert!(
+        overrun_peak <= max_allowed_peak,
+        "unexpected seam spike: overrun_peak={overrun_peak:.3} > 1.05x target ({max_allowed_peak:.3})"
+    );
+
+    // Every 100 ms window after the initial 100 ms attack must stay continuous.
+    let win = (sr * 0.100) as usize;
+    let mut win_rmss: Vec<f32> = sweep1[win..]
+        .chunks_exact(win)
+        .map(|chunk| {
+            let sq: f64 = chunk.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+            (sq / win as f64).sqrt() as f32
+        })
+        .collect();
+    win_rmss.sort_by(f32::total_cmp);
+    let min_rms = win_rmss[0];
+    let median_rms = win_rmss[win_rmss.len() / 2];
+    let max_rms = *win_rmss.last().unwrap();
+    println!(
+        "Lancer ContinuousBed 3s sweep: peak={overrun_spl:.2} dB SPL | 100ms RMS min={min_rms:.2} med={median_rms:.2} max={max_rms:.2} (ratio={:.3})",
+        min_rms / median_rms
+    );
+    assert!(
+        min_rms > 0.35 * median_rms,
+        "gap/dropout detected in ContinuousBed: min_rms={min_rms:.3}, median_rms={median_rms:.3}"
+    );
+
+    // Smooth release fades completely to 0.0 within 45 ms when gain drops to 0.
+    mixer.set_exhaust(1 << 11, 0);
+    for _ in 0..((sr * 0.045) as usize) {
+        let _ = mixer.exhaust_sample(sr);
+    }
+    assert_eq!(
+        mixer.exhaust_sample(sr),
+        0.0,
+        "ContinuousBed must reach 0.0 within 45 ms after release"
     );
 
     // Full shift pop (idx = SHIFT_POP, gain = 255)

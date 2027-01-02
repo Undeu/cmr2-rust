@@ -1,5 +1,6 @@
 pub(super) mod config;
 mod multitrack;
+mod overrun_bed;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -47,6 +48,7 @@ struct OverrunVoice {
 }
 use config::{BankConfig, BankMode, RpmLayerSpec};
 use multitrack::{CONTROL_BLOCK, MultitrackMix, RpmLayer, TurboSpool, sample_layer_stack};
+use overrun_bed::{ContinuousBedBank, ContinuousBedState};
 
 #[derive(Clone, Copy)]
 pub(in crate::drive) enum AudioSource<'a> {
@@ -173,6 +175,8 @@ pub(super) struct EngineMixer {
     backfire: [Pcm; 5],
     overrun_grains: [Pcm; OVERRUN_GRAIN_COUNT],
     overrun_voices: [OverrunVoice; OVERRUN_VOICES],
+    overrun_bed: ContinuousBedBank,
+    overrun_bed_state: ContinuousBedState,
     pub(super) backfire_profile: BackfireProfile,
     detonation: u32,
     detonation_cursor: f32,
@@ -361,6 +365,7 @@ impl EngineMixer {
                 rate: PLAYBACK_HZ,
             },
         ];
+        let overrun_bed = ContinuousBedBank::build(&backfire);
         for pcm in &mut backfire {
             pcm.normalize_peak(1.0, 24.0);
         }
@@ -389,7 +394,7 @@ impl EngineMixer {
                 shift_max_spl_db: LANCER_EVO_SHIFT_POP_MAX_SPL_DB,
                 overrun_peak_spl_db: LANCER_EVO_OVERRUN_PEAK_SPL_DB,
                 shift_pitch_jitter: true,
-                overrun_style: OverrunStyle::LegacyLoop,
+                overrun_style: OverrunStyle::ContinuousBed,
                 overrun_flame_scale: 1.0,
             }
         } else {
@@ -461,6 +466,8 @@ impl EngineMixer {
             backfire,
             overrun_grains,
             overrun_voices: [OverrunVoice::default(); OVERRUN_VOICES],
+            overrun_bed,
+            overrun_bed_state: ContinuousBedState::default(),
             backfire_profile,
             detonation: 0,
             detonation_cursor: 0.0,
@@ -513,6 +520,7 @@ impl EngineMixer {
             self.detonation_pitch = 1.0;
             self.detonation_env = 0.0;
             self.overrun_voices = [OverrunVoice::default(); OVERRUN_VOICES];
+            self.overrun_bed_state.reset();
             self.shift_pop_gain = 0.0;
             self.chatter_command = 0;
             self.chatter_cursor = self.chatter.samples.len() as f32;
@@ -549,107 +557,148 @@ impl EngineMixer {
     }
 
     pub(super) fn set_exhaust(&mut self, detonation: u32, chatter: u32) {
-        if self.backfire_profile.overrun_style == OverrunStyle::OrganicSubtleBursts {
-            let seq = detonation >> 11;
-            let idx = ((detonation >> 8) & 7) as usize;
-            let gain_byte = detonation as u8;
-            if seq != self.detonation >> 11 {
-                if idx == SHIFT_POP {
-                    self.detonation_cursor = 0.0;
-                    self.detonation_env = 1.0;
-                    self.shift_pop_gain = if gain_byte > 0 {
-                        f32::from(gain_byte) / 255.0
-                    } else {
-                        1.0
-                    };
-                    let hash = seq.wrapping_mul(2_654_435_761) >> 16;
-                    let unit = (hash & 0xFFFF) as f32 / 65_535.0;
-                    self.detonation_pitch = if self.backfire_profile.shift_pitch_jitter {
-                        (1.06 - 0.16 * self.shift_pop_gain + (unit - 0.5) * 0.16).clamp(0.84, 1.16)
-                    } else {
-                        1.0
-                    };
+        match self.backfire_profile.overrun_style {
+            OverrunStyle::OrganicSubtleBursts => {
+                let seq = detonation >> 11;
+                let idx = ((detonation >> 8) & 7) as usize;
+                let gain_byte = detonation as u8;
+                if seq != self.detonation >> 11 {
+                    if idx == SHIFT_POP {
+                        self.detonation_cursor = 0.0;
+                        self.detonation_env = 1.0;
+                        self.shift_pop_gain = if gain_byte > 0 {
+                            f32::from(gain_byte) / 255.0
+                        } else {
+                            1.0
+                        };
+                        let hash = seq.wrapping_mul(2_654_435_761) >> 16;
+                        let unit = (hash & 0xFFFF) as f32 / 65_535.0;
+                        self.detonation_pitch = if self.backfire_profile.shift_pitch_jitter {
+                            (1.06 - 0.16 * self.shift_pop_gain + (unit - 0.5) * 0.16)
+                                .clamp(0.84, 1.16)
+                        } else {
+                            1.0
+                        };
+                        for voice in &mut self.overrun_voices {
+                            if voice.active {
+                                voice.releasing = true;
+                            }
+                        }
+                    } else if gain_byte > 0 {
+                        let h1 = seq.wrapping_mul(2_654_435_761) ^ (seq >> 16);
+                        let h2 = h1.wrapping_mul(2_246_822_519) ^ (h1 >> 13);
+                        let u_pitch = (h1 & 0xFFFF) as f32 / 65_535.0;
+                        let u_tone = (h2 & 0xFFFF) as f32 / 65_535.0;
+                        let gain_norm = f32::from(gain_byte) / 255.0;
+                        let pitch = (0.86 + 0.08 * gain_norm + 0.20 * u_pitch).clamp(0.84, 1.18);
+                        let min_hz = 1_800.0 + 1_600.0 * gain_norm;
+                        let max_hz = 4_200.0 + 5_300.0 * gain_norm;
+                        let lp_cutoff_hz = min_hz + (max_hz - min_hz) * u_tone;
+                        let grain = decode_overrun_grain(idx);
+                        // Trim det2 slightly since it already carries 75% of its energy > 800 Hz.
+                        let grain_trim = if grain == 1 { 0.72 } else { 1.0 };
+                        let gain = spl_to_linear(self.backfire_profile.overrun_peak_spl_db)
+                            * gain_norm
+                            * grain_trim;
+
+                        let slot = self
+                            .overrun_voices
+                            .iter()
+                            .position(|v| !v.active)
+                            .unwrap_or_else(|| {
+                                self.overrun_voices
+                                    .iter()
+                                    .enumerate()
+                                    .max_by(|(_, a), (_, b)| {
+                                        let pa = a.cursor
+                                            / (self.overrun_grains[a.grain].samples.len() as f32)
+                                                .max(1.0);
+                                        let pb = b.cursor
+                                            / (self.overrun_grains[b.grain].samples.len() as f32)
+                                                .max(1.0);
+                                        pa.total_cmp(&pb)
+                                    })
+                                    .map_or(0, |(i, _)| i)
+                            });
+                        self.overrun_voices[slot] = OverrunVoice {
+                            active: true,
+                            grain,
+                            cursor: 0.0,
+                            pitch,
+                            gain,
+                            lp_state: 0.0,
+                            lp_cutoff_hz,
+                            env: 1.0,
+                            releasing: false,
+                        };
+                    }
+                }
+                if idx != SHIFT_POP && gain_byte == 0 {
                     for voice in &mut self.overrun_voices {
                         if voice.active {
                             voice.releasing = true;
                         }
                     }
-                } else if gain_byte > 0 {
-                    let h1 = seq.wrapping_mul(2_654_435_761) ^ (seq >> 16);
-                    let h2 = h1.wrapping_mul(2_246_822_519) ^ (h1 >> 13);
-                    let u_pitch = (h1 & 0xFFFF) as f32 / 65_535.0;
-                    let u_tone = (h2 & 0xFFFF) as f32 / 65_535.0;
-                    let gain_norm = f32::from(gain_byte) / 255.0;
-                    let pitch = (0.86 + 0.08 * gain_norm + 0.20 * u_pitch).clamp(0.84, 1.18);
-                    let min_hz = 1_800.0 + 1_600.0 * gain_norm;
-                    let max_hz = 4_200.0 + 5_300.0 * gain_norm;
-                    let lp_cutoff_hz = min_hz + (max_hz - min_hz) * u_tone;
-                    let grain = decode_overrun_grain(idx);
-                    // Trim det2 slightly since it already carries 75% of its energy > 800 Hz.
-                    let grain_trim = if grain == 1 { 0.72 } else { 1.0 };
-                    let gain = spl_to_linear(self.backfire_profile.overrun_peak_spl_db)
-                        * gain_norm
-                        * grain_trim;
-
-                    let slot = self
-                        .overrun_voices
-                        .iter()
-                        .position(|v| !v.active)
-                        .unwrap_or_else(|| {
-                            self.overrun_voices
-                                .iter()
-                                .enumerate()
-                                .max_by(|(_, a), (_, b)| {
-                                    let pa = a.cursor
-                                        / (self.overrun_grains[a.grain].samples.len() as f32)
-                                            .max(1.0);
-                                    let pb = b.cursor
-                                        / (self.overrun_grains[b.grain].samples.len() as f32)
-                                            .max(1.0);
-                                    pa.total_cmp(&pb)
-                                })
-                                .map_or(0, |(i, _)| i)
-                        });
-                    self.overrun_voices[slot] = OverrunVoice {
-                        active: true,
-                        grain,
-                        cursor: 0.0,
-                        pitch,
-                        gain,
-                        lp_state: 0.0,
-                        lp_cutoff_hz,
-                        env: 1.0,
-                        releasing: false,
-                    };
                 }
             }
-            if idx != SHIFT_POP && gain_byte == 0 {
-                for voice in &mut self.overrun_voices {
-                    if voice.active {
-                        voice.releasing = true;
+            OverrunStyle::ContinuousBed => {
+                let seq = detonation >> 11;
+                let idx = ((detonation >> 8) & 7) as usize;
+                let gain_byte = detonation as u8;
+                if idx == SHIFT_POP {
+                    if seq != self.detonation >> 11 {
+                        self.detonation_cursor = 0.0;
+                        self.detonation_env = 1.0;
+                        self.shift_pop_gain = if gain_byte > 0 {
+                            f32::from(gain_byte) / 255.0
+                        } else {
+                            1.0
+                        };
+                        let hash = seq.wrapping_mul(2_654_435_761) >> 16;
+                        let unit = (hash & 0xFFFF) as f32 / 65_535.0;
+                        self.detonation_pitch = if self.backfire_profile.shift_pitch_jitter {
+                            (1.06 - 0.16 * self.shift_pop_gain + (unit - 0.5) * 0.16)
+                                .clamp(0.84, 1.16)
+                        } else {
+                            1.0
+                        };
+                    }
+                    self.overrun_bed_state.release();
+                } else if gain_byte > 0 {
+                    self.overrun_bed_state.update_command(
+                        &self.overrun_bed,
+                        seq,
+                        gain_byte,
+                        self.backfire_profile.overrun_peak_spl_db,
+                    );
+                } else {
+                    self.overrun_bed_state.release();
+                }
+            }
+            OverrunStyle::LegacyLoop => {
+                if detonation >> 11 != self.detonation >> 11 {
+                    self.detonation_cursor = 0.0;
+                    let seq = detonation >> 11;
+                    let hash = seq.wrapping_mul(2_654_435_761) >> 16;
+                    let unit = (hash & 0xFFFF) as f32 / 65_535.0;
+                    let idx = ((detonation >> 8) & 7) as usize;
+                    let gain_byte = detonation as u8;
+                    if idx == SHIFT_POP {
+                        self.shift_pop_gain = if gain_byte > 0 {
+                            f32::from(gain_byte) / 255.0
+                        } else {
+                            1.0
+                        };
+                        self.detonation_pitch = if self.backfire_profile.shift_pitch_jitter {
+                            (1.06 - 0.16 * self.shift_pop_gain + (unit - 0.5) * 0.16)
+                                .clamp(0.84, 1.16)
+                        } else {
+                            1.0
+                        };
+                    } else {
+                        self.detonation_pitch = 0.78 + 0.50 * unit;
                     }
                 }
-            }
-        } else if detonation >> 11 != self.detonation >> 11 {
-            self.detonation_cursor = 0.0;
-            let seq = detonation >> 11;
-            let hash = seq.wrapping_mul(2_654_435_761) >> 16;
-            let unit = (hash & 0xFFFF) as f32 / 65_535.0;
-            let idx = ((detonation >> 8) & 7) as usize;
-            let gain_byte = detonation as u8;
-            if idx == SHIFT_POP {
-                self.shift_pop_gain = if gain_byte > 0 {
-                    f32::from(gain_byte) / 255.0
-                } else {
-                    1.0
-                };
-                self.detonation_pitch = if self.backfire_profile.shift_pitch_jitter {
-                    (1.06 - 0.16 * self.shift_pop_gain + (unit - 0.5) * 0.16).clamp(0.84, 1.16)
-                } else {
-                    1.0
-                };
-            } else {
-                self.detonation_pitch = 0.78 + 0.50 * unit;
             }
         }
         if chatter >> 1 != self.chatter_command >> 1 {
@@ -1096,39 +1145,63 @@ impl EngineMixer {
     }
 
     pub(super) fn exhaust_sample(&mut self, sample_rate: f32) -> f32 {
-        if self.backfire_profile.overrun_style == OverrunStyle::OrganicSubtleBursts {
-            let sr = sample_rate.max(1.0);
-            let rel_step = 1.0 / (0.022 * sr);
-            let mut overrun_sum = 0.0_f32;
-            for voice in &mut self.overrun_voices {
-                if !voice.active {
-                    continue;
+        match self.backfire_profile.overrun_style {
+            OverrunStyle::OrganicSubtleBursts => {
+                let sr = sample_rate.max(1.0);
+                let rel_step = 1.0 / (0.022 * sr);
+                let mut overrun_sum = 0.0_f32;
+                for voice in &mut self.overrun_voices {
+                    if !voice.active {
+                        continue;
+                    }
+                    let pcm = &self.overrun_grains[voice.grain];
+                    let raw = pcm.at(voice.cursor);
+                    let alpha = (std::f32::consts::TAU * voice.lp_cutoff_hz / sr).clamp(0.01, 1.0);
+                    voice.lp_state += (raw - voice.lp_state) * alpha;
+                    overrun_sum += voice.lp_state * voice.gain * voice.env;
+                    voice.cursor += (pcm.rate / sr) * voice.pitch;
+                    if voice.releasing {
+                        voice.env = (voice.env - rel_step).max(0.0);
+                    }
+                    if voice.cursor >= pcm.samples.len() as f32 || voice.env <= 0.0 {
+                        voice.active = false;
+                    }
                 }
-                let pcm = &self.overrun_grains[voice.grain];
-                let raw = pcm.at(voice.cursor);
-                let alpha = (std::f32::consts::TAU * voice.lp_cutoff_hz / sr).clamp(0.01, 1.0);
-                voice.lp_state += (raw - voice.lp_state) * alpha;
-                overrun_sum += voice.lp_state * voice.gain * voice.env;
-                voice.cursor += (pcm.rate / sr) * voice.pitch;
-                if voice.releasing {
-                    voice.env = (voice.env - rel_step).max(0.0);
+                let mut shift_sum = 0.0_f32;
+                let index = ((self.detonation >> 8) & 7) as usize;
+                let shift_pcm = &self.backfire[SHIFT_POP];
+                if index == SHIFT_POP && self.detonation_cursor < shift_pcm.samples.len() as f32 {
+                    let gain = spl_to_linear(self.backfire_profile.shift_max_spl_db)
+                        * self.shift_pop_gain;
+                    let step = PLAYBACK_HZ / sr;
+                    shift_sum = shift_pcm.at(self.detonation_cursor) * gain;
+                    self.detonation_cursor = (self.detonation_cursor + step * self.detonation_pitch)
+                        .min(shift_pcm.samples.len() as f32);
                 }
-                if voice.cursor >= pcm.samples.len() as f32 || voice.env <= 0.0 {
-                    voice.active = false;
-                }
+                return overrun_sum + shift_sum;
             }
-            let mut shift_sum = 0.0_f32;
-            let index = ((self.detonation >> 8) & 7) as usize;
-            let shift_pcm = &self.backfire[SHIFT_POP];
-            if index == SHIFT_POP && self.detonation_cursor < shift_pcm.samples.len() as f32 {
-                let gain = spl_to_linear(self.backfire_profile.shift_max_spl_db)
-                    * self.shift_pop_gain;
-                let step = PLAYBACK_HZ / sr;
-                shift_sum = shift_pcm.at(self.detonation_cursor) * gain;
-                self.detonation_cursor = (self.detonation_cursor + step * self.detonation_pitch)
-                    .min(shift_pcm.samples.len() as f32);
+            OverrunStyle::ContinuousBed => {
+                let sr = sample_rate.max(1.0);
+                let rpm_frac = ((self.rpm - 2_300.0)
+                    / (self.engine_redline_rpm - 2_300.0).max(1_000.0))
+                .clamp(0.0, 1.0);
+                let bed_sum = self
+                    .overrun_bed_state
+                    .sample(&self.overrun_bed, sr, rpm_frac);
+                let mut shift_sum = 0.0_f32;
+                let index = ((self.detonation >> 8) & 7) as usize;
+                let shift_pcm = &self.backfire[SHIFT_POP];
+                if index == SHIFT_POP && self.detonation_cursor < shift_pcm.samples.len() as f32 {
+                    let gain = spl_to_linear(self.backfire_profile.shift_max_spl_db)
+                        * self.shift_pop_gain;
+                    let step = PLAYBACK_HZ / sr;
+                    shift_sum = shift_pcm.at(self.detonation_cursor) * gain;
+                    self.detonation_cursor = (self.detonation_cursor + step * self.detonation_pitch)
+                        .min(shift_pcm.samples.len() as f32);
+                }
+                return bed_sum + shift_sum;
             }
-            return overrun_sum + shift_sum;
+            OverrunStyle::LegacyLoop => {}
         }
         let step = PLAYBACK_HZ / sample_rate;
         let index = ((self.detonation >> 8 & 7) as usize).min(self.backfire.len() - 1);

@@ -24,6 +24,7 @@ pub(super) enum OverrunStyle {
     #[default]
     LegacyLoop,
     OrganicSubtleBursts,
+    ContinuousBed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,6 +104,18 @@ impl BackfireProfile {
             overrun_peak_spl_db: 121.0,
             shift_pitch_jitter: true,
             overrun_style: OverrunStyle::LegacyLoop,
+            overrun_flame_scale: 1.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn lancer_evo() -> Self {
+        Self {
+            shift_min_spl_db: 134.0,
+            shift_max_spl_db: 143.0,
+            overrun_peak_spl_db: 138.0,
+            shift_pitch_jitter: true,
+            overrun_style: OverrunStyle::ContinuousBed,
             overrun_flame_scale: 1.0,
         }
     }
@@ -442,6 +455,7 @@ pub(super) struct Exhaust {
     burst_pops_left: u8,
     burst_pop_index: u8,
     grain_history: [u8; 2],
+    bed_bang_timer_s: f32,
 }
 
 impl Exhaust {
@@ -529,6 +543,7 @@ impl Exhaust {
             burst_pops_left: 0,
             burst_pop_index: 0,
             grain_history: [u8::MAX; 2],
+            bed_bang_timer_s: 0.0,
         }
     }
 
@@ -601,6 +616,7 @@ impl Exhaust {
                 self.burst_phase = BurstPhase::Idle;
                 self.burst_pops_left = 0;
                 self.burst_pop_index = 0;
+                self.bed_bang_timer_s = 0.0;
             }
             return ExhaustStep::default();
         }
@@ -617,6 +633,16 @@ impl Exhaust {
         let high_rpm = low_rpm;
         match self.profile.overrun_style {
             OverrunStyle::OrganicSubtleBursts => self.step_organic_subtle_overrun(
+                rpm,
+                redline_rpm,
+                high_rpm,
+                low_rpm,
+                false,
+                false,
+                boost.max(0.55),
+                als,
+            ),
+            OverrunStyle::ContinuousBed => self.step_continuous_bed_overrun(
                 rpm,
                 redline_rpm,
                 high_rpm,
@@ -748,6 +774,7 @@ impl Exhaust {
             self.burst_phase = BurstPhase::Idle;
             self.burst_pops_left = 0;
             self.burst_pop_index = 0;
+            self.bed_bang_timer_s = 0.0;
             if turbo {
                 self.start_voice(SHIFT_POP);
                 let (shift_gain, shift_flame) = self.roll_shift_pop(rpm, redline_rpm, boost);
@@ -778,6 +805,9 @@ impl Exhaust {
                 self.burst_phase = BurstPhase::Idle;
                 self.burst_pops_left = 0;
                 self.burst_pop_index = 0;
+            }
+            if self.profile.overrun_style == OverrunStyle::ContinuousBed {
+                self.bed_bang_timer_s = 0.0;
             }
         }
         // The ignition cut used by the Rust gearbox is not a lift of the pedal.
@@ -813,8 +843,8 @@ impl Exhaust {
         } else {
             (als.trigger_rpm, als.cutoff_rpm)
         };
-        let step = if self.profile.overrun_style == OverrunStyle::OrganicSubtleBursts {
-            self.step_organic_subtle_overrun(
+        let step = match self.profile.overrun_style {
+            OverrunStyle::OrganicSubtleBursts => self.step_organic_subtle_overrun(
                 rpm,
                 redline_rpm,
                 high_rpm,
@@ -823,9 +853,18 @@ impl Exhaust {
                 downshift,
                 boost,
                 als,
-            )
-        } else {
-            self.step_legacy_overrun(
+            ),
+            OverrunStyle::ContinuousBed => self.step_continuous_bed_overrun(
+                rpm,
+                redline_rpm,
+                high_rpm,
+                low_rpm,
+                throttle_open,
+                downshift,
+                boost,
+                als,
+            ),
+            OverrunStyle::LegacyLoop => self.step_legacy_overrun(
                 rpm,
                 high_rpm,
                 low_rpm,
@@ -833,7 +872,7 @@ impl Exhaust {
                 boost,
                 als,
                 shift_pop_gain,
-            )
+            ),
         };
 
         // Trigger the dump valve / turbo flutter immediately on lift-off with
@@ -935,6 +974,63 @@ impl Exhaust {
         };
         if !als.enabled {
             step.als_impulse = 0.0;
+        }
+        step
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_continuous_bed_overrun(
+        &mut self,
+        rpm: f32,
+        redline_rpm: f32,
+        high_rpm: f32,
+        low_rpm: f32,
+        throttle_open: bool,
+        downshift: bool,
+        boost: f32,
+        als: ResolvedAntiLag,
+    ) -> ExhaustStep {
+        if throttle_open {
+            return ExhaustStep::default();
+        }
+        if downshift && self.overrun {
+            self.bed_bang_timer_s = self.bed_bang_timer_s.min(0.015);
+        }
+        if self.overrun {
+            if rpm < low_rpm {
+                self.overrun = false;
+                self.gain = 0;
+                self.bed_bang_timer_s = 0.0;
+                return ExhaustStep::default();
+            }
+        } else if rpm > high_rpm
+            && (self.load_level > 0.05 || boost > 0.15 || rpm > high_rpm + 1_300.0)
+        {
+            self.overrun = true;
+            self.sample = 0;
+            self.sequence = self.sequence.wrapping_add(1);
+            self.bed_bang_timer_s = 0.0;
+        } else {
+            self.gain = 0;
+            return ExhaustStep::default();
+        }
+
+        let rpm_frac = ((rpm - low_rpm) / (redline_rpm - low_rpm).max(1_000.0)).clamp(0.0, 1.0);
+        let target_norm = 0.78 + 0.22 * rpm_frac.sqrt();
+        self.gain = (target_norm * 255.0).round().clamp(180.0, 255.0) as u8;
+
+        self.bed_bang_timer_s -= STEP;
+        let mut step = ExhaustStep::default();
+        while self.bed_bang_timer_s <= 0.0 {
+            let base_gap =
+                (0.050 + 0.032 * rand_unit(&mut self.rng)) * (1.12 - 0.24 * rpm_frac);
+            self.bed_bang_timer_s += base_gap.max(STEP);
+            let raw_int = (0.48 + 0.52 * rand_unit(&mut self.rng)) * (0.76 + 0.24 * rpm_frac);
+            let flame_in = (raw_int * self.profile.overrun_flame_scale).clamp(0.0, 1.0);
+            step.flash = step.flash.max(roll_flame(flame_in, false, &mut self.rng));
+            if als.enabled {
+                step.als_impulse += 0.25 * raw_int;
+            }
         }
         step
     }
@@ -1705,7 +1801,11 @@ mod tests {
 
     #[test]
     fn exhaust_reset_preserves_backfire_profile() {
-        for profile in [BackfireProfile::peugeot_206(), BackfireProfile::subaru_impreza()] {
+        for profile in [
+            BackfireProfile::peugeot_206(),
+            BackfireProfile::subaru_impreza(),
+            BackfireProfile::lancer_evo(),
+        ] {
             let mut ex = Exhaust::from_tracks_with_profile(
                 std::array::from_fn(|_| DetonationTrack {
                     duration_s: 0.054,
@@ -1719,13 +1819,124 @@ mod tests {
             ex.overrun = true;
             ex.burst_phase = BurstPhase::InBurst;
             ex.burst_pops_left = 3;
+            ex.bed_bang_timer_s = 0.04;
             ex.reset();
             assert_eq!(ex.profile, profile);
             assert_eq!(ex.shift_gain, 255);
             assert!(!ex.overrun);
             assert_eq!(ex.burst_phase, BurstPhase::Idle);
             assert_eq!(ex.burst_pops_left, 0);
+            assert_eq!(ex.bed_bang_timer_s, 0.0);
         }
+    }
+
+    #[test]
+    fn lancer_continuous_bed_sustains_seamless_overrun_without_quiet_gaps() {
+        use super::super::engine::{Engine, EngineSpec, RPM_PER_RADIAN};
+        let car_json: serde_json::Value =
+            serde_json::from_str(include_str!("../../cars/lancer/car.json")).unwrap();
+        let spec: EngineSpec = serde_json::from_value(car_json["engine"].clone()).unwrap();
+        spec.validate().unwrap();
+        let als = spec.resolved_anti_lag();
+
+        let tracks: [DetonationTrack; 5] = std::array::from_fn(|_| DetonationTrack {
+            duration_s: 0.78,
+            events: vec![DetonationEvent {
+                time_s: 0.0,
+                intensity: 1.0,
+            }],
+        });
+        let mut ex = Exhaust::from_tracks_with_profile(tracks.clone(), BackfireProfile::lancer_evo());
+        let mut eng = Engine::new(spec);
+        eng.spin = 6_500.0 / RPM_PER_RADIAN;
+        eng.boost = 0.90;
+        for _ in 0..30 {
+            let _ = ex.step_als(6_500.0, spec.redline_rpm, 3, true, false, true, eng.boost, als);
+        }
+
+        let mut episode_seq = None;
+        let mut flame_hits = 0usize;
+        let mut boost_sum = 0.0_f32;
+        let mut boost_count = 0usize;
+        let mut min_gain = u8::MAX;
+        let mut max_gain = 0u8;
+
+        // 3.5 s sweep from 6500 down to 2600 RPM (above cutoff 2300 RPM).
+        for tick in 0..420 {
+            let rpm = 6_500.0 - 3_900.0 * (tick as f32 / 420.0);
+            eng.spin = rpm / RPM_PER_RADIAN;
+            eng.step(0.0, false, None);
+            let step = ex.step_als(rpm, spec.redline_rpm, 3, false, false, true, eng.boost, als);
+            eng.inject_als_impulse(step.als_impulse);
+
+            assert!(ex.overrun, "tick {tick} rpm={rpm:.0}: ContinuousBed dropped overrun early");
+            assert_eq!(ex.sample, 0, "ContinuousBed must keep sample=0 during episode");
+            assert!(
+                ex.gain >= 180,
+                "tick {tick} rpm={rpm:.0}: expected smooth non-zero gain >= 180, got {}",
+                ex.gain
+            );
+            let seq = ex.sequence;
+            if let Some(expected_seq) = episode_seq {
+                assert_eq!(seq, expected_seq, "ContinuousBed must keep constant episode seq");
+            } else {
+                episode_seq = Some(seq);
+            }
+            min_gain = min_gain.min(ex.gain);
+            max_gain = max_gain.max(ex.gain);
+            if step.flash > 0 {
+                flame_hits += 1;
+            }
+            if tick >= 48 {
+                boost_sum += eng.boost;
+                boost_count += 1;
+            }
+        }
+        let avg_boost = boost_sum / boost_count as f32;
+        assert!(
+            avg_boost > 0.45,
+            "Lancer ContinuousBed must retain strong Fresh-Air boost, got {avg_boost:.3}"
+        );
+        assert!(flame_hits >= 15, "expected lively flame cadence, got {flame_hits}");
+        assert!(
+            max_gain > min_gain,
+            "expected smooth gain taper with RPM ({min_gain}..{max_gain})"
+        );
+
+        // Downshift clamps bang timer for an immediate crackle accent.
+        ex.bed_bang_timer_s = 0.080;
+        let _ = ex.step_als(5_200.0, spec.redline_rpm, 2, false, false, true, eng.boost, als);
+        assert!(ex.bed_bang_timer_s <= 0.015 + STEP);
+
+        // Below cutoff_rpm -> disarms cleanly.
+        let _ = ex.step_als(2_100.0, spec.redline_rpm, 2, false, false, true, eng.boost, als);
+        assert!(!ex.overrun);
+        assert_eq!(ex.gain, 0);
+
+        // Throttle reopen -> cuts immediately.
+        let _ = ex.step_als(5_000.0, spec.redline_rpm, 2, false, false, true, 0.4, als);
+        assert!(ex.overrun && ex.gain >= 180);
+        let _ = ex.step_als(5_000.0, spec.redline_rpm, 2, true, false, true, 0.4, als);
+        assert!(!ex.overrun);
+        assert_eq!(ex.gain, 0);
+
+        // Launch control uses the same ContinuousBed episode seamlessly.
+        let mut launch = Exhaust::from_tracks_with_profile(tracks, BackfireProfile::lancer_evo());
+        let mut launch_seq = None;
+        let mut launch_impulse = 0.0_f32;
+        for _ in 0..240 {
+            let s = launch.step_launch_als(true, 4_200.0, spec.redline_rpm, true, 0.7, als);
+            launch_impulse += s.als_impulse;
+            assert!(launch.overrun && launch.gain >= 180);
+            if let Some(seq) = launch_seq {
+                assert_eq!(launch.sequence, seq);
+            } else {
+                launch_seq = Some(launch.sequence);
+            }
+        }
+        assert!(launch_impulse > 2.0);
+        let _ = launch.step_launch_als(false, 4_200.0, spec.redline_rpm, true, 0.7, als);
+        assert!(!launch.overrun && launch.gain == 0);
     }
 
     #[test]
