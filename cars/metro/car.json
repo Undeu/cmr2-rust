@@ -1,0 +1,235 @@
+{
+  "version": 1,
+  "name": "MG Metro 6R4",
+  "model": {
+    "type": "installed",
+    "stem": "6r4a1",
+    "wheels": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "hidden_nodes": [
+      13
+    ]
+  },
+  "wheel_variants": {
+    "texture_stem": "6r4a1",
+    "nodes": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "models": [
+      "6r4a1L",
+      "6r4a1S"
+    ]
+  },
+  "installed_sound": "metro",
+  "installed_exhaust": "6r4",
+  "exhaust_m": [0.556, -0.485, -1.860],
+  "wheel_centers_m": [
+    [0.692, -0.377, 1.113],
+    [-0.692, -0.377, 1.113],
+    [0.7725, -0.377, -1.350],
+    [-0.7725, -0.377, -1.350]
+  ],
+  "body_offset_m": 0.09,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "panels": {
+    "nodes": [
+      {
+        "node": "carrosserie_09",
+        "panel": "hood"
+      },
+      {
+        "node": "carrosserie_12",
+        "panel": "rear_wing"
+      }
+    ]
+  },
+  "cockpit_filter": {
+    "skip_nodes": [
+      5,
+      2,
+      3
+    ],
+    "skip_textures": [
+      "bltmir"
+    ],
+    "node_clip_rules": [
+      {
+        "node": 1,
+        "max_z": 1.05
+      },
+      {
+        "node": 4,
+        "abs_x_and_max_y": [
+          0.58,
+          0.40
+        ],
+        "min_y": 0.45
+      }
+    ]
+  },
+  "chassis": {
+    "mass_kg": 980,
+    "front_weight_share": 0.44,
+    "unsprung_kg": [
+      31,
+      35
+    ],
+    "center_height_m": 0.42,
+    "inertia_kg_m2": [
+      1060,
+      1240,
+      395
+    ],
+    "wheel_radius_m": [
+      0.317,
+      0.317
+    ],
+    "wheel_inertia_kg_m2": [
+      1.06,
+      1.15
+    ],
+    "aero_n_at_150_kmh": [
+      110,
+      180
+    ],
+    "drag_area_m2": 0.84,
+    "steering_compliance_scale": 0.86
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 116.0,
+      "droop_mm": 58.0,
+      "spring_n_per_mm": 42.5,
+      "compression_n_s_per_m": 4400.0,
+      "rebound_n_s_per_m": 5800.0,
+      "bar_diameter_mm": 18.5,
+      "camber_offset_deg": -0.15,
+      "toe_in_offset_deg": 0.05,
+      "damper": {
+        "compression_knee_mps": 0.45,
+        "rebound_knee_mps": 0.90,
+        "hydraulic_window_mm": 34.0,
+        "hydraulic_n_s_per_m": 19000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 20.0,
+        "bump_rubber_n_per_mm2": 2.8,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 3.0
+      }
+    },
+    {
+      "bump_mm": 118.0,
+      "droop_mm": 58.0,
+      "spring_n_per_mm": 48.0,
+      "compression_n_s_per_m": 4900.0,
+      "rebound_n_s_per_m": 6400.0,
+      "bar_diameter_mm": 12.5,
+      "camber_offset_deg": -0.25,
+      "toe_in_offset_deg": 0.12,
+      "damper": {
+        "compression_knee_mps": 0.50,
+        "rebound_knee_mps": 0.95,
+        "hydraulic_window_mm": 34.0,
+        "hydraulic_n_s_per_m": 21000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 20.0,
+        "bump_rubber_n_per_mm2": 2.6,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 3.0
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1300,
+    "redline_rpm": 9200,
+    "inertia_kg_m2": 0.155,
+    "turbo": false,
+    "torque_nm": [
+      [0, 0],
+      [1300, 155],
+      [2500, 205],
+      [3800, 255],
+      [5000, 308],
+      [6200, 355],
+      [7000, 365],
+      [8000, 358],
+      [8600, 345],
+      [9200, 310]
+    ]
+  },
+  "transmission": {
+    "layout": "awd",
+    "gears": [
+      2.88,
+      2.04,
+      1.54,
+      1.21,
+      0.98,
+      0.0
+    ],
+    "gear_count": 5,
+    "reverse_ratio": -3.10,
+    "primary_ratio": 1.0,
+    "final_drive": 5.30,
+    "clutch_capacity_nm": 560,
+    "differential": [
+      [18, 0.22, 0.04],
+      [46, 0.32, 0.20]
+    ],
+    "shift_profile": {
+      "gearbox_type": "h_pattern_dog",
+      "shift_time_s": 0.145,
+      "reengage_time_s": 0.048
+    },
+    "centre_differential": {
+      "front_torque_share": 0.35,
+      "max_lock_nm": 200.0,
+      "base_pressure": 0.24,
+      "throttle_gain": 0.46,
+      "brake_release": 0.30,
+      "handbrake_disconnect": false
+    }
+  },
+  "tarmac_transmission": {
+    "gears": [
+      2.65,
+      1.92,
+      1.48,
+      1.19,
+      0.98,
+      0.0
+    ],
+    "final_drive": 5.50
+  },
+  "tarmac_front_differential": [
+    16.0,
+    0.26,
+    0.03
+  ],
+  "tarmac_rear_differential": [
+    48.0,
+    0.34,
+    0.22
+  ],
+  "tarmac_centre_differential": {
+    "front_torque_share": 0.38,
+    "max_lock_nm": 175.0,
+    "base_pressure": 0.26,
+    "throttle_gain": 0.40,
+    "brake_release": 0.30,
+    "handbrake_disconnect": false
+  },
+  "brake_torque_nm": 2450,
+  "front_brake_share": 0.58,
+  "tarmac_front_brake_share": 0.65,
+  "handbrake_torque_nm": 1650,
+  "underbody_clearance_m": 0.19
+}

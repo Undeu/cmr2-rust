@@ -8,6 +8,7 @@ pub(super) fn exhaust_tip_for_model(
     match exhaust_model {
         Some("205a1") => Some(("ap5dbodf", 98, &[[131, 130, 129]])),
         Some("206a1") => Some(("ap2dbodf", 72, &[[110, 109, 108], [108, 111, 110]])),
+        Some("6r4a1") => Some(("a6rdbodf", 114, &[[164, 163, 162], [167, 166, 165]])),
         Some("esca1") => Some(("aesdbodf", 157, &[[151, 150, 149]])),
         Some("mina1") => Some(("amcdbodf", 176, &[[208, 207, 206]])),
         Some("mita1") => Some(("amldbodf", 61, &[[99, 98, 97]])),
@@ -29,6 +30,7 @@ pub(super) fn apply_node_quirks(
 ) -> Result<()> {
     let is_205a1 = exhaust_model == Some("205a1");
     let is_road_206 = road && exhaust_model == Some("206a1");
+    let is_6r4a1 = exhaust_model == Some("6r4a1");
     let is_esca1 = exhaust_model == Some("esca1");
     let is_mita1 = exhaust_model == Some("mita1");
     let is_siea1 = exhaust_model == Some("siea1");
@@ -54,6 +56,9 @@ pub(super) fn apply_node_quirks(
     }
     if is_road_206 && index == 5 {
         adjust_headlamp_uvs(vertices, faces)?;
+    }
+    if is_6r4a1 && index == 8 {
+        trim_metro_undertray(vertices, faces, materials)?;
     }
     if is_esca1 && index == 8 {
         trim_escort_undertray(vertices, faces, materials)?;
@@ -329,6 +334,92 @@ fn trim_undertray(vertices: &mut Vec<Vertex>, faces: &mut Vec<[usize; 3]>) -> Re
         }
         if section > 0 {
             faces.extend([[index - 2, index - 1, index], [index - 1, index + 1, index]]);
+        }
+    }
+    Ok(())
+}
+
+fn trim_metro_undertray(
+    vertices: &mut Vec<Vertex>,
+    faces: &mut Vec<[usize; 3]>,
+    materials: &mut Vec<usize>,
+) -> Result<()> {
+    let floor = [
+        [35, 34, 33],
+        [38, 37, 36],
+        [33, 34, 36],
+        [33, 36, 37],
+        [34, 35, 39],
+        [40, 39, 35],
+    ];
+    if vertices.len() != 265 || faces.len() != 183 || faces.get(170..176) != Some(&floor) {
+        return Err("Fond plat de la Metro 6R4 différent du modèle attendu".into());
+    }
+    let floor_material = materials[170];
+    if materials[170..176].iter().any(|&id| id != floor_material) {
+        return Err("Matériaux du fond plat Metro 6R4 incohérents".into());
+    }
+
+    // Longitudinal anchors in C3D Z-up space: (x_fwd, z_up).
+    let anchors: [(f64, f64); 4] = [
+        (-1.8065, -0.3735),
+        (-0.9669, -0.5764),
+        (0.7252, -0.6040),
+        (1.8104, -0.6373),
+    ];
+    let cross_sections: [(f64, f64); 14] = [
+        (-1.8065, 0.72),
+        (-1.69, 0.80),
+        (-1.67, 0.56), // Rear wheel recess (inner tire edge ~0.624 m).
+        (-1.35, 0.56),
+        (-1.00, 0.56),
+        (-0.9669, 0.916), // Welded to node 8 sill.
+        (-0.6071, 0.940),
+        (-0.0863, 0.919),
+        (0.7252, 0.887),
+        (0.76, 0.48), // Front wheel and steering clearance (inner tire edge ~0.544 m).
+        (1.113, 0.48),
+        (1.45, 0.48),
+        (1.62, 0.86),
+        (1.8104, 0.82),
+    ];
+
+    faces.drain(170..176);
+    materials.drain(170..176);
+
+    // Map strictly into the 100%-opaque dark underbody band of a6rglodf.dds
+    // (u in [0.55, 0.66], raw_v in [0.66, 0.72]; C3D uv.y = 1.0 - raw_v).
+    let u_min = 0.55;
+    let u_max = 0.66;
+    let raw_v_min = 0.66;
+    let raw_v_max = 0.72;
+    let x_min = anchors[0].0;
+    let x_max = anchors[3].0;
+    let max_half_width = 0.940;
+    for (section, (x, half_width)) in cross_sections.into_iter().enumerate() {
+        let seg = anchors
+            .windows(2)
+            .find(|w| x <= w[1].0)
+            .unwrap_or(&anchors[2..4]);
+        let (a, b) = (seg[0], seg[1]);
+        let run = b.0 - a.0;
+        let slope = (b.1 - a.1) / run;
+        let z = a.1 + slope * (x - a.0);
+        let t_x = (x - x_min) / (x_max - x_min);
+        let u = u_min + (u_max - u_min) * t_x;
+        let length = slope.hypot(1.0);
+        let index = vertices.len();
+        for y in [-half_width, half_width] {
+            let raw_v = raw_v_min + (raw_v_max - raw_v_min) * ((y / max_half_width + 1.0) * 0.5);
+            vertices.push(Vertex {
+                position: [x, y, z],
+                normal: [slope / length, 0.0, -1.0 / length],
+                uv: [u, 1.0 - raw_v],
+            });
+        }
+        if section > 0 {
+            faces.extend([[index - 2, index - 1, index], [index - 1, index + 1, index]]);
+            materials.extend([floor_material, floor_material]);
         }
     }
     Ok(())

@@ -17,6 +17,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         ("lancer", DriveLayout::Awd),
         ("sierra", DriveLayout::Rwd),
         ("escort", DriveLayout::Rwd),
+        ("metro", DriveLayout::Awd),
         ("205", DriveLayout::Awd),
     ] {
         let package = vehicle::Package::load(&game, id)?;
@@ -30,6 +31,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
             "lancer" => [1.510, 1.505, 2.510],
             "sierra" => [1.480, 1.480, 2.620],
             "escort" => [1.430, 1.430, 2.482],
+            "metro" => [1.384, 1.545, 2.463],
             _ => [1.478, 1.478, 2.520],
         };
         let [fl, fr, rl, rr] = axles.wheels.map(|wheel| wheel.hub);
@@ -58,6 +60,7 @@ fn drives_installed_sdk_cars_on_finland() -> Result<()> {
         let [power, brake] = powertrain.front_setup_shares();
         let expected_power = match (id, layout) {
             ("205", _) => 0.36,
+            ("metro", _) => 0.35,
             (_, DriveLayout::Rwd) => 0.0,
             (_, DriveLayout::Fwd) => 1.0,
             (_, DriveLayout::Awd) => 0.5,

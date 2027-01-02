@@ -38,6 +38,7 @@ use super::*;
             (5, None),
             (8, Some("sierra")),
             (9, Some("mini")),
+            (10, Some("metro")),
             (11, Some("stratos")),
             (12, Some("205")),
             (14, Some("escort")),

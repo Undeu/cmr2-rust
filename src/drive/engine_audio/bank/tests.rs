@@ -65,7 +65,7 @@ fn synthetic_bank_with_len(config: BankConfig, len: usize) -> EngineMixer {
 #[ignore = "requiert les données de l’installation PC"]
 fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC introuvable")?;
-    for car in ["205", "206", "cosworth", "focus", "mini", "stratos", "subaru"] {
+    for car in ["205", "206", "cosworth", "focus", "metro", "mini", "stratos", "subaru"] {
         let mut mixer = AudioSource::Installed(car).load(&game)?;
         if matches!(car, "206" | "subaru") {
             assert!(
@@ -86,6 +86,17 @@ fn player_cars_have_a_short_limiter_crack_and_a_full_shift_pop() -> Result<()> {
             );
             assert!(
                 mixer.turbo.rear.restart >= (0x5126 / 2) as f32,
+                "{car} rt loop restart = {}",
+                mixer.turbo.rear.restart
+            );
+        } else if car == "metro" {
+            assert!(
+                mixer.turbo.front.restart >= (0x21c0 / 2) as f32,
+                "{car} ft loop restart = {}",
+                mixer.turbo.front.restart
+            );
+            assert!(
+                mixer.turbo.rear.restart >= (0xb42 / 2) as f32,
                 "{car} rt loop restart = {}",
                 mixer.turbo.rear.restart
             );
@@ -1439,6 +1450,40 @@ fn escort_sound_bank_loads_without_turbo_boost() -> Result<()> {
     let mut exhaust_peak = 0.0_f32;
     for _ in 0..2_400 {
         let s = mixer.sample(8_200.0, 35.0, 0.0, sr, 1.0, false);
+        assert!(s.engine.is_finite() && s.exhaust.is_finite());
+        engine_peak = engine_peak.max(s.engine.abs());
+        exhaust_peak = exhaust_peak.max(s.exhaust.abs());
+    }
+    assert!(engine_peak > 0.01, "expected audible NA front engine mix");
+    assert!(exhaust_peak > 0.01, "expected audible NA rear exhaust mix");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requiert les données de l’installation PC"]
+fn metro_sound_bank_loads_without_turbo_boost() -> Result<()> {
+    let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
+    let mut mixer = AudioSource::Installed("metro").load(&game)?;
+    assert!(
+        (mixer.turbo.front.restart - (0x21c0 / 2) as f32).abs() < 256.0,
+        "unexpected front turbo loop restart: {}",
+        mixer.turbo.front.restart
+    );
+    assert!(
+        (mixer.turbo.rear.restart - (0xb42 / 2) as f32).abs() < 256.0,
+        "unexpected rear turbo loop restart: {}",
+        mixer.turbo.rear.restart
+    );
+
+    let sr = 48_000.0_f32;
+    mixer.rpm = 8_600.0;
+    mixer.load = 1.0;
+    mixer.under_load = true;
+    mixer.fade_in = 1.0;
+    let mut engine_peak = 0.0_f32;
+    let mut exhaust_peak = 0.0_f32;
+    for _ in 0..2_400 {
+        let s = mixer.sample(8_600.0, 40.0, 0.0, sr, 1.0, false);
         assert!(s.engine.is_finite() && s.exhaust.is_finite());
         engine_peak = engine_peak.max(s.engine.abs());
         exhaust_peak = exhaust_peak.max(s.exhaust.abs());

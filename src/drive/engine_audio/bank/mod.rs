@@ -338,9 +338,10 @@ impl EngineMixer {
                     [0, 0],
                     prelooped,
                 )?;
-                // The game's 206, Subaru, Lancer, Cosworth and Focus turbo loop offsets are in bytes of mono PCM16
+                // The game's 206, Subaru, Lancer, Cosworth, Metro and Focus turbo loop offsets are in bytes of mono PCM16
                 // (CMR2.exe tables at 0x11f2a0 and 0x11f2d8; Lancer at 0x11f2a4 / 0x11f2dc;
-                // Cosworth at 0x11f2bc / 0x11f2f4; Focus at 0x11f2a0 / 0x11f2d8 — unused for the NA Escort).
+                // Cosworth at 0x11f2bc / 0x11f2f4; Metro index 9 at 0x21c0 / 0xb42 — unused for the NA 6R4;
+                // Focus at 0x11f2a0 / 0x11f2d8 — unused for the NA Escort).
                 let turbo = EnginePair::load(
                     entries,
                     &format!("ft-{sound}.wav"),
@@ -349,6 +350,7 @@ impl EngineMixer {
                         "206" | "sub" => [0x5a08 / 2, 0x715a / 2],
                         "lancer" => [0x42d6 / 2, 0x4ec0 / 2],
                         "cos" => [0x880 / 2, 0x5126 / 2],
+                        "met" => [0x21c0 / 2, 0xb42 / 2],
                         "focus" => [0x32a8 / 2, 0x486a / 2],
                         _ => [0; 2],
                     },
