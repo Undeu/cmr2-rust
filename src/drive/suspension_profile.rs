@@ -402,6 +402,7 @@ mod tests {
         let mut p = base_profile();
         p.rear.trailing_arm = Some(TrailingArmData {
             damper_arm_mm: [-100.0, 0.0, -50.0],
+            live_axle_rc_y_mm: None,
         });
         // Still has link_inboard_mm/link_upright_mm -> invalid combination
         assert!(p.validate().is_err());
