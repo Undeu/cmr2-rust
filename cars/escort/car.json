@@ -155,14 +155,14 @@
   },
   "tarmac_transmission": {
     "gears": [
-      2.54,
-      1.84,
-      1.42,
+      2.68,
+      1.88,
+      1.44,
       1.16,
       1.00,
       0.0
     ],
-    "final_drive": 4.11
+    "final_drive": 4.44
   },
   "tarmac_rear_differential": [
     38.0,
@@ -171,7 +171,7 @@
   ],
   "brake_torque_nm": 1650,
   "front_brake_share": 0.64,
-  "tarmac_front_brake_share": 0.76,
+  "tarmac_front_brake_share": 0.77,
   "handbrake_torque_nm": 1350,
   "underbody_clearance_m": 0.19,
   "exhaust_m": [0.349, -0.394, -1.982]
