@@ -1,6 +1,7 @@
 use serde::Deserialize;
 
 use crate::Result;
+use crate::drive::exhaust::OverrunStyle;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -156,6 +157,23 @@ pub(super) struct TurboSpoolSpec {
     pub(super) pitch_octaves_curve: Vec<CurvePoint>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BackfireConfig {
+    #[serde(default)]
+    pub(super) overrun_style: Option<OverrunStyle>,
+    #[serde(default)]
+    pub(super) overrun_peak_spl_db: Option<f32>,
+    #[serde(default)]
+    pub(super) shift_min_spl_db: Option<f32>,
+    #[serde(default)]
+    pub(super) shift_max_spl_db: Option<f32>,
+    #[serde(default)]
+    pub(super) shift_pitch_jitter: Option<bool>,
+    #[serde(default)]
+    pub(super) overrun_flame_scale: Option<f32>,
+}
+
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::drive::engine_audio) struct BankConfig {
@@ -197,6 +215,8 @@ pub(in crate::drive::engine_audio) struct BankConfig {
     pub(super) exhaust_gain: Option<f32>,
     #[serde(default)]
     pub(super) spl_trim_db: Option<f32>,
+    #[serde(default)]
+    pub(super) backfire: Option<BackfireConfig>,
 }
 
 fn validate_curve(label: &str, curve: &[CurvePoint]) -> Result<()> {
@@ -305,6 +325,33 @@ impl BankConfig {
             && (!trim.is_finite() || !(-24.0..=24.0).contains(&trim))
         {
             return Err("spl_trim_db invalide dans bank.json".into());
+        }
+        if let Some(bf) = self.backfire {
+            if let Some(v) = bf.overrun_peak_spl_db
+                && (!v.is_finite() || !(80.0..=145.0).contains(&v))
+            {
+                return Err("backfire.overrun_peak_spl_db invalide dans bank.json".into());
+            }
+            if let Some(v) = bf.shift_min_spl_db
+                && (!v.is_finite() || !(80.0..=150.0).contains(&v))
+            {
+                return Err("backfire.shift_min_spl_db invalide dans bank.json".into());
+            }
+            if let Some(v) = bf.shift_max_spl_db
+                && (!v.is_finite() || !(80.0..=150.0).contains(&v))
+            {
+                return Err("backfire.shift_max_spl_db invalide dans bank.json".into());
+            }
+            if let (Some(lo), Some(hi)) = (bf.shift_min_spl_db, bf.shift_max_spl_db)
+                && lo > hi
+            {
+                return Err("backfire.shift_min_spl_db > shift_max_spl_db dans bank.json".into());
+            }
+            if let Some(v) = bf.overrun_flame_scale
+                && (!v.is_finite() || !(0.0..=2.0).contains(&v))
+            {
+                return Err("backfire.overrun_flame_scale invalide dans bank.json".into());
+            }
         }
         if let Some(idle) = self.idle_rpm
             && (!idle.is_finite() || idle <= 0.0)

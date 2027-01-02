@@ -318,7 +318,8 @@ fn impreza_sound_bank_blends_on_off_layers_and_turbo_to_redline() -> Result<()> 
             m.target_listener_distance = dist;
             m.listener_distance_m = dist;
 
-            let mut exhaust = Exhaust::from_tracks(m.detonation_tracks());
+            let mut exhaust =
+                Exhaust::from_tracks_with_profile(m.detonation_tracks(), m.backfire_profile());
             let mut stereo_i16 = Vec::<i16>::new();
             let mut delay_buf = vec![0.0_f32; exhaust_delay_samples.max(1)];
             let mut delay_pos = 0usize;
@@ -949,4 +950,144 @@ fn peugeot_206_profile_halves_overrun_and_scales_shift_pops_without_end_click() 
         );
         let _ = run_impulse(255, 1.0);
     }
+}
+
+#[test]
+fn impreza_organic_overrun_grains_render_polyphonically_at_subtle_spl() -> Result<()> {
+    use super::super::camera_dsp::{AudioCameraProfile, CameraDsp, MAX_CHANNELS};
+    use crate::drive::exhaust::{OverrunStyle, encode_overrun_grain};
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cars/impreza/sound");
+    let mut mixer = AudioSource::Folder(&dir).load(Path::new("nonexistent-game-dir"))?;
+
+    assert_eq!(mixer.backfire_profile.overrun_style, OverrunStyle::OrganicSubtleBursts);
+    assert!((mixer.backfire_profile.overrun_peak_spl_db - 116.5).abs() < 1e-3);
+    for (gi, g) in mixer.overrun_grains.iter().enumerate() {
+        assert!(!g.samples.is_empty(), "grain {gi} is empty");
+        let dur_ms = g.samples.len() as f32 * 1000.0 / g.rate;
+        assert!(
+            dur_ms <= 185.0,
+            "grain {gi} duration {dur_ms:.1} ms exceeds 185 ms (baked-in multi-pop loop?)"
+        );
+        let mut peak = 0.0_f32;
+        for &s in g.samples.iter() {
+            assert!(s.is_finite(), "grain {gi} has non-finite sample");
+            peak = peak.max(s.abs());
+        }
+        assert!(
+            (peak - 1.0).abs() < 0.02,
+            "grain {gi} peak {peak:.3} should be normalized to ~1.0"
+        );
+    }
+
+    // Trigger two overrun grains 45 ms apart -> verify polyphonic overlap and subtle peak SPL.
+    let mut peak = 0.0_f32;
+    let mut saw_polyphony = false;
+    let mut pitches = Vec::new();
+    let mut cutoffs = Vec::new();
+    let sr = 48_000.0_f32;
+    let cmd1 = (1 << 11) | (encode_overrun_grain(0) << 8) | 180;
+    let cmd2 = (2 << 11) | (encode_overrun_grain(2) << 8) | 200;
+    mixer.set_exhaust(cmd1, 0);
+    pitches.push(mixer.overrun_voices.iter().find(|v| v.active).unwrap().pitch);
+    cutoffs.push(mixer.overrun_voices.iter().find(|v| v.active).unwrap().lp_cutoff_hz);
+    for i in 0..((sr * 0.18) as usize) {
+        if i == (sr * 0.045) as usize {
+            mixer.set_exhaust(cmd2, 0);
+            let active_count = mixer.overrun_voices.iter().filter(|v| v.active).count();
+            if active_count >= 2 {
+                saw_polyphony = true;
+            }
+            if let Some(v) = mixer.overrun_voices.iter().find(|v| v.active && v.cursor == 0.0) {
+                pitches.push(v.pitch);
+                cutoffs.push(v.lp_cutoff_hz);
+            }
+        }
+        let s = mixer.exhaust_sample(sr);
+        assert!(s.is_finite());
+        peak = peak.max(s.abs());
+    }
+    assert!(saw_polyphony, "expected 2 overlapping overrun grain voices");
+    let peak_spl = linear_to_spl(peak);
+    assert!(
+        peak_spl <= 118.5,
+        "Impreza overrun peak {peak_spl:.2} dB SPL exceeds subtle ceiling 118.5 dB"
+    );
+
+    // Check per-pop pitch & tone diversity across 16 sequences.
+    let mut all_pitches = Vec::new();
+    let mut all_cutoffs = Vec::new();
+    for seq in 10..26_u32 {
+        mixer.set_transients(EngineTransients {
+            reset: seq,
+            ..Default::default()
+        });
+        let g = (seq as usize) % 6;
+        let cmd = ((seq + 100) << 11) | (encode_overrun_grain(g) << 8) | (90 + (seq % 140));
+        mixer.set_exhaust(cmd, 0);
+        if let Some(v) = mixer.overrun_voices.iter().find(|v| v.active) {
+            all_pitches.push(v.pitch);
+            all_cutoffs.push(v.lp_cutoff_hz);
+        }
+    }
+    let p_spread = all_pitches.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+        - all_pitches.iter().copied().fold(f32::INFINITY, f32::min);
+    let c_spread = all_cutoffs.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+        - all_cutoffs.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(p_spread > 0.08, "expected pitch diversity > 0.08, got {p_spread:.3}");
+    assert!(c_spread > 800.0, "expected LP cutoff diversity > 800 Hz, got {c_spread:.1}");
+
+    // Throttle reopen (gain == 0) fades active voices smoothly to 0 within ~25 ms.
+    mixer.set_transients(EngineTransients {
+        reset: 50,
+        ..Default::default()
+    });
+    mixer.set_exhaust((200 << 11) | (encode_overrun_grain(0) << 8) | 220, 0);
+    for _ in 0..240 {
+        let _ = mixer.exhaust_sample(sr);
+    }
+    mixer.set_exhaust((200 << 11) | (encode_overrun_grain(0) << 8), 0);
+    for _ in 0..((sr * 0.025) as usize) {
+        let _ = mixer.exhaust_sample(sr);
+    }
+    assert_eq!(mixer.exhaust_sample(sr), 0.0, "voices must fade completely within 25 ms");
+
+    // Replay determinism after transient_reset.
+    let render_once = |reset: u32, m: &mut EngineMixer| -> Vec<f32> {
+        m.set_transients(EngineTransients {
+            reset,
+            ..Default::default()
+        });
+        m.set_exhaust((300 << 11) | (encode_overrun_grain(1) << 8) | 180, 0);
+        (0..2_048).map(|_| m.exhaust_sample(sr)).collect()
+    };
+    let r1 = render_once(60, &mut mixer);
+    let r2 = render_once(61, &mut mixer);
+    assert_eq!(r1, r2, "overrun grain rendering must be bit-identical after reset");
+
+    // CameraDsp safety: no hard clips across camera profiles.
+    for profile in [
+        AudioCameraProfile::Exterior,
+        AudioCameraProfile::Cockpit,
+        AudioCameraProfile::ReplayTv,
+    ] {
+        let mut dsp = CameraDsp::new(sr);
+        dsp.on_cut(profile);
+        mixer.set_transients(EngineTransients {
+            reset: 70 + profile as u32,
+            ..Default::default()
+        });
+        mixer.set_exhaust((400 << 11) | (encode_overrun_grain(4) << 8) | 255, 0);
+        for _ in 0..2_400 {
+            let s = mixer.exhaust_sample(sr) * 0.25;
+            let mut frame = [0.0_f32; MAX_CHANNELS];
+            frame[0] = s;
+            frame[1] = s;
+            dsp.process_frame(&mut frame, 2);
+            assert!(frame[0].is_finite() && frame[1].is_finite());
+            assert!(frame[0].abs() < 0.99 && frame[1].abs() < 0.99, "{profile:?} hard clip");
+        }
+    }
+
+    Ok(())
 }

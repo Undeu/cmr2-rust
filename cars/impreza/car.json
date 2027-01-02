@@ -115,6 +115,16 @@
     "redline_rpm": 7500,
     "inertia_kg_m2": 0.23,
     "turbo": true,
+    "anti_lag": {
+      "mode": "throttle_kick",
+      "trigger_rpm": 3900,
+      "cutoff_rpm": 2600,
+      "impulse_gain": 0.62,
+      "max_boost": 0.78,
+      "decay_scale": 1.65,
+      "engine_brake_reduction": 0.24,
+      "shift_pop_gain": 0.55
+    },
     "torque_nm": [
       [0, 0],
       [1100, 140],
