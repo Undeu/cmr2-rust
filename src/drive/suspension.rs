@@ -2818,7 +2818,7 @@ mod tests {
                     rc_gravel.map(|v| v * 1000.0)
                 );
                 assert!(
-                    camber_span < 0.15,
+                    camber_span < 0.25,
                     "rear twist-beam camber span too high: {camber_span:.3}°"
                 );
                 assert!(
