@@ -728,15 +728,15 @@ fn physical_spl_hierarchy_and_unclipped_pop_headroom() {
         "shift pop must not be prematurely clipped in EngineMixer: peak={shift_peak}"
     );
 
-    // Launch pop peak must also exceed continuous exhaust RMS by >= 10 dB.
-    mixer.set_launch(true);
-    let launch_peak = (0..2_400)
+    // Overrun / launch pop peak must also exceed continuous exhaust RMS by >= 10 dB.
+    mixer.set_exhaust((2 << 11) | 255, 0);
+    let overrun_peak = (0..2_400)
         .map(|_| mixer.sample(5_000.0, 90.0, 0.5, 48_000.0, 1.0, false).exhaust.abs())
         .fold(0.0_f32, f32::max);
-    let launch_peak_spl = linear_to_spl(launch_peak);
+    let overrun_peak_spl = linear_to_spl(overrun_peak);
     assert!(
-        launch_peak_spl >= exh_spl + 10.0,
-        "launch pop peak {launch_peak_spl:.1} dB SPL should be >= +10 dB above exhaust {exh_spl:.1}"
+        overrun_peak_spl >= exh_spl + 10.0,
+        "overrun/launch pop peak {overrun_peak_spl:.1} dB SPL should be >= +10 dB above exhaust {exh_spl:.1}"
     );
 }
 
