@@ -1115,7 +1115,7 @@ fn continuous_bed_crossfades_smoothly_and_is_deterministic_on_synthetic_bank() {
 
     let mut cfg = BankConfig::default();
     cfg.stem = Some("lancer".to_owned());
-    let mut mixer = synthetic_bank_with_len(cfg, 1_600);
+    let mut mixer = synthetic_bank_with_len(cfg, 16_000);
     assert_eq!(mixer.backfire_profile.overrun_style, OverrunStyle::ContinuousBed);
     assert!(mixer.overrun_bed.has_audio());
 
