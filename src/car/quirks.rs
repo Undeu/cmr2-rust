@@ -10,7 +10,7 @@ pub(super) fn exhaust_tip_for_model(
         Some("206a1") => Some(("ap2dbodf", 72, &[[110, 109, 108], [108, 111, 110]])),
         Some("6r4a1") => Some(("a6rdbodf", 114, &[[164, 163, 162], [167, 166, 165]])),
         Some("esca1") => Some(("aesdbodf", 157, &[[151, 150, 149]])),
-        Some("foca1") => Some(("affdbodf", 73, &[[101, 100, 99]])),
+        Some("f99a1" | "foca1") => Some(("affdbodf", 73, &[[101, 100, 99]])),
         Some("mina1") => Some(("amcdbodf", 176, &[[208, 207, 206]])),
         Some("mita1") => Some(("amldbodf", 61, &[[99, 98, 97]])),
         Some("puma1") => Some(("afpdbodf", 44, &[[52, 51, 50]])),
@@ -34,7 +34,7 @@ pub(super) fn apply_node_quirks(
     let is_road_206 = road && exhaust_model == Some("206a1");
     let is_6r4a1 = exhaust_model == Some("6r4a1");
     let is_esca1 = exhaust_model == Some("esca1");
-    let is_foca1 = exhaust_model == Some("foca1");
+    let is_foca1 = matches!(exhaust_model, Some("foca1" | "f99a1"));
     let is_mita1 = exhaust_model == Some("mita1");
     let is_puma1 = exhaust_model == Some("puma1");
     let is_siea1 = exhaust_model == Some("siea1");

@@ -2292,6 +2292,183 @@ mod tests {
     }
 
     #[test]
+    fn focus99_closes_both_trains_with_symmetry_and_ackermann() {
+        let focus99: super::super::vehicle::Vehicle =
+            serde_json::from_str(include_str!("../../cars/focus99/car.json")).unwrap();
+        let profile = include_str!("../../cars/focus99/suspension.json");
+        let centers = focus99.wheel_centers_m.unwrap().map(Vec3::from_array);
+        let [front_radius, rear_radius] = focus99.chassis.wheel_radius_m;
+        let mut axles = Axles::new(centers, [front_radius, front_radius, rear_radius, rear_radius])
+            .with_vehicle_and_profile(focus99.chassis, focus99.tarmac_suspension, profile)
+            .unwrap();
+        axles.apply_suspension_setup(CarSetup::with_tires(focus99.tires));
+        let [front, _, rear, _] = axles.wheels;
+        for (axle, strut) in [(0, front), (1, rear)] {
+            let other = axles.wheels[axle * 2 + 1];
+            let mut min_camber = f32::INFINITY;
+            let mut max_camber = f32::NEG_INFINITY;
+            let mut min_toe = f32::INFINITY;
+            let mut max_toe = f32::NEG_INFINITY;
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!(
+                    (left.camber_deg - right.camber_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric camber"
+                );
+                assert!(
+                    (left.steer_deg + right.steer_deg).abs() < 1e-3,
+                    "axle {axle} step {step}: asymmetric toe"
+                );
+                let bar = axles.anti_roll([travel; 4])[axle].twist;
+                assert!(bar.abs() < 1e-5, "axle {axle} step {step}: non-zero bar {bar}");
+                min_camber = min_camber.min(left.camber_deg);
+                max_camber = max_camber.max(left.camber_deg);
+                min_toe = min_toe.min(left.toe_in_deg);
+                max_toe = max_toe.max(left.toe_in_deg);
+            }
+            let neutral = strut.alignment(Wheel::default(), 0.0);
+            let bump = strut.alignment(
+                Wheel {
+                    travel: strut.setup.bump,
+                    ..Default::default()
+                },
+                0.0,
+            );
+            let rc_gravel = axles.roll_center_height(axle, [0.0; 4]);
+            let toe_span = max_toe - min_toe;
+            println!(
+                "Focus99 gravel axle {axle}: neutral camber={:.2}°, bump camber={:.2}°, range=[{min_camber:.2}, {max_camber:.2}]°, motion_ratio={:.3}, toe={:.2}° ([{min_toe:.2}, {max_toe:.2}]°, span={toe_span:.2}°), RC={:?}",
+                neutral.camber_deg,
+                bump.camber_deg,
+                neutral.motion_ratio,
+                neutral.toe_in_deg,
+                rc_gravel.map(|v| v * 1000.0)
+            );
+            let rc_gravel_mm = rc_gravel.unwrap() * 1000.0;
+            assert!(
+                bump.camber_deg < neutral.camber_deg,
+                "axle {axle} should gain negative camber in bump ({:.2}° -> {:.2}°)",
+                neutral.camber_deg,
+                bump.camber_deg
+            );
+            assert!(
+                rc_gravel_mm > 75.0,
+                "axle {axle} gravel RC should be > 75.0mm, got {rc_gravel_mm:.1}mm"
+            );
+            let toe_limit = if axle == 0 { 0.25 } else { 0.10 };
+            assert!(
+                toe_span < toe_limit,
+                "axle {axle} gravel toe span too high: {toe_span:.2}° (limit {toe_limit:.2}°)"
+            );
+        }
+        let lock = [0, 1].map(|i| {
+            axles.wheels[i]
+                .alignment(Wheel::default(), STEERING_LOCK)
+                .steer_deg
+        });
+        let ackermann = axles.ackermann_percent(lock).unwrap();
+        println!("Focus99: full lock {lock:?} deg, Ackermann {ackermann:.1}%");
+        assert!(lock[0].abs().min(lock[1].abs()) > 28.0);
+        assert!(lock[0] > lock[1]);
+        assert!(
+            (15.0..=25.0).contains(&ackermann),
+            "Focus99 Ackermann out of 15..=25%: {ackermann:.1}%"
+        );
+
+        let france_setup =
+            super::super::Stage::FRANCE.default_car_setup(Some("focus99"), focus99.tires);
+        assert!(france_setup.is_tarmac_suspension());
+        assert_eq!(france_setup.ride_height_mm(), -24);
+        axles.apply_suspension_setup(france_setup);
+        let static_travel = axles.wheels.map(|wheel| wheel.static_travel);
+        for (axle, strut) in [(0, axles.wheels[0]), (1, axles.wheels[2])] {
+            let other = axles.wheels[axle * 2 + 1];
+            let mut min_toe = f32::INFINITY;
+            let mut max_toe = f32::NEG_INFINITY;
+            for step in -20..=20 {
+                let fraction = step as f32 / 20.0;
+                let travel = if fraction < 0.0 {
+                    fraction * strut.setup.droop
+                } else {
+                    fraction * strut.setup.bump
+                };
+                let left = strut.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                let right = other.alignment(Wheel { travel, ..Default::default() }, 0.0);
+                assert!(left.camber_deg.is_finite() && left.steer_deg.is_finite());
+                assert!((left.camber_deg - right.camber_deg).abs() < 1e-3);
+                assert!((left.steer_deg + right.steer_deg).abs() < 1e-3);
+                min_toe = min_toe.min(left.toe_in_deg);
+                max_toe = max_toe.max(left.toe_in_deg);
+            }
+            let tarmac_static = strut.alignment(
+                Wheel {
+                    travel: strut.static_travel,
+                    ..Default::default()
+                },
+                0.0,
+            );
+            let rc_tarmac = axles.roll_center_height(axle, static_travel);
+            let droop_spring = strut
+                .suspension_force(
+                    Wheel {
+                        travel: -0.020,
+                        ..Default::default()
+                    },
+                    0.0,
+                )
+                .spring;
+            println!(
+                "Focus99 tarmac(-24mm) axle {axle}: static travel={:.1}mm, camber={:.2}°, toe={:.2}° ([{min_toe:.2}, {max_toe:.2}]°), motion_ratio={:.3}, RC={:?}, spring@-20mm={droop_spring:.0}N",
+                strut.static_travel * 1000.0,
+                tarmac_static.camber_deg,
+                tarmac_static.toe_in_deg,
+                tarmac_static.motion_ratio,
+                rc_tarmac.map(|v| v * 1000.0)
+            );
+            let rc_tarmac_mm = rc_tarmac.unwrap() * 1000.0;
+            assert!(
+                rc_tarmac_mm > 45.0,
+                "axle {axle} tarmac(-24mm) RC should be > 45.0mm, got {rc_tarmac_mm:.1}mm"
+            );
+            assert!(
+                droop_spring > 100.0,
+                "axle {axle} tarmac(-24mm) spring unseated at -20mm droop: {droop_spring:.1}N"
+            );
+        }
+
+        let low_setup = CarSetup::stock(Tires::DryTarmac, -20, 15, 15, -1, true);
+        assert_eq!(low_setup.ride_height_mm(), -44);
+        axles.apply_suspension_setup(low_setup);
+        let low_travel = axles.wheels.map(|wheel| wheel.static_travel);
+        for (axle, strut) in [(0, axles.wheels[0]), (1, axles.wheels[2])] {
+            let rc_low = axles.roll_center_height(axle, low_travel);
+            let zero_spring = strut.suspension_force(Wheel::default(), 0.0).spring;
+            println!(
+                "Focus99 tarmac(-44mm) axle {axle}: static travel={:.1}mm, RC={:?}, spring@0mm={zero_spring:.0}N",
+                strut.static_travel * 1000.0,
+                rc_low.map(|v| v * 1000.0)
+            );
+            let rc_low_mm = rc_low.unwrap() * 1000.0;
+            assert!(
+                rc_low_mm > 15.0,
+                "axle {axle} tarmac(-44mm) RC should be > 15.0mm, got {rc_low_mm:.1}mm"
+            );
+            assert!(
+                zero_spring > 100.0,
+                "axle {axle} tarmac(-44mm) spring unseated at 0mm travel: {zero_spring:.1}N"
+            );
+        }
+    }
+
+    #[test]
     fn lancer_closes_both_trains_with_symmetry_and_ackermann() {
         let lancer: super::super::vehicle::Vehicle =
             serde_json::from_str(include_str!("../../cars/lancer/car.json")).unwrap();

@@ -376,7 +376,7 @@ impl Stage {
                     CarSetup::stock(Tires::DryGravel, -20, 5, 15, -1, false)
                 }
             },
-            Some("focus") => match self.rally {
+            Some("focus") | Some("focus99") => match self.rally {
                 RallyCountry::France | RallyCountry::Italy => {
                     CarSetup::stock(Tires::DryTarmac, -15, 10, 20, -1, true)
                 }
@@ -622,6 +622,7 @@ impl DriveData {
                         | Some("stratos")
                         | Some("impreza")
                         | Some("focus")
+                        | Some("focus99")
                         | Some("lancer")
                         | Some("metro")
                         | Some("puma")

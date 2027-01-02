@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "name": "Ford Focus WRC 1999",
+  "model": {
+    "type": "installed",
+    "stem": "f99a1",
+    "wheels": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "hidden_nodes": [
+      13
+    ]
+  },
+  "wheel_variants": {
+    "texture_stem": "f99a1",
+    "nodes": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "models": [
+      "f99a1L",
+      "f99a1S"
+    ]
+  },
+  "installed_sound": "focus",
+  "installed_exhaust": "f99",
+  "exhaust_m": [-0.515, -0.450, -2.056],
+  "wheel_centers_m": [
+    [0.760, -0.364, 1.239],
+    [-0.760, -0.364, 1.239],
+    [0.760, -0.364, -1.424],
+    [-0.760, -0.364, -1.424]
+  ],
+  "body_offset_m": 0.06,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "cockpit_filter": {
+    "skip_nodes": [
+      5,
+      2,
+      3
+    ],
+    "skip_textures": [
+      "bltmir"
+    ],
+    "node_clip_rules": [
+      {
+        "node": 1,
+        "max_z": 1.05
+      },
+      {
+        "node": 4,
+        "abs_x_and_max_y": [
+          0.58,
+          0.40
+        ],
+        "min_y": 0.45
+      }
+    ]
+  },
+  "chassis": {
+    "mass_kg": 1230,
+    "front_weight_share": 0.54,
+    "unsprung_kg": [
+      36,
+      35
+    ],
+    "center_height_m": 0.44,
+    "inertia_kg_m2": [
+      1760,
+      2080,
+      575
+    ],
+    "wheel_radius_m": [
+      0.327,
+      0.327
+    ],
+    "wheel_inertia_kg_m2": [
+      1.24,
+      1.24
+    ],
+    "aero_n_at_150_kmh": [
+      215,
+      330
+    ],
+    "drag_area_m2": 0.76,
+    "steering_compliance_scale": 0.78
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 114.0,
+      "droop_mm": 56.0,
+      "spring_n_per_mm": 47.5,
+      "compression_n_s_per_m": 4650.0,
+      "rebound_n_s_per_m": 6750.0,
+      "bar_diameter_mm": 16.0,
+      "camber_offset_deg": 0.18,
+      "toe_in_offset_deg": 0.15,
+      "damper": {
+        "compression_knee_mps": 0.28,
+        "rebound_knee_mps": 0.68,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 22500.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 4.0,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 4.0
+      }
+    },
+    {
+      "bump_mm": 116.0,
+      "droop_mm": 56.0,
+      "spring_n_per_mm": 45.0,
+      "compression_n_s_per_m": 4400.0,
+      "rebound_n_s_per_m": 6950.0,
+      "bar_diameter_mm": 15.0,
+      "camber_offset_deg": -0.40,
+      "toe_in_offset_deg": 0.0,
+      "damper": {
+        "compression_knee_mps": 0.42,
+        "rebound_knee_mps": 0.85,
+        "hydraulic_window_mm": 28.0,
+        "hydraulic_n_s_per_m": 28000.0,
+        "hydraulic_knee_mps": 2.5,
+        "bump_rubber_window_mm": 16.0,
+        "bump_rubber_n_per_mm2": 3.0,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 3.4
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1100,
+    "redline_rpm": 7500,
+    "inertia_kg_m2": 0.215,
+    "turbo": true,
+    "turbo_spool_s": 0.17,
+    "turbo_decay_s": 0.22,
+    "anti_lag": {
+      "mode": "throttle_kick",
+      "trigger_rpm": 3500,
+      "cutoff_rpm": 2300,
+      "impulse_gain": 0.66,
+      "max_boost": 0.78,
+      "decay_scale": 1.45,
+      "engine_brake_reduction": 0.18,
+      "shift_pop_gain": 0.60
+    },
+    "torque_nm": [
+      [0, 0],
+      [1100, 140],
+      [1800, 245],
+      [2600, 390],
+      [3400, 495],
+      [4000, 530],
+      [4600, 488],
+      [5300, 424],
+      [6200, 350],
+      [7500, 248]
+    ]
+  },
+  "transmission": {
+    "layout": "awd",
+    "gears": [
+      3.077,
+      2.235,
+      1.750,
+      1.429,
+      1.200,
+      1.022
+    ],
+    "gear_count": 6,
+    "reverse_ratio": -3.15,
+    "primary_ratio": 1.0,
+    "final_drive": 5.55,
+    "clutch_capacity_nm": 800,
+    "differential": [
+      [22, 0.24, 0.05],
+      [38, 0.28, 0.09]
+    ],
+    "shift_profile": {
+      "gearbox_type": "paddle_semi_auto"
+    },
+    "centre_differential": {
+      "front_torque_share": 0.50,
+      "max_lock_nm": 190.0,
+      "base_pressure": 0.12,
+      "throttle_gain": 0.70,
+      "brake_release": 0.86,
+      "handbrake_disconnect": true
+    }
+  },
+  "tarmac_transmission": {
+    "gears": [
+      2.923,
+      2.133,
+      1.700,
+      1.409,
+      1.192,
+      1.022
+    ],
+    "final_drive": 6.25
+  },
+  "tarmac_front_differential": [
+    20.0,
+    0.28,
+    0.04
+  ],
+  "tarmac_rear_differential": [
+    42.0,
+    0.32,
+    0.08
+  ],
+  "tarmac_centre_differential": {
+    "front_torque_share": 0.50,
+    "max_lock_nm": 175.0,
+    "base_pressure": 0.14,
+    "throttle_gain": 0.64,
+    "brake_release": 0.88,
+    "handbrake_disconnect": true
+  },
+  "brake_torque_nm": 3300,
+  "front_brake_share": 0.61,
+  "tarmac_front_brake_share": 0.65,
+  "handbrake_torque_nm": 1550,
+  "underbody_clearance_m": 0.21
+}

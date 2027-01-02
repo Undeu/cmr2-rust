@@ -1934,6 +1934,7 @@ fn installed_sdk_exhaust_masks_remove_the_transparent_corners() -> Result<()> {
         ("205", "ap5dbodf.dds", 1),
         ("escort", "aesdbodf.dds", 1),
         ("focus", "affdbodf.dds", 1),
+        ("focus99", "affdbodf.dds", 1),
         ("metro", "a6rdbodf.dds", 2),
         ("mini", "amcdbodf.dds", 1),
         ("puma", "afpdbodf.dds", 1),

@@ -34,6 +34,7 @@ use super::*;
         };
         for (car, id) in [
             (0, Some("focus")),
+            (1, Some("focus99")),
             (2, Some("lancer")),
             (4, Some("impreza")),
             (5, None),
