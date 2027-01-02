@@ -1184,8 +1184,10 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for car_path in [
             root.join("cars/205/car.json"),
+            root.join("cars/escort/car.json"),
             root.join("cars/lancer/car.json"),
             root.join("cars/mini/car.json"),
+            root.join("cars/sierra/car.json"),
             root.join("cars/stratos/car.json"),
             root.join("cars/impreza/car.json"),
             default_package().join("car.json"),
@@ -1200,8 +1202,10 @@ mod tests {
 
         for susp_path in [
             root.join("cars/205/suspension.json"),
+            root.join("cars/escort/suspension.json"),
             root.join("cars/lancer/suspension.json"),
             root.join("cars/mini/suspension.json"),
+            root.join("cars/sierra/suspension.json"),
             root.join("cars/stratos/suspension.json"),
             root.join("cars/impreza/suspension.json"),
             root.join("cars/206/suspension.json"),
@@ -1329,6 +1333,32 @@ mod tests {
         assert!((tarmac_pt.spec().gears[0] - 2.72).abs() < 1e-6);
         assert!(tarmac_pt.spec().centre_differential.is_none());
         assert!((tarmac_pt.front_setup_shares()[1] - 0.65).abs() < 1e-6);
+    }
+
+    #[test]
+    fn escort_selects_gravel_and_tarmac_transmissions_and_diffs() {
+        let escort: Vehicle =
+            serde_json::from_str(include_str!("../../cars/escort/car.json")).unwrap();
+        escort.validate().unwrap();
+        assert_eq!(
+            escort.drive_layout(),
+            super::super::powertrain::DriveLayout::Rwd
+        );
+        assert!(!escort.engine.turbo);
+
+        let gravel_pt = escort.powertrain(CarSetup::default());
+        assert_eq!(gravel_pt.spec().gear_count, 5);
+        assert!((gravel_pt.spec().final_drive - 4.63).abs() < 1e-6);
+        assert!((gravel_pt.spec().gears[0] - 2.75).abs() < 1e-6);
+        assert!(gravel_pt.spec().centre_differential.is_none());
+        assert!((gravel_pt.front_setup_shares()[1] - 0.58).abs() < 1e-6);
+
+        let tarmac_pt = escort.powertrain(CarSetup::france());
+        assert_eq!(tarmac_pt.spec().gear_count, 5);
+        assert!((tarmac_pt.spec().final_drive - 4.90).abs() < 1e-6);
+        assert!((tarmac_pt.spec().gears[0] - 2.54).abs() < 1e-6);
+        assert!(tarmac_pt.spec().centre_differential.is_none());
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.64).abs() < 1e-6);
     }
 
     #[test]

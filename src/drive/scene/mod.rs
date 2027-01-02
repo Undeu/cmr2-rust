@@ -1932,6 +1932,7 @@ fn installed_sdk_exhaust_masks_remove_the_transparent_corners() -> Result<()> {
     let game = crate::frontend::default_game().ok_or("Installation PC absente")?;
     for (id, texture, face_count) in [
         ("205", "ap5dbodf.dds", 1),
+        ("escort", "aesdbodf.dds", 1),
         ("mini", "amcdbodf.dds", 1),
         ("stratos", "alsdbodf.dds", 2),
     ] {

@@ -926,7 +926,7 @@ mod cockpit_tests {
     #[ignore = "requiert l’installation PC"]
     fn installed_cockpits_load_with_textures_and_steering_wheel() -> Result<()> {
         let game = installed_game();
-        for (stem, expect_lhd) in [("206a5", true), ("mina5", false), ("stra5", true)] {
+        for (stem, expect_lhd) in [("206a5", true), ("esca5", false), ("mina5", false), ("stra5", true)] {
             let model_bytes = crate::decode(&game.join("Game/Cars").join(format!("{stem}.c3d")))?;
             let cockpit = parse_cockpit(&model_bytes)?;
             let archive_bytes =

@@ -1,0 +1,151 @@
+{
+  "basis": "Ford Escort Mk1 RS1600 (Group 4, 1970s FR rear-wheel drive). MacPherson strut front and live rear axle (4-link + Watt/Panhard modeled as a pure transverse-axis trailing_arm) with anti-roll bars; hardpoints and rates are estimated, not factory measurements.",
+  "coordinates": "Offsets in mm from the neutral positive-X hub. X outward, Y up, Z forward. Mirror X on the opposite corner.",
+  "damper": {
+    "bump_rubber_n_per_mm2": 2.6,
+    "bump_rubber_window_mm": 24.0,
+    "compression_knee_mps": 0.80,
+    "hydraulic_knee_mps": 3.1,
+    "hydraulic_n_s_per_m": 22000.0,
+    "hydraulic_window_mm": 76.0,
+    "rebound_knee_mps": 1.60,
+    "top_out_n_per_mm2": 3.0,
+    "top_out_window_mm": 20.0
+  },
+  "front": {
+    "anti_roll": {
+      "bearing_mm": [
+        -270,
+        98,
+        -185
+      ],
+      "drop_link_arm_mm": [
+        -220,
+        -98,
+        -20
+      ],
+      "inner_diameter_mm": 0,
+      "lever_axis_mm": [
+        -220,
+        98,
+        -185
+      ],
+      "lever_tip_mm": [
+        -220,
+        98,
+        -35
+      ],
+      "outer_diameter_mm": 14.2,
+      "shear_modulus_gpa": 79,
+      "stiffness_scale": 1.15
+    },
+    "arm_pivots_mm": [
+      [
+        -430,
+        -66,
+        -125
+      ],
+      [
+        -430,
+        -48,
+        105
+      ]
+    ],
+    "ball_mm": [
+      -78,
+      -104,
+      0
+    ],
+    "bump_mm": 140,
+    "camber_deg": -1.40,
+    "compression_n_s_per_m": 2950.0,
+    "droop_mm": 115,
+    "link_inboard_mm": [
+      -470.0,
+      -11.0,
+      -80.0
+    ],
+    "link_upright_mm": [
+      -116.0,
+      -54.0,
+      -138.0
+    ],
+    "rack_half_stroke_mm": 74.0,
+    "rebound_n_s_per_m": 4050.0,
+    "spring_n_per_mm": 27.0,
+    "toe_in_deg": 0.0,
+    "top_mount_mm": [
+      -185,
+      430,
+      -52
+    ]
+  },
+  "rear": {
+    "anti_roll": {
+      "bearing_mm": [
+        -300,
+        0,
+        180
+      ],
+      "drop_link_arm_mm": [
+        -230,
+        -130,
+        -10
+      ],
+      "inner_diameter_mm": 0,
+      "lever_axis_mm": [
+        -230,
+        0,
+        180
+      ],
+      "lever_tip_mm": [
+        -230,
+        0,
+        -10
+      ],
+      "outer_diameter_mm": 11.8,
+      "shear_modulus_gpa": 79
+    },
+    "arm_pivots_mm": [
+      [
+        -440,
+        15,
+        520
+      ],
+      [
+        -140,
+        15,
+        520
+      ]
+    ],
+    "ball_mm": [
+      0,
+      0,
+      0
+    ],
+    "bump_mm": 140,
+    "camber_deg": -0.20,
+    "compression_n_s_per_m": 3050.0,
+    "droop_mm": 115,
+    "rack_half_stroke_mm": 0,
+    "rebound_n_s_per_m": 4200.0,
+    "spring_n_per_mm": 28.5,
+    "toe_in_deg": 0.15,
+    "top_mount_mm": [
+      -110,
+      380,
+      10
+    ],
+    "trailing_arm": {
+      "damper_arm_mm": [
+        -110,
+        -15,
+        18
+      ]
+    }
+  },
+  "steering": {
+    "linear_input_share": 0.66,
+    "response_per_s": 17.5
+  }
+}

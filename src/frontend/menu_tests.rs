@@ -40,6 +40,7 @@ use super::*;
             (9, Some("mini")),
             (11, Some("stratos")),
             (12, Some("205")),
+            (14, Some("escort")),
         ] {
             let mut selection = Selection {
                 car,

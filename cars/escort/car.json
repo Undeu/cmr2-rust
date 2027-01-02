@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "name": "Ford Escort Mk1 RS1600",
+  "model": {
+    "type": "installed",
+    "stem": "esca1",
+    "wheels": [
+      1,
+      2,
+      4,
+      3
+    ],
+    "hidden_nodes": [
+      12
+    ]
+  },
+  "installed_sound": "focus",
+  "installed_exhaust": "esc",
+  "wheel_centers_m": [
+    [0.715, -0.380, 1.392],
+    [-0.715, -0.380, 1.392],
+    [0.715, -0.380, -1.090],
+    [-0.715, -0.380, -1.090]
+  ],
+  "body_offset_m": 0.035,
+  "body_visual_offset_m": 0.0,
+  "rear_fender_visual_lift_m": 0.0,
+  "cockpit_filter": {
+    "skip_nodes": [
+      4,
+      2,
+      3
+    ],
+    "node_clip_rules": [
+      {
+        "node": 1,
+        "max_z": 1.05
+      }
+    ]
+  },
+  "chassis": {
+    "mass_kg": 845,
+    "front_weight_share": 0.525,
+    "unsprung_kg": [
+      28,
+      36
+    ],
+    "center_height_m": 0.44,
+    "inertia_kg_m2": [
+      1080,
+      1260,
+      365
+    ],
+    "wheel_radius_m": [
+      0.308,
+      0.308
+    ],
+    "wheel_inertia_kg_m2": [
+      0.92,
+      0.98
+    ],
+    "aero_n_at_150_kmh": [
+      0,
+      0
+    ],
+    "drag_area_m2": 0.78,
+    "steering_compliance_scale": 0.85
+  },
+  "tarmac_suspension": [
+    {
+      "bump_mm": 114.0,
+      "droop_mm": 58.0,
+      "spring_n_per_mm": 35.0,
+      "compression_n_s_per_m": 3450.0,
+      "rebound_n_s_per_m": 5100.0,
+      "bar_diameter_mm": 15.2,
+      "camber_offset_deg": -0.05,
+      "toe_in_offset_deg": 0.06,
+      "damper": {
+        "compression_knee_mps": 0.32,
+        "rebound_knee_mps": 0.72,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 17000.0,
+        "hydraulic_knee_mps": 2.4,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 3.0,
+        "top_out_window_mm": 14.0,
+        "top_out_n_per_mm2": 3.0
+      }
+    },
+    {
+      "bump_mm": 116.0,
+      "droop_mm": 58.0,
+      "spring_n_per_mm": 37.5,
+      "compression_n_s_per_m": 3600.0,
+      "rebound_n_s_per_m": 5300.0,
+      "bar_diameter_mm": 12.6,
+      "camber_offset_deg": -0.05,
+      "toe_in_offset_deg": 0.05,
+      "damper": {
+        "compression_knee_mps": 0.40,
+        "rebound_knee_mps": 0.82,
+        "hydraulic_window_mm": 32.0,
+        "hydraulic_n_s_per_m": 18000.0,
+        "hydraulic_knee_mps": 2.4,
+        "bump_rubber_window_mm": 18.0,
+        "bump_rubber_n_per_mm2": 2.6,
+        "top_out_window_mm": 16.0,
+        "top_out_n_per_mm2": 2.8
+      }
+    }
+  ],
+  "engine": {
+    "idle_rpm": 1200,
+    "redline_rpm": 8800,
+    "inertia_kg_m2": 0.135,
+    "turbo": false,
+    "torque_nm": [
+      [0, 0],
+      [1200, 82],
+      [2200, 112],
+      [3400, 142],
+      [4600, 174],
+      [5800, 202],
+      [6800, 216],
+      [7600, 213],
+      [8200, 205],
+      [8800, 178]
+    ]
+  },
+  "transmission": {
+    "layout": "rwd",
+    "gears": [
+      2.75,
+      1.94,
+      1.48,
+      1.18,
+      1.00,
+      0.0
+    ],
+    "gear_count": 5,
+    "reverse_ratio": -2.95,
+    "primary_ratio": 1.0,
+    "final_drive": 4.63,
+    "clutch_capacity_nm": 340,
+    "differential": [
+      [0, 0, 0],
+      [34, 0.24, 0.14]
+    ],
+    "shift_profile": {
+      "gearbox_type": "h_pattern_dog",
+      "shift_time_s": 0.155,
+      "reengage_time_s": 0.055
+    }
+  },
+  "tarmac_transmission": {
+    "gears": [
+      2.54,
+      1.84,
+      1.42,
+      1.16,
+      1.00,
+      0.0
+    ],
+    "final_drive": 4.90
+  },
+  "tarmac_rear_differential": [
+    42.0,
+    0.30,
+    0.16
+  ],
+  "brake_torque_nm": 1950,
+  "front_brake_share": 0.58,
+  "tarmac_front_brake_share": 0.64,
+  "handbrake_torque_nm": 1350,
+  "underbody_clearance_m": 0.19,
+  "exhaust_m": [0.349, -0.394, -1.982]
+}
