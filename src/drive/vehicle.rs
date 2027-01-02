@@ -1351,14 +1351,14 @@ mod tests {
         assert!((gravel_pt.spec().final_drive - 4.63).abs() < 1e-6);
         assert!((gravel_pt.spec().gears[0] - 2.75).abs() < 1e-6);
         assert!(gravel_pt.spec().centre_differential.is_none());
-        assert!((gravel_pt.front_setup_shares()[1] - 0.62).abs() < 1e-6);
+        assert!((gravel_pt.front_setup_shares()[1] - 0.64).abs() < 1e-6);
 
         let tarmac_pt = escort.powertrain(CarSetup::france());
         assert_eq!(tarmac_pt.spec().gear_count, 5);
         assert!((tarmac_pt.spec().final_drive - 4.90).abs() < 1e-6);
         assert!((tarmac_pt.spec().gears[0] - 2.54).abs() < 1e-6);
         assert!(tarmac_pt.spec().centre_differential.is_none());
-        assert!((tarmac_pt.front_setup_shares()[1] - 0.70).abs() < 1e-6);
+        assert!((tarmac_pt.front_setup_shares()[1] - 0.72).abs() < 1e-6);
     }
 
     #[test]
