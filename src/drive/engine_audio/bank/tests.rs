@@ -1346,6 +1346,15 @@ fn lancer_sound_bank_loads_with_turbo_loop_offsets_and_als_profile() -> Result<(
                 frame[1] = s;
                 dsp.process_frame(&mut frame, 2);
                 assert!(frame[0].is_finite() && frame[1].is_finite());
+                assert!(
+                    frame[0].abs() < 0.99 && frame[1].abs() < 0.99,
+                    "{profile:?} hard clip on cmd {cmd:#x}: L={} R={}",
+                    frame[0],
+                    frame[1]
+                );
+            }
+        }
+    }
     Ok(())
 }
 
