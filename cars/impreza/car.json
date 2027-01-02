@@ -117,8 +117,8 @@
     "turbo": true,
     "anti_lag": {
       "mode": "throttle_kick",
-      "trigger_rpm": 3900,
-      "cutoff_rpm": 2600,
+      "trigger_rpm": 3600,
+      "cutoff_rpm": 2300,
       "impulse_gain": 0.62,
       "max_boost": 0.78,
       "decay_scale": 1.65,
