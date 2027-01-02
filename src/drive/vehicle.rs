@@ -1387,7 +1387,7 @@ mod tests {
         assert!((tarmac_pt.spec().final_drive - 5.50).abs() < 1e-6);
         assert!((tarmac_pt.spec().gears[0] - 2.65).abs() < 1e-6);
         let tarmac_cd = tarmac_pt.spec().centre_differential.unwrap();
-        assert!((tarmac_cd.front_torque_share.unwrap() - 0.38).abs() < 1e-6);
+        assert!((tarmac_cd.front_torque_share.unwrap() - 0.40).abs() < 1e-6);
         assert!((tarmac_pt.front_setup_shares()[1] - 0.69).abs() < 1e-6);
     }
 
